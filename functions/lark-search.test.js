@@ -361,7 +361,7 @@ test("lookup completes the first pass for every bonus table, then retries only f
   }
 });
 
-test("promotions inspected before today or in the future are hidden; today's rows show", async () => {
+test("daily promotions expire by inspection day except persistent Telegram eligibility", async () => {
   initEnv({
     LARK_APP_ID: "app-id", LARK_APP_SECRET: "app-secret", LARK_BASE_APP_TOKEN: "base-token",
     LARK_TABLE_CUSTOMER_APPROACHING: "customer-table", LARK_TABLE_REDEEM_CODE: "redeem-table",
@@ -401,7 +401,7 @@ test("promotions inspected before today or in the future are hidden; today's row
     assert.equal(row.gracePeriod, "Pass - 88", "an old inspection whose Expired date has not passed still shows");
     assert.equal(row.riskPlayer, "7D 20% Reload", "Risk Player has no Time of Inspection; its own expiry applies");
     assert.equal(row.vipBooster, "", "a future inspection date is hidden");
-    assert.equal(row.telegram28, null);
+    assert.deepEqual(row.telegram28, { recordId: "telegram-table-0", status: "Eligible" }, "Telegram stays available while its Lark status remains Eligible");
     assert.equal(row.redeemCode, null);
     assert.equal(row.mooncake, "");
     assert.equal(row.vs96Feedback, "Feedback required", "a row with no inspection time is not hidden");

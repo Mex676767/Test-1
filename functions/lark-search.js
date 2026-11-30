@@ -427,7 +427,7 @@ async function lookupHandler(event, hardEnd) {
         TABLE_TELEGRAM28, uname, brandVal,
         (fields) => String(toDisplay(fields[F.status]) || "").trim().toLowerCase() === "eligible",
         undefined,
-        { fieldNames: [F.status, F.bonusAmount, F.inspection] }
+        { notBefore: 0, fieldNames: [F.status, F.bonusAmount, F.inspection] }
       )),
 
       optionalLookup("Redeem Code", async () => {

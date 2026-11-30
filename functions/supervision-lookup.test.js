@@ -7,9 +7,10 @@ import { initEnv as initLiveChat } from "./_lib/livechat.js";
 
 test("supervisors and viewers are read-only; the assigned agent can look up before sending a message", () => {
   const chat = (user, active = true) => ({ users: [{ id: "customer", type: "customer" }, ...(user ? [{ id: "agent@example.com", type: "agent", ...user }] : [])], thread: { active, events: [{ type: "message", author_id: "customer", visibility: "all" }] } });
-  for (const user of [{ visibility: "agents", present: true }, { visibility: "all", present: false }, {}, null]) {
+  for (const user of [{ visibility: "agents", present: true }, {}, null]) {
     assert.equal(chatAccessFor(chat(user), ["AGENT@EXAMPLE.COM"]).readOnly, true);
   }
+  assert.equal(chatAccessFor(chat({ visibility: "all", present: false }), ["agent@example.com"]).readOnly, false, "a handling agent stays recordable when LiveChat reports them as not present");
   assert.equal(chatAccessFor(chat({ visibility: "all", present: true }), ["agent@example.com"]).readOnly, false);
   assert.equal(chatAccessFor(chat({ visibility: "all", present: false }, false), ["agent@example.com"]).readOnly, false, "an archived chat handled by this agent remains recordable");
 });
