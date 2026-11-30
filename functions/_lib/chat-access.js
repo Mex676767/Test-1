@@ -9,7 +9,7 @@ export function chatAccessFor(chat, identities) {
   // LiveChat agents visible only to other agents are supervising, not handling the customer.
   if (agent?.visibility === "agents") return { readOnly: true, reason: "Supervising this chat — lookup only. Nothing will be recorded." };
   if (!customerWroteIn(chat)) return { readOnly: true, reason: "The customer has not replied in this chat — lookup only. Nothing will be recorded. Look up again after they reply." };
-  if (agent?.visibility === "all" && (agent.present === true || chat?.thread?.active === false)) return { readOnly: false, reason: "" };
+  if (agent?.visibility === "all") return { readOnly: false, reason: "" };
   return { readOnly: true, reason: "Viewing this chat — lookup only. Nothing will be recorded." };
 }
 
