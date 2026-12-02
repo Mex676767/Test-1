@@ -394,7 +394,11 @@ async function lookupHandler(event, hardEnd) {
 
       optionalLookup("Grace Period", () => findRow(
         TABLE_GRACE_PERIOD, uname, brandVal,
-        (fields) => !hidden(toDisplay(fields[F.swCheck])),
+        (fields) => {
+          const status = toDisplay(fields[F.swCheck]).trim();
+          const zeroBonusPass = /\bpass\s*-\s*(?:rm\s*)?0(?:\.0+)?\s*$/i.test(status);
+          return !!status && !hidden(status) && !zeroBonusPass;
+        },
         undefined,
         { newest: true }
       )),
