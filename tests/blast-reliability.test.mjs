@@ -66,35 +66,24 @@ const IMAGE = 'data:image/png;base64,iVBORw0KGgo=';
 const job = (n) => ({url: `https://my.livechatinc.com/chats/C${n}/T${n}`, messages: ['Hi', 'Reload and claim'], imageDataUrl: IMAGE, imageFileName: 'a.png'});
 const summary = (events) => events.map((e) => e.type === 'message' ? e.text : e.type);
 
-test('an open chat gets the agent added with their email, not the login UUID, and receives both messages and the image', async () => {
-  const chats = {C1: {active: true, users: [{id: 'customer-1', type: 'customer'}]}};
-  const t = boot({chats, identity: {ok: true, login: 'uuid-login', email: 'agent@example.com'}});
-  t.browser.chrome.runtime.sendMessage({type: 'START', concurrency: 1, delay: 0, jobs: [job(1)]});
-  await t.done;
-  assert.deepEqual(summary(t.sent.C1), ['Hi', 'Reload and claim', 'file']);
-  assert.equal(t.calls.find((c) => c.name === 'add_user_to_chat').body.user_id, 'agent@example.com');
-  assert.equal(t.calls.find((c) => c.name === 'remove_user_from_chat').body.user_id, 'agent@example.com');
-  assert.equal(t.failureLog().length, 0);
-});
-
-test('when the email cannot be read, the login id is still tried and a refusal is reported (nothing half-sent)', async () => {
-  const chats = {C1: {active: true, users: [{id: 'customer-1', type: 'customer'}]}};
-  const t = boot({chats, identity: {ok: false, error: 'no email'}});
-  t.browser.chrome.runtime.sendMessage({type: 'START', concurrency: 1, delay: 0, jobs: [job(1)]});
-  await t.done;
-  assert.equal(t.sent.C1, undefined);
-  assert.equal(t.failureLog().length, 1);
-  assert.match(t.failureLog()[0].reason, /user_id/);
-});
-
-test('an agent already in the open chat (listed by email) is not added again', async () => {
-  const chats = {C1: {active: true, users: [{id: 'customer-1', type: 'customer'}, {id: 'Agent@Example.com', type: 'agent'}]}};
-  const t = boot({chats, identity: {ok: true, login: 'uuid-login', email: 'agent@example.com'}});
-  t.browser.chrome.runtime.sendMessage({type: 'START', concurrency: 1, delay: 0, jobs: [job(1)]});
-  await t.done;
-  assert.equal(t.calls.filter((c) => c.name === 'add_user_to_chat').length, 0);
-  assert.deepEqual(summary(t.sent.C1), ['Hi', 'Reload and claim', 'file']);
-});
+for (const alreadyPresent of [false, true]) {
+  test(`ongoing chat is skipped without sending or closing (agent present: ${alreadyPresent})`, async () => {
+    const chats = {
+      C1: {active: true, users: [{id: 'customer-1', type: 'customer'}, ...(alreadyPresent ? [{id: 'agent@example.com', type: 'agent'}] : [])]},
+      C2: {active: false, users: [{id: 'customer-2', type: 'customer'}]},
+    };
+    const t = boot({chats, identity: {ok: false, error: 'no email'}});
+    t.browser.chrome.runtime.sendMessage({type: 'START', concurrency: 1, delay: 0, jobs: [job(1), job(2)]});
+    await t.done;
+    assert.equal(t.sent.C1, undefined);
+    assert.equal(chats.C1.active, true);
+    assert.equal(t.calls.filter(c => c.id === 'C1').length, 0, 'no agent, send, upload or close actions for ongoing chat');
+    assert.ok(t.messages.some(e => /Skipped: chat is ongoing/.test(e.log || '') && e.log.includes('/C1/T1')));
+    assert.deepEqual(summary(t.sent.C2), ['Hi', 'Reload and claim', 'file']);
+    assert.equal(chats.C2.active, false);
+    assert.equal(t.failureLog().length, 0);
+  });
+}
 
 test('a lost connection while sending a message that never arrived is retried and all three items arrive once', async () => {
   const chats = {C1: {active: false, users: [{id: 'customer-1', type: 'customer'}]}};
