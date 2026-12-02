@@ -98,23 +98,10 @@ Username Field, Brand Field, Date Field, Display Field,
 Eligibility Rule, Rule Value, Selection, Inquiry  → Text fields
 Active, Amount Eligible                           → Checkbox fields</pre>
     </section>
-  <details class="workspace-panel" style="margin:16px">
-    <summary>Blast history</summary>
-    <p>Admin only. Search this workspace's last 120 days by chat link or chat ID. Recent entries may take a minute to appear. History starts after this feature is deployed.</p>
-    <form id="auditSearchForm">
-      <label>Admin key <input id="auditAdminKey" type="password" autocomplete="off" required></label>
-      <label>Workspace <select id="auditAccount"><option value="lc1">LC1</option><option value="lc2">LC2</option></select></label>
-      <input id="auditChat" placeholder="Paste chat link or chat ID" aria-label="Chat link or ID" required>
-      <button type="submit">Search history</button>
-    </form>
-    <p id="auditStatus" role="status"></p>
-    <div id="auditResults" style="overflow:auto"></div>
-    <button id="auditMore" type="button" hidden>Load older entries</button>
-    <p>Activity is reported by the Blast app, not LiveChat's server audit. Times use Malaysia time. “Accepted” means the API succeeded or delivery was confirmed. “Failed or unknown” may still have reached LiveChat. Thread refers to the queued link, not necessarily the active thread at dispatch.</p>
-  </details>
+
   </main>
   <script src="bonus-admin.js"></script>
   <script src="transfer-count-admin.js?v=20261122-2"></script>
-<script src="/blast/audit-log.js?v=20261203-1"></script>
+
 </body>
 </html>
