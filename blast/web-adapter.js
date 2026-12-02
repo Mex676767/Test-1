@@ -189,7 +189,46 @@
     return { chatId: data.chatId, threadId: ids.threadId, isActive: data.isActive, users: data.raw?.users || [] };
   }
 
+  const auditContexts = new Map();
+  async function auditRequest(body) {
+    const response = await fetch("/blast-audit", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...body, accountKey: selectedAccount(), agentToken: token() }),
+      signal: AbortSignal.timeout(7000),
+    });
+    const data = await response.json();
+    if (!response.ok || !data.ok) throw new Error(data.error || "Blast history unavailable");
+    return data;
+  }
+  let auditWarningShown = false;
+  async function auditEvent(chatId, actionName, outcome, messageId = "") {
+    const context = auditContexts.get(chatId);
+    if (!context) return;
+    try {
+      await auditRequest({ operation: "append", eventId: crypto.randomUUID(), chatId, ...context,
+        action: actionName, outcome, messageId });
+    } catch (_) {
+      if (!auditWarningShown) {
+        auditWarningShown = true;
+        emit({ type: "PROGRESS", log: "Warning: blast history could not be saved. Delivery continues; this run's audit history may be incomplete.", logType: "err" });
+      }
+    }
+  }
   async function action(name, body, formData, beforeDispatch) {
+    const chatId = body?.chat_id || body?.chat?.id || body?.id;
+    const tracked = ["resume_chat", "send_event", "deactivate_chat", "add_user_to_chat", "remove_user_from_chat"].includes(name);
+    if (tracked) await auditEvent(chatId, name, "attempt", body?.event?.custom_id);
+    try {
+      const result = await liveChatAction(name, body, formData, beforeDispatch);
+      if (tracked) await auditEvent(chatId, name, "accepted", body?.event?.custom_id);
+      return result;
+    } catch (error) {
+      if (tracked && !unloading) await auditEvent(chatId, name, "failed_or_unknown", body?.event?.custom_id);
+      throw error;
+    }
+  }
+
+  async function liveChatAction(name, body, formData, beforeDispatch) {
     const accessToken = token();
     if (!accessToken) throw new Error("Your agent authorization expired. Connect LiveChat again.");
     const maxAttempts = 8;
@@ -341,6 +380,7 @@
           const chat = await resolveChat(job.url);
           if (runWasStopped(runId)) throw new Error("Stopped by user");
           chatId = chat.chatId;
+          auditContexts.set(chatId, { runId: journal.id, requestedThreadId: chat.threadId || "" });
           progress.chatId = chatId;
           checkpoint();
           if (progress.delivered || progress.deliveryFinished) {
@@ -349,6 +389,7 @@
           // A saved resume belongs to this blast; preserve recovery of its unfinished delivery.
           if (chat.isActive === true && !resumed && !temporarilyAddedAgent && !enteredChat) {
             progress.skipped = "Chat is ongoing";
+            await auditEvent(chatId, "skip_ongoing", "skipped");
             progress.deliveryFinished = true;
             progress.done = true;
             checkpoint();
@@ -513,6 +554,8 @@
   }
 
   function launchQueue(saved) {
+    auditWarningShown = false;
+    auditContexts.clear();
     recoveryIdle = false;
     journal = saved;
     queueImages = readQueueImages();
