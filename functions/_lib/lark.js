@@ -994,7 +994,8 @@ export async function findOldestClaimableRow(tableId, username, brand, isClaimab
   const claimable = matches.filter((r) => isClaimable(r.fields) && inspectedToday(r.fields, notBefore, dateField));
   if (!claimable.length) return null;
   claimable.sort((a, b) => {
-    const byInspection = (findTimeOfInspection(a.fields, dateField) || 0) - (findTimeOfInspection(b.fields, dateField) || 0);
+    const byInspection = (inspectionEpoch(a.fields, dateField) || Number(a.created_time) || 0)
+      - (inspectionEpoch(b.fields, dateField) || Number(b.created_time) || 0);
     if (byInspection) return byInspection;
     const byCreated = (Number(a.created_time) || 0) - (Number(b.created_time) || 0);
     if (byCreated) return byCreated;

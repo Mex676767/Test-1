@@ -410,6 +410,33 @@ test("daily promotions expire by inspection day except persistent Telegram eligi
   }
 });
 
+test("Grace Period and Redeem Code select the oldest eligible date despite response order or wrapped dates", async (t) => {
+  initEnv({
+    LARK_APP_ID: "app", LARK_APP_SECRET: "secret", LARK_BASE_APP_TOKEN: "base",
+    LARK_TABLE_CUSTOMER_APPROACHING: "cases", LARK_TABLE_GRACE_PERIOD: "grace",
+    LARK_TABLE_REDEEM_CODE: "redeem",
+  });
+  const midnight = malaysiaMidnight(Date.now());
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = async (url) => {
+    if (String(url).includes("tenant_access_token")) return new Response(JSON.stringify({ code: 0, tenant_access_token: "token", expire: 3600 }));
+    const table = String(url).match(/\/tables\/([^/]+)\/records\/search/)?.[1];
+    const field = table === "grace" ? "SW Check" : "Status";
+    const rows = [
+      { record_id: "new", created_time: 1, fields: { [field]: "Pass - 88", "Time of Inspection": midnight } },
+      { record_id: "old", created_time: 2, fields: { [field]: "Pass - 58", "Time of Inspection": { value: [midnight - 1000] }, Expired: midnight + 86400000 } },
+      { record_id: "claimed", created_time: 0, fields: { [field]: "Claimed", "Time of Inspection": midnight - 2000, Expired: midnight + 86400000 } },
+    ];
+    return new Response(JSON.stringify({ code: 0, data: { items: ["grace", "redeem"].includes(table) ? rows : [] } }));
+  };
+  const result = await handler({ body: JSON.stringify({ username: "oldest-user", brand: "PP", preview: true }) });
+  assert.equal(result.statusCode, 200);
+  const { row } = JSON.parse(result.body);
+  assert.equal(row.gracePeriod, "Pass - 58");
+  assert.equal(row.redeemCode.recordId, "old");
+});
+
 test("Malaysia midnight and inspection-day checks use GMT+8", () => {
   const at = Date.parse("2026-11-19T00:30:00+08:00");
   assert.equal(malaysiaMidnight(at), Date.parse("2026-11-19T00:00:00+08:00"));
