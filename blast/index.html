@@ -308,7 +308,8 @@
       .bulk-workspace[data-message-mode="same"] .bulk-grid{grid-template-columns:1fr}
       .bulk-workspace[data-message-mode="same"] #bulkMsg1,.bulk-workspace[data-message-mode="same"] #bulkMsg2,.bulk-workspace[data-message-mode="same"] #bulkMsg3{height:110px}
     }
-  </style>
+  .audit-panel{margin:16px;padding:18px;background:var(--s1);border:1px solid var(--bd);border-radius:14px;font-size:12px}.audit-panel summary{cursor:pointer;font-size:15px;font-weight:600}.audit-panel p{color:#a3afc0;line-height:1.6;margin:12px 0}.audit-controls,#auditSearchForm{display:flex;flex-wrap:wrap;gap:12px;align-items:end;margin:16px 0}.audit-panel label{display:flex;flex-direction:column;gap:6px;flex:1 1 145px}.audit-panel input,.audit-panel select,.audit-panel button{padding:10px;border:1px solid var(--bd);border-radius:8px;background:var(--s2);color:var(--txt);font:inherit;min-width:0}.audit-panel button{cursor:pointer}.audit-panel button:disabled{opacity:.5;cursor:default}.audit-panel :focus-visible{outline:2px solid var(--accent);outline-offset:2px}#auditResults{max-height:520px}#auditResults table{width:100%;border-collapse:collapse;white-space:nowrap}#auditResults th,#auditResults td{text-align:left;padding:10px;border-bottom:1px solid var(--bd)}#auditResults th{position:sticky;top:0;background:var(--s2)}#auditResults tr[data-outcome="failed_or_unknown"]{color:var(--warn)}
+</style>
 </head>
 <body>
 
@@ -472,9 +473,32 @@
     </div>
   </div>
 </div>
+  <details class="audit-panel">
+    <summary>Blast history · Admin only</summary>
+    <p>Admin only. Search this workspace's last 120 days by chat link or chat ID. Recent entries may take a minute to appear. History starts after this feature is deployed.</p>
+    <form id="auditSearchForm">
+      <label>Admin key <input id="auditAdminKey" type="password" autocomplete="off" required></label>
+      <label>Workspace <select id="auditAccount"><option value="lc1">LC1</option><option value="lc2">LC2</option></select></label>
+      <input id="auditChat" placeholder="Paste chat link or chat ID" aria-label="Chat link or ID" required>
+      <button id="auditSearch" type="submit">Search history</button>
+    <button id="auditClear" type="button">Clear &amp; lock</button></form>
+<div id="auditFilters" class="audit-controls">
+<label>Agent<input id="auditAgent" placeholder="Name or account"></label>
+<label>Action<select id="auditAction"><option value="">All actions</option><option value="send_event">Send message</option><option value="resume_chat">Reopen chat</option><option value="deactivate_chat">Close chat</option><option value="skip_ongoing">Skip ongoing</option><option value="add_user_to_chat">Add agent</option><option value="remove_user_from_chat">Remove agent</option></select></label>
+<label>Result<select id="auditOutcome"><option value="">All results</option><option value="attempt">Attempt</option><option value="accepted">Accepted</option><option value="failed_or_unknown">Failed or unknown</option><option value="skipped">Skipped</option></select></label>
+<label>From (MY)<input id="auditFrom" type="date"></label><label>Through (MY)<input id="auditTo" type="date"></label>
+<label>Thread, run or message<input id="auditText" placeholder="Search IDs"></label>
+<button id="auditReset" type="button">Reset filters</button><button id="auditExport" type="button" disabled>Export filtered CSV</button>
+</div><p id="auditCount" aria-live="polite"></p>
+    <p id="auditStatus" role="status"></p>
+    <div id="auditResults" style="overflow:auto"></div>
+    <button id="auditMore" type="button" hidden>Load older entries</button>
+    <p>Activity is reported by the Blast app, not LiveChat's server audit. Times use Malaysia time. “Accepted” means the API succeeded or delivery was confirmed. “Failed or unknown” may still have reached LiveChat. Thread refers to the queued link, not necessarily the active thread at dispatch.</p>
+  </details>
 </main>
 
 <script src="web-adapter.js?v=20261202-2"></script>
 <script src="popup.js?v=20261021-1"></script>
+<script src="audit-log.js?v=20261203-2"></script>
 </body>
 </html>
