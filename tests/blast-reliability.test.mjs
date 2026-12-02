@@ -12,6 +12,7 @@ function boot({chats, identity, failures = {}}) {
   ]);
   const storage = {getItem: (k) => values.get(k) || null, setItem: (k, v) => values.set(k, String(v)), removeItem: (k) => values.delete(k)};
   const calls = [];
+  const audit = [];
   const sent = {};
   const counters = {};
   let time = Date.now();
@@ -25,6 +26,7 @@ function boot({chats, identity, failures = {}}) {
     async fetch(url, init = {}) {
       if (url === '/livechat-oauth-config') return Response.json({});
       const body = JSON.parse(init.body && typeof init.body === 'string' ? init.body : '{}');
+      if (url === '/blast-audit') { audit.push(body); return Response.json({ok: true}); }
       if (url === '/livechat-agent-identity') { calls.push({name: 'identity'}); return Response.json(identity); }
       if (url === '/livechat-chat-status') {
         const chat = chats[body.realChatId];
@@ -59,7 +61,7 @@ function boot({chats, identity, failures = {}}) {
   vm.runInContext(readFileSync(new URL('../blast/web-adapter.js', import.meta.url), 'utf8'), vm.createContext(browser));
   const messages = [];
   const done = new Promise((resolve) => browser.chrome.runtime.onMessage.addListener((event) => { messages.push(event); if (event.type === 'DONE') resolve(event); }));
-  return {browser, calls, sent, done, messages, failureLog: () => JSON.parse(storage.getItem('ca-livechat-engagement:local') || '{}').failureLog || []};
+  return {browser, calls, sent, done, messages, audit, failureLog: () => JSON.parse(storage.getItem('ca-livechat-engagement:local') || '{}').failureLog || []};
 }
 
 const IMAGE = 'data:image/png;base64,iVBORw0KGgo=';
@@ -81,6 +83,8 @@ for (const alreadyPresent of [false, true]) {
     assert.ok(t.messages.some(e => /Skipped: chat is ongoing/.test(e.log || '') && e.log.includes('/C1/T1')));
     assert.deepEqual(summary(t.sent.C2), ['Hi', 'Reload and claim', 'file']);
     assert.equal(chats.C2.active, false);
+    assert.ok(t.audit.some(e => e.chatId === 'C1' && e.action === 'skip_ongoing' && e.outcome === 'skipped'));
+    assert.ok(t.audit.some(e => e.chatId === 'C2' && e.action === 'deactivate_chat' && e.outcome === 'accepted' && e.requestedThreadId === 'T2'));
     assert.equal(t.failureLog().length, 0);
   });
 }
