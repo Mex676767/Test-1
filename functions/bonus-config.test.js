@@ -13,7 +13,7 @@ test("normalizes a regular bonus configuration", () => {
   const config = normalizeBonusConfig({ ...base, usernameField: "", displayField: "", selection: "NEWEST" });
   assert.equal(config.usernameField, "Username/UID");
   assert.equal(config.displayField, "Status");
-  assert.equal(config.selection, "newest");
+  assert.equal(config.selection, "oldest");
 });
 
 test("generic eligibility rules always reject terminal statuses", () => {

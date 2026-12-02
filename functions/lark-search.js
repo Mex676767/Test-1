@@ -1,7 +1,7 @@
 import { adapt } from "./_lib/adapt.js";
 import {
   searchRecords, createRecord, deleteRecord, toDisplay, getFieldOptionMap, findOldestClaimableRow, runWithRequestStart, noteCounter,
-  inspectedToday, malaysiaMidnight,
+  malaysiaMidnight,
   TABLE_CUSTOMER_APPROACHING, TABLE_REDEEM_CODE, TABLE_PNL,
   TABLE_GRACE_PERIOD, TABLE_TOP_PNL_NIGHT, TABLE_LTV_DAY, TABLE_RISK_PLAYER,
   TABLE_SPECIAL_RELOAD, TABLE_VIP_BOOSTER,
@@ -259,7 +259,7 @@ async function lookupHandler(event, hardEnd) {
             usernameField: config.usernameField,
             brandField: config.brandField,
             dateField: config.dateField,
-            newest: config.selection === "newest",
+            newest: false,
             fieldNames: [config.displayField, config.dateField || "Time of Inspection"],
           }
         ).then((row) => row ? toDisplay(row.fields[config.displayField]) : ""),
@@ -400,7 +400,7 @@ async function lookupHandler(event, hardEnd) {
           return !!status && !hidden(status) && !zeroBonusPass;
         },
         undefined,
-        { newest: true }
+        { newest: false }
       )),
 
       optionalLookup("Risk Player", () => findRow(
@@ -434,14 +434,12 @@ async function lookupHandler(event, hardEnd) {
         { notBefore: 0, fieldNames: [F.status, F.bonusAmount, F.inspection] }
       )),
 
-      optionalLookup("Redeem Code", async () => {
-        const redeemMatches = (await search(TABLE_REDEEM_CODE, [
-          { field_name: F.usernameUid, operator: "is", value: [uname] },
-          { field_name: F.brand, operator: "is", value: [brandVal] },
-        ], undefined, { fieldNames: [F.status, F.inspection] }))
-          .filter((r) => !hidden(toDisplay(r.fields[F.status])) && inspectedToday(r.fields, notBefore));
-        return redeemMatches[redeemMatches.length - 1] || null;
-      }),
+      optionalLookup("Redeem Code", () => findRow(
+        TABLE_REDEEM_CODE, uname, brandVal,
+        (fields) => !!toDisplay(fields[F.status]).trim() && !hidden(toDisplay(fields[F.status])),
+        undefined,
+        { usernameField: F.usernameUid, fieldNames: [F.status, F.inspection] }
+      )),
 
       optionalLookup("Mooncake", () => findRow(
         TABLE_MOONCAKE, uname, brandVal,

@@ -35,7 +35,7 @@ export function normalizeBonusConfig(input, { requireRecordId = false } = {}) {
     displayField: clean(input.displayField) || "Status",
     rule: BONUS_RULES.has(clean(input.rule)) ? clean(input.rule) : "any_text",
     ruleValue: clean(input.ruleValue),
-    selection: clean(input.selection).toLowerCase() === "newest" ? "newest" : "oldest",
+    selection: "oldest",
     inquiry: clean(input.inquiry),
     amountEligible: input.amountEligible === true,
   };
