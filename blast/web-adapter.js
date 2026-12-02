@@ -346,6 +346,15 @@
           if (progress.delivered || progress.deliveryFinished) {
             return;
           }
+          // A saved resume belongs to this blast; preserve recovery of its unfinished delivery.
+          if (chat.isActive === true && !resumed && !temporarilyAddedAgent && !enteredChat) {
+            progress.skipped = "Chat is ongoing";
+            progress.deliveryFinished = true;
+            progress.done = true;
+            checkpoint();
+            emit({ type: "PROGRESS", text: "Skipped: chat is ongoing", progress: `${index + 1}/${total}`, log: `Skipped: chat is ongoing — ${job.url}`, logType: "info" });
+            return;
+          }
           if (enteredChat) {
           } else if (chat.isActive !== true) {
             try {
