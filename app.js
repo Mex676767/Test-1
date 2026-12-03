@@ -1731,6 +1731,8 @@ async function runLookup(chatId, { username, brand, telegramNow = false, link = 
     controller.abort();
   }, 45000);
   lookupControllers.set(chatId, controller);
+  s.generalSupportIdentity = null;
+  chatListEl.querySelectorAll(`.chat-card[data-chat-id="${chatId}"] .general-support`).forEach(el => el.remove());
   s.lookupInFlight = true;
   s.lookupReadOnly = true;
   s.lookupLoginRequired = false;
@@ -1787,7 +1789,7 @@ async function runLookup(chatId, { username, brand, telegramNow = false, link = 
       s.forcedVipFor = "";
       setUnknown(chatId, true, { silent: true });
       needFullRender = true;
-      lookupSay(chatId, 'Not VVIP — marked Unknown player. Use "Force lookup" if they are VIP but not on the list yet.', "error");
+      lookupSay(chatId, 'Not VVIP — marked Unknown player. Share the general-support link below. Use "Force lookup" if they are VIP but not on the list yet.', "error");
     } else if (notVip) {
       s.notVipResult = false;
       s.forcedVipFor = username;
@@ -1797,6 +1799,7 @@ async function runLookup(chatId, { username, brand, telegramNow = false, link = 
       s.forcedVipFor = "";
       lookupSay(chatId, training ? "Training player: every bonus is a sample. Nothing you do here is claimed or saved." : row ? `Found ${username} under ${brand}.` : "No record found.");
     }
+    s.generalSupportIdentity = s.notVipResult ? { username, brand } : null;
     if (lookupWarnings.length) {
       lookupSay(chatId, `Lookup completed with some checks unavailable: ${lookupWarnings.join(", ")}. Click Look up to retry.`, "error", true);
     }
@@ -2724,6 +2727,55 @@ async function savePlayerName(chatId) {
   }
 }
 
+// Exact public support URLs supplied by the team. Short names match the Brand dropdown.
+function generalSupportBrand(brand) {
+  const paths = {
+    LPK: "LPK777General", JOM: "JOM99General", SPIN: "SPIN321General", EZ: "EZ96General",
+    PP: "PP96General", BM: "BM69General", RM: "RM68General", HOT: "HOT321General",
+    AS: "AS126General", MY: "MY36General", VS: "VS96General", SK: "SK69General",
+    ONG: "ONG66General", FUN: "FUN36General", BIG: "BIG321General", ACE: "ACE33General",
+    MAX: "MAX39General", RUSH: "RUSH33General", JUS: "JUS22GENERAL", NOW: "NOW32GENERAL",
+    YES: "YES82G", JK: "JK32G", OMG: "OMG67G", AC: "AC69", ZAS: "ZAS36",
+    SA: "SA696General", OG: "OG321General",
+  };
+  const key = String(brand || "").trim().toUpperCase();
+  for (const [short, path] of Object.entries(paths)) {
+    const full = path.replace(/GENERAL$/i, "").replace(/G$/, "");
+    if (key === short || key === full || (short === "SA" && key === "SA969")) {
+      return { brand: short === "SA" ? "SA969" : full, url: "https://livechat96.com/" + path };
+    }
+  }
+  return null;
+}
+
+function isConfirmedNonVvip(s) {
+  const identity = s?.generalSupportIdentity;
+  return !!(s?.notVipResult && !s.lookupInFlight && identity
+    && identity.username.toLowerCase() === String(s.usernameDraft || s.username || "").trim().toLowerCase()
+    && identity.brand.toUpperCase() === String(s.brand || "").trim().toUpperCase());
+}
+
+function generalSupportDetails(s) {
+  if (!isConfirmedNonVvip(s)) return null;
+  const support = generalSupportBrand(s.brand);
+  return support ? { ...support, reply: `Hi! Please contact our ${support.brand} support team through this link for further assistance: ${support.url}` } : null;
+}
+
+function renderGeneralSupport(chatId) {
+  const s = state[chatId];
+  if (!isConfirmedNonVvip(s)) return "";
+  const support = generalSupportDetails(s);
+  return `<section class="general-support" aria-label="General support">
+    <div class="general-support-head"><strong>General support</strong><span class="tier-pill tier-non-vvip">Non-VVIP</span></div>
+    <p>Brand detected: ${escapeHtml(support?.brand || s.brand || "Not identified")}</p>
+    ${support ? `<p>Share this link with the player for further assistance.</p>
+    <div class="general-support-url">${escapeHtml(support.url)}</div>
+    <div class="general-support-actions"><button type="button" class="primary-btn" data-action="copySupportReply" data-chat="${escapeHtml(chatId)}">Copy reply</button><button type="button" class="secondary-btn" data-action="copySupportLink" data-chat="${escapeHtml(chatId)}">Copy link</button></div>
+    <p class="general-support-help">Copy the message, then send it in the chat.</p>
+    <span class="pi-label">Message preview</span><div class="general-support-preview">${escapeHtml(support.reply)}</div>` : '<p>No general-support link is configured for this brand. Check the brand before sharing a link.</p>'}
+  </section>`;
+}
+
 function renderPlayerInfo(chatId) {
   const s = state[chatId];
   const parts = [];
@@ -2734,6 +2786,7 @@ function renderPlayerInfo(chatId) {
     parts.push(field("Last username", s.lastUsernameFound ? escapeHtml(s.lastUsernameValue) : '<span class="pi-muted">N/A</span>'));
   }
   if (s.matchedRow) {
+    if (!parts.length) parts.push(field("Last username", '<span class="pi-muted">—</span>'));
     const edit = playerNameEditor(chatId);
     const canEditName = !s.lookupReadOnly && (previewMode || !!s.matchedRow.pnlRecordId);
     const hasName = !!String(s.matchedRow.customerName || "").trim();
@@ -2746,17 +2799,17 @@ function renderPlayerInfo(chatId) {
         <span class="player-name-help">${previewMode ? "Preview only — the P&L file will not change." : "Saves to Title name in the P&L file."}</span>
         ${edit.error ? `<span class="player-name-error" role="alert">${escapeHtml(edit.error)}</span>` : ""}
       </div>`);
-    } else if (hasName || canEditName) {
+    } else {
       parts.push(field("Name", `<span class="player-name-line"><span class="player-name-text">${hasName ? escapeHtml(s.matchedRow.customerName) : '<span class="pi-muted">—</span>'}</span>${hasName ? `<button type="button" class="player-name-copy" data-action="copyPlayerName" data-chat="${escapeHtml(chatId)}" title="Copy full name" aria-label="Copy full name">${COPY_ICON_SVG}</button>` : ""}${canEditName ? `<button type="button" class="player-name-edit" data-action="editPlayerName" data-chat="${escapeHtml(chatId)}">${hasName ? "Edit" : "Add name"}</button>` : ""}</span>`, " pi-name"));
     }
     const tier = String(s.matchedRow.tier || "—").trim();
     const tierDisplay = tier === "—" || /^tier\b/i.test(tier) ? tier : `Tier ${tier}`;
-    parts.push(field("Tier", tier === "—" ? '<span class="pi-muted">—</span>' : `<span class="tier-pill">${escapeHtml(tierDisplay)}</span>`, " pi-tier"));
+    parts.push(field("Tier", isConfirmedNonVvip(s) ? '<span class="tier-pill tier-non-vvip">Non-VVIP</span>' : tier === "—" ? '<span class="pi-muted">—</span>' : `<span class="tier-pill">${escapeHtml(tierDisplay)}</span>`, " pi-tier"));
     if (s.forcedVipFor && !s.matchedRow.tier) {
       parts.push(field("Note", "Not on the VIP list yet — force looked up", " pi-wide"));
     }
   }
-  return parts.length ? `<div class="player-info">${parts.join("")}</div>` : "";
+  return (parts.length ? `<div class="player-info">${parts.join("")}</div>` : "") + renderGeneralSupport(chatId);
 }
 
 async function copyPlainText(value) {
@@ -6261,7 +6314,12 @@ chatListEl.addEventListener("input", (e) => {
   const input = e.target.closest(".username-input");
   if (!input) return;
   const id = input.closest(".chat-card")?.dataset.chatId;
-  if (id && state[id]) state[id].usernameDraft = input.value;
+  if (id && state[id]) {
+    state[id].usernameDraft = input.value;
+    if (!input.value.trim()) state[id].generalSupportIdentity = null;
+    const slot = input.closest(".chat-card")?.querySelector(".player-info-slot");
+    if (slot) slot.innerHTML = renderPlayerInfo(id);
+  }
 });
 
 chatListEl.addEventListener("keydown", (event) => {
@@ -6447,6 +6505,16 @@ chatListEl.addEventListener("click", async (e) => {
     await savePlayerName(chatId);
     return;
   }
+  if (btn.dataset.action === "copySupportReply" || btn.dataset.action === "copySupportLink") {
+    const support = generalSupportDetails(s);
+    if (!support) { setStatus("Look up this player again before copying a support link.", "info"); return; }
+    await copyPlainText(btn.dataset.action === "copySupportReply" ? support.reply : support.url);
+    const label = btn.textContent;
+    btn.textContent = "✓ Copied";
+    setTimeout(() => { if (btn.isConnected) btn.textContent = label; }, 1200);
+    return;
+  }
+
   if (btn.dataset.action === "copyPlayerName") {
     const fullName = s.matchedRow?.customerName;
     await copyPlainText(fullName);
@@ -7256,6 +7324,8 @@ chatListEl.addEventListener("click", async (e) => {
 
   if (btn.dataset.action === "selectBrand") {
     s.brand = btn.dataset.value;
+    const infoSlot = card.querySelector(".player-info-slot");
+    if (infoSlot) infoSlot.innerHTML = renderPlayerInfo(chatId);
     s.brandDropdownOpen = false;
     card.querySelector(".brand-display").innerHTML = renderBrandDisplay(chatId);
     card.querySelector(".brand-dropdown").innerHTML = renderBrandDropdown(chatId);
