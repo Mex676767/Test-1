@@ -1565,3 +1565,24 @@ body { font-size: 13px; }
 .hw-hint { font-size: 10.5px; color: var(--text-faint); line-height: 1.35; }
 .hw-hint a { color: var(--blue); }
 .hw-preview-switch { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 10.5px; color: var(--text-faint); padding: 2px 0 4px; }
+
+/* Customer summary and inline non-VVIP support. */
+.player-info { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(80px, .8fr); gap: 8px 0; padding-bottom: 8px; }
+.player-info > .pi-field:not(.pi-wide) { padding: 0 12px; }
+.player-info > .pi-field:first-child { padding-left: 0; }
+.player-info > .pi-name, .player-info > .pi-tier { border-left: 1px solid var(--border); }
+.player-info > .pi-tier { padding-right: 0; }
+.player-info .pi-value { font-size: 11px; font-weight: 600; }
+.player-info .pi-label { font-size: 8px; letter-spacing: .08em; }
+.tier-pill.tier-non-vvip { color: #f3ce6b; background: linear-gradient(135deg, #463812, #302713); border-color: #836720; font-size: 10px; font-weight: 500; padding: 1px 7px; border-radius: 6px; }
+.general-support { margin: 10px 0 14px; padding: 12px; border: 1px solid #b58d2c; border-radius: 10px; background: var(--surface); }
+.general-support-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.general-support-head strong { font-size: 14px; }
+.general-support p { font-size: 12px; line-height: 1.5; color: var(--text-muted); margin: 8px 0; }
+.general-support-url, .general-support-preview { background: var(--surface-2); border: 1px solid var(--border); border-radius: 7px; padding: 10px; overflow-wrap: anywhere; color: var(--text); font-size: 12px; line-height: 1.5; user-select: text; }
+.general-support-actions { display: flex; gap: 8px; margin-top: 10px; }
+.general-support-actions button { flex: 1; padding: 9px 5px; border-radius: 7px; font: inherit; font-size: 12px; cursor: pointer; }
+.general-support-actions .primary-btn { background: var(--blue); color: white; border: 1px solid var(--blue); }
+.general-support .general-support-help { font-size: 11px; }
+.general-support-preview { margin-top: 6px; }
+.general-support button:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }

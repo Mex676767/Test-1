@@ -16,7 +16,7 @@ function harness({ preview = false, fail = false, pending } = {}) {
       return { ok: !fail, json: async () => fail ? { ok: false, error: 'Write refused' } : { ok: true, customerName: 'Mr. Tan' } };
     }
   });
-  const api = vm.runInContext(['const playerNameEdits = new Map();', ...['escapeHtml', 'playerNameEditor', 'refreshPlayerName', 'savePlayerName', 'renderPlayerInfo'].map(fn), '({ playerNameEdits, playerNameEditor, savePlayerName, renderPlayerInfo })'].join('\n'), context);
+  const api = vm.runInContext(['const playerNameEdits = new Map();', ...['escapeHtml', 'playerNameEditor', 'refreshPlayerName', 'savePlayerName', 'generalSupportBrand', 'isConfirmedNonVvip', 'generalSupportDetails', 'renderGeneralSupport', 'renderPlayerInfo'].map(fn), '({ playerNameEdits, playerNameEditor, savePlayerName, renderPlayerInfo })'].join('\n'), context);
   const edit = { row: state.c1.matchedRow, username: '115257', brand: 'JOM', original: 'Mr. Wong', draft: 'Mr. Tan', busy: false, error: '' };
   api.playerNameEdits.set('c1', edit);
   return { ...api, state, requests, edit };
