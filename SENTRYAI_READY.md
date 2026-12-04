@@ -121,6 +121,14 @@ References: [official Lark Bitable SDK models](https://raw.githubusercontent.com
 
 ## Review/deployment follow-up
 
+### Birthday history follow-up — 4 December 2026
+
+- Birthday eligibility additionally reads the existing Birthday Bonus table through the shared Lark helpers. Match username and brand; `Claimed = 1` plus `Time of Inspection` in the current Malaysia year means already claimed. A claimed inspection less than three days old also blocks across New Year, preserving the 31 December rule. Existing Customer Approaching checks remain in place.
+- An unclaimed Check amount row does not block. Missing history fields, failed reads, or invalid inspection dates on claimed rows prevent birthday claiming until history can be verified. The Check amount endpoint rechecks before uploading or updating a row; the widget cannot reuse a positive amount after a failed check.
+- No new fields, tables or environment variables. Existing `LARK_TABLE_BIRTHDAY`, `Claimed`, and `Time of Inspection` are used. Client release/cache version: `20261204-1`.
+- This fix is on `fix/birthday-claimed-history`, not deployed. It does not enable or alter cleanup. Before enabling deletion, verify that Birthday `Claimed` and its inspection date survive deletion of linked CA records; a lookup/formula dependent on those records would still lose history. Reporting, workflow links and open-ticket image retention remain separate unresolved concerns.
+- Fake tests cover claimed/unclaimed rows, matching, Malaysia dates, cross-year expiry, invalid dates, empty CA history, preview/training isolation and stale widget amounts. The full suite passed 1,054 tests before the additional lookup integration test; all six new history tests pass separately. Queue suite: 112 passed. Workers runtime smoke passed.
+
 - Owner confirms the existing/new Lark schema and environment names above are configured before rollout. Missing fields warn rather than block agent actions.
 - Free Spin automation check/deletion remains unresolved; no removal is included.
 - Owner chooses/enables the off-peak maintenance schedule after approving deployment.

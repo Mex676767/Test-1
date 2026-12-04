@@ -523,7 +523,7 @@ async function removeBirthdayPicture(chatId) {
 }
 const BIRTHDAY_CHECK_TIMEOUT_MS = 40_000;
 function birthdayReady(s) {
-  return !birthdayGivenThisYear(s) && !!s?.birthdayCheck?.picture && Number(s?.birthdayCheck?.amount) > 0;
+  return !birthdayGivenThisYear(s) && !s?.matchedRow?.birthdayHistoryUnavailable && !s?.birthdayCheck?.error && !!s?.birthdayCheck?.picture && Number(s?.birthdayCheck?.amount) > 0;
 }
 function refreshTicketSlot(chatId) {
   const slot = chatListEl.querySelector(`.chat-card[data-chat-id="${chatId}"] .ticket-slot`);
@@ -544,6 +544,9 @@ function renderBirthdayPanel(chatId, claimed) {
     return `<div class="birthday-fields">${previewSwitch}<div class="birthday-note">Birthday bonus already given to this player this year.</div></div>`;
   }
   const removing = birthdayPictureRemoving.has(chatId);
+  if (s.matchedRow?.birthdayHistoryUnavailable && !claimed) {
+    return `<div class="birthday-fields">${previewSwitch}<div class="birthday-note">Birthday claim history could not be verified. Look up the player again before claiming.</div></div>`;
+  }
   if (removing) check.busy = true;
   const amountLine = removing ? "Removing the ID picture…"
     : check.busy ? "Checking the amount in Lark…"
@@ -604,6 +607,7 @@ async function checkBirthdayAmount(chatId) {
       if (file) form.append("picture", file, file.name || "id-picture.png");
       const res = await fetch("/birthday-bonus", { method: "POST", body: form, signal: controller.signal });
       try { data = await res.json(); } catch (_) { data = null; }
+      if (data?.alreadyClaimed) s.matchedRow = { ...s.matchedRow, birthdayGivenThisYear: true };
       if (!data?.ok) throw new Error(data?.error || `The birthday bonus check failed (HTTP ${res.status}).`);
     }
     s.birthdayCheck = { recordId: data.recordId, amount: Number(data.amount) || 0, bonusType: data.bonusType || "", picture: true, error: "" };

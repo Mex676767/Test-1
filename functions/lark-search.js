@@ -12,7 +12,7 @@ import { summarizeRow, parseChatLink } from "./_lib/ca-row.js";
 import { isConfiguredBonusEligible, listBonusConfigs } from "./_lib/bonus-config.js";
 import { halloweenStatus, malaysiaToday, dayNumber, brandKey, testDateFor } from "./_lib/halloween.js";
 import { readHalloweenRow, readOptionMaps } from "./_lib/halloween-io.js";
-import { birthdayGivenThisYearFrom, epochOf, malaysiaDateOf } from "./_lib/birthday.js";
+import { birthdayGivenThisYearFrom, readBirthdayClaimHistory, epochOf, malaysiaDateOf } from "./_lib/birthday.js";
 import { lookupChatAccess } from "./_lib/chat-access.js";
 import { isTrainingPlayer, trainingLookupBody } from "./_lib/training.js";
 
@@ -328,6 +328,7 @@ async function lookupHandler(event, hardEnd) {
       mooncakeTask,
       vs96Task,
       halloweenTask,
+      birthdayTask,
     ] = await Promise.all([
       optionalLookup("Other-brand check", async () => {
         // The same search also lists today's claims for the free-bonus daily limit (no extra Lark call).
@@ -454,10 +455,11 @@ async function lookupHandler(event, hardEnd) {
         const row = await readHalloweenRow(uname, brandKey(brandVal), { timeoutMs: budget.searchMs });
         return { row, today, maps: row ? await readOptionMaps() : {} };
       }, { failed: true }),
+      optionalLookup("Birthday claim history", () => readBirthdayClaimHistory(uname, brandVal, search), { claimed: false, unavailable: true }),
     ]);
     noteLookupTimings([
       otherBrandsTask, pnlTask, topPnlTask, ltvTask, graceTask, riskTask, vipTask,
-      specialReloadTask, telegram28Task, redeemTask, mooncakeTask, vs96Task, halloweenTask,
+      specialReloadTask, telegram28Task, redeemTask, mooncakeTask, vs96Task, halloweenTask, birthdayTask,
     ]);
     const { configs: configuredBonusConfigs, lookups: configuredBonusTasks } = await configuredBonusLookupsP;
     const [
@@ -474,6 +476,7 @@ async function lookupHandler(event, hardEnd) {
       mooncakeRow,
       vs96Row,
       halloweenRead,
+      birthdayHistory,
       ...configuredBonusValues
     ] = await (async () => {
       budget.searchMs = Math.max(retryMinMs, Math.min(RETRY_MAX_MS, startedAt + lookupBudgetMs - Date.now()));
@@ -491,13 +494,14 @@ async function lookupHandler(event, hardEnd) {
       mooncakeTask,
       vs96Task,
       halloweenTask,
+      birthdayTask,
       ...configuredBonusTasks,
       ]);
     })();
     const { tier, customerName, notVip, birthday: pnlBirthday = "" } = pnlInfo;
     const otherBrands = playerCases?.otherBrands || [];
     const claimsToday = playerCases?.claimsToday ?? null;
-    const birthdayGivenThisYear = !!playerCases?.birthdayGivenThisYear;
+    const birthdayGivenThisYear = !!playerCases?.birthdayGivenThisYear || !!birthdayHistory?.claimed;
     const halloween = halloweenRead?.failed
       ? { state: "closed", failed: true, message: "Halloween progress could not be read. Press Look Up again." }
       : halloweenRead
@@ -562,6 +566,7 @@ async function lookupHandler(event, hardEnd) {
           pnlBirthday,
           birthdayEnabled: !!TABLE_BIRTHDAY,
           birthdayGivenThisYear,
+          birthdayHistoryUnavailable: !!birthdayHistory?.unavailable,
           topPnl: topPnlRow ? toDisplay(topPnlRow.fields[F.swCheck]) : "",
           ltvTest: ltvRow ? toDisplay(ltvRow.fields[F.swChecker]) : "",
           gracePeriod: graceRow ? toDisplay(graceRow.fields[F.swCheck]) : "",

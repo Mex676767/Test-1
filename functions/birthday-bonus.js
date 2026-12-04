@@ -3,7 +3,7 @@ import { isTrainingWrite } from "./_lib/training.js";
 import { createRecord, getRecord, listFields, searchRecords, toDisplay, updateRecord, TABLE_BIRTHDAY } from "./_lib/lark.js";
 import { fileMatchesType, isStoredImage } from "./_lib/ticket-images.js";
 import { uploadPicture } from "./_lib/knowledge.js";
-import { BF, bonusAmountOf, newRowFields, rowYear, malaysiaDateOf } from "./_lib/birthday.js";
+import { BF, bonusAmountOf, newRowFields, rowYear, malaysiaDateOf, birthdayClaimHistoryFrom, requireBirthdayHistoryFields } from "./_lib/birthday.js";
 
 const MAX_PICTURE_BYTES = 5 * 1024 * 1024;
 const RECORD_ID = /^rec[A-Za-z0-9]{6,40}$/;
@@ -77,6 +77,10 @@ export async function handler(event) {
         { field_name: BF.brand, operator: "is", value: [brand] },
       ], undefined, { automaticFields: true }),
     ]);
+    requireBirthdayHistoryFields(catalog);
+    const history = birthdayClaimHistoryFrom(rows, username, brand, nowMs);
+    if (history.claimed) return reply(409, { ok: false, alreadyClaimed: true, error: 'Birthday bonus already claimed this year or within the New Year protection window.' });
+    if (history.unavailable) return reply(503, { ok: false, error: 'Birthday claim history has an invalid Time of Inspection. Check the birthday table before claiming.' });
     // A row already made this year (e.g. Check amount pressed before) is reused, so one birthday never gets two rows.
     const existing = rows.filter((row) => rowYear(row) === year).sort((a, b) => Number(b.created_time) - Number(a.created_time))[0];
     if (!existing && !picture) return reply(400, { ok: false, error: "Attach the customer's ID picture first." });
