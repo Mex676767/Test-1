@@ -49,8 +49,10 @@ test('nothing is sent from the admin preview, without an agent name, or for a ch
 });
 
 test('every way a chat becomes Unknown or stops being Unknown reports it: the tick, the auto-tick, a forced lookup and a failed forced lookup', () => {
-  const setUnknown = app.slice(app.indexOf('function setUnknown'), app.indexOf('function setUnknown') + 400);
-  assert.match(setUnknown, /s\.isUnknown = value;\s*\n\s*reportUnknownTick\(chatId, value, silent\);/);
+  const setUnknown = fn('setUnknown');
+  assert.match(setUnknown, /if \(!value\) \{ reportUnknownTick\(chatId, false, silent\); saveState\(\); return; \}/);
+  assert.match(setUnknown, /reportUnknownTick\(chatId, true, silent, extra\)/);
+  assert.match(app, /setUnknown\(chatId, true, \{ silent: true, reason: "Non-VVIP" \}\);/, 'a confirmed Non-VVIP lookup auto-ticks Unknown again');
   assert.match(app, /if \(forcing\) \{ s\.isUnknown = false; reportUnknownTick\(chatId, false, true\); \}/);
   assert.doesNotMatch(app, /if \(forcing\) \{ s\.isUnknown = true; reportUnknownTick\(chatId, true, true\); \}/);
 });
@@ -93,50 +95,76 @@ test('every way a bonus is claimed or unclaimed reports it: the normal claim, th
   assert.match(app, /amount: riskClaim\?\.valid \? riskClaim\.formattedClaim : programHasAmount\(programKey\) \? extractAmountNumber\(claimedSource\?\.display\) : ""/);
 });
 
-function leftoverHarness({ staleRecords, chatUrl = '', claimed = {}, caRecordId = null, deleteReply = { ok: true }, selectedAgent = '96 Mexha', previewMode = false }) {
-  const calls = { fetched: [], remembered: [], forgotten: [], rendered: 0, status: [] };
+// Runs the real setUnknown + reportUnknownTick + leftover helpers against a fake /unknown-tick answer.
+function unknownHarness({ staleRecords = [], chatUrl = 'https://my.livechatinc.com/chats/CHAT/THREAD', claimed = {}, caRecordId = null, caOwner = '96 Mexha', reply = { ok: true }, selectedAgent = '96 Mexha', previewMode = false, unrecorded = [] } = {}) {
+  const calls = { fetched: [], remembered: [], forgotten: [], rendered: 0, status: [], resolved: [] };
   const context = vm.createContext({
-    state: { THREAD: { chatUrl, claimedPrograms: claimed, caRecordId } },
-    staleRecords, selectedAgent, previewMode,
+    state: { THREAD: { chatUrl, claimedPrograms: claimed, caRecordId, caOwner, username: 'player1', brand: 'PP' } },
+    staleRecords, selectedAgent, previewMode, unrecordedChats: unrecorded, currentLiveChatAccount: 'lc1',
     rememberDeletedRecord: (id) => calls.remembered.push(id),
     forgetDeletedRecord: (id) => calls.forgotten.push(id),
     renderNeedsAttentionPanel: () => { calls.rendered += 1; },
+    resolveUnrecorded: (id, status) => calls.resolved.push([id, status]),
     setStatus: (text, kind) => calls.status.push([text, kind]),
-    logDiagnostic() {}, Set, String, Object, Error, JSON,
-    fetch: async (url, options) => { calls.fetched.push([url, JSON.parse(options.body)]); return { json: async () => deleteReply }; },
+    saveState() {}, logDiagnostic() {}, Set, String, Object, Error, JSON,
+    fetch: async (url, options) => { calls.fetched.push([url, JSON.parse(options.body)]); return { json: async () => (typeof reply === 'function' ? reply(JSON.parse(options.body)) : reply) }; },
   });
-  vm.runInContext(app.match(/function removeStaleRecordsForChat\(chatId, silent\) \{[\s\S]*?\n\}/)[0], context);
-  return { context, calls, run: (silent = false) => { vm.runInContext(`removeStaleRecordsForChat('THREAD', ${silent})`, context); return new Promise((resolve) => setTimeout(resolve, 5)); } };
+  vm.runInContext(['setUnknown', 'reportUnknownTick', 'removeStaleRecordsForChat', 'settleStaleRecords', 'ownsCaseRecord'].map(fn).join('\n'), context);
+  return { context, calls, s: () => vm.runInContext('state.THREAD', context), run: (value = true, opts = {}) => { vm.runInContext(`setUnknown('THREAD', ${value}, ${JSON.stringify(opts)})`, context); return new Promise((resolve) => setTimeout(resolve, 5)); } };
 }
 
-test('Unknown removes the leftover Lark row of this chat even though the card does not remember it', async () => {
-  const h = leftoverHarness({ staleRecords: [{ recordId: 'rec-1', threadId: 'THREAD' }, { recordId: 'rec-2', threadId: 'OTHER' }] });
-  await h.run();
-  assert.deepEqual(h.calls.fetched, [['/lark-stale-records', { agentName: '96 Mexha', deleteRecordId: 'rec-1' }]], 'only this chat\'s row, as this agent');
-  assert.deepEqual(h.calls.remembered, ['rec-1']);
-  assert.deepEqual(vm.runInContext('staleRecords.map((r) => r.recordId)', h.context), ['rec-2'], 'it leaves Needs Attention');
-  assert.equal(h.calls.status.at(-1)[1], 'success');
+test('ticking Unknown sends the case row and this chat\'s leftover rows to /unknown-tick; a confirmed removal clears the card', async () => {
+  const h = unknownHarness({ caRecordId: 'rec-own', staleRecords: [{ recordId: 'rec-1', threadId: 'THREAD' }, { recordId: 'rec-2', threadId: 'OTHER' }], reply: { ok: true, deleted: 'rec-own', staleDeleted: ['rec-1'], excluded: true }, unrecorded: [{ threadId: 'THREAD' }] });
+  await h.run(true, { silent: true, reason: 'Non-VVIP' });
+  const [url, body] = h.calls.fetched[0];
+  assert.equal(url, '/unknown-tick');
+  assert.deepEqual({ recordId: body.recordId, staleRecordIds: body.staleRecordIds, reason: body.reason, ticked: body.ticked, source: body.source, brand: body.brand, accountKey: body.accountKey }, { recordId: 'rec-own', staleRecordIds: ['rec-1'], reason: 'Non-VVIP', ticked: true, source: 'auto', brand: 'PP', accountKey: 'lc1' });
+  assert.equal(body.claimed, undefined);
+  assert.equal(h.s().caRecordId, null);
+  assert.deepEqual(h.calls.remembered, ['rec-1', 'rec-own']);
+  assert.deepEqual(vm.runInContext('staleRecords.map((r) => r.recordId)', h.context), ['rec-2'], 'the leftover leaves Needs Attention');
+  assert.deepEqual(h.calls.forgotten, []);
+  assert.deepEqual(h.calls.resolved, [['THREAD', 'Ignored']], 'an unrecorded-list entry for the chat is written off');
 });
 
-test('the chat is also found by the link of a chat opened from the archive', async () => {
-  const h = leftoverHarness({ staleRecords: [{ recordId: 'rec-9', threadId: 'ARCH' }], chatUrl: 'https://my.livechatinc.com/archives/ARCH' });
+test('the leftover row is also found by the link of a chat opened from the archive', async () => {
+  const h = unknownHarness({ staleRecords: [{ recordId: 'rec-9', threadId: 'ARCH' }], chatUrl: 'https://my.livechatinc.com/archives/ARCH', reply: { ok: true, staleDeleted: ['rec-9'] } });
   await h.run();
-  assert.deepEqual(h.calls.fetched.map((c) => c[1].deleteRecordId), ['rec-9']);
+  assert.deepEqual(h.calls.fetched[0][1].staleRecordIds, ['rec-9']);
+  assert.equal(h.calls.fetched[0][1].reason, undefined, 'a manual tick is "No ID" on the server');
 });
 
-test('nothing is removed when a bonus is claimed, in the preview, with no agent, or for the card\'s own row; a refusal is taken back', async () => {
-  const rows = [{ recordId: 'rec-1', threadId: 'THREAD' }];
-  for (const options of [{ claimed: { topPnl: true } }, { previewMode: true }, { selectedAgent: '' }, { caRecordId: 'rec-1' }]) {
-    const h = leftoverHarness({ staleRecords: [...rows], ...options });
+test('a claimed chat keeps its row (the server is told it is claimed); a refused removal is taken back and can be retried', async () => {
+  const claimed = unknownHarness({ caRecordId: 'rec-own', claimed: { topPnl: true }, staleRecords: [{ recordId: 'rec-1', threadId: 'THREAD' }], reply: { ok: true, kept: 'claimed' } });
+  await claimed.run();
+  assert.equal(claimed.s().caRecordId, 'rec-own');
+  assert.deepEqual([claimed.calls.fetched[0][1].claimed, claimed.calls.fetched[0][1].recordId, claimed.calls.fetched[0][1].staleRecordIds], [true, 'rec-own', []]);
+  assert.deepEqual(claimed.calls.remembered, []);
+  const refused = unknownHarness({ caRecordId: 'rec-own', staleRecords: [{ recordId: 'rec-1', threadId: 'THREAD' }], reply: { ok: true, kept: 'error', staleDeleted: [] } });
+  await refused.run();
+  assert.equal(refused.s().caRecordId, 'rec-own', 'the card keeps its record');
+  assert.deepEqual(refused.calls.forgotten.sort(), ['rec-1', 'rec-own']);
+  assert.equal(vm.runInContext('staleRecords.length', refused.context), 1, 'and the leftover stays listed');
+  const offline = unknownHarness({ caRecordId: 'rec-own', reply: () => { throw new Error('offline'); } });
+  await offline.run();
+  assert.equal(offline.s().caRecordId, 'rec-own');
+});
+
+test('another agent\'s row is not removed locally or claimed as ours; the preview and a missing agent send nothing', async () => {
+  const other = unknownHarness({ caRecordId: 'rec-b', caOwner: '96 Bob', reply: { ok: true, kept: 'otherAgent' } });
+  await other.run();
+  assert.equal(other.calls.fetched[0][1].recordId, 'rec-b');
+  assert.deepEqual(other.calls.remembered, []);
+  for (const options of [{ previewMode: true }, { selectedAgent: '' }]) {
+    const h = unknownHarness({ caRecordId: 'rec-own', staleRecords: [{ recordId: 'rec-1', threadId: 'THREAD' }], ...options });
     await h.run();
     assert.equal(h.calls.fetched.length, 0, JSON.stringify(options));
   }
-  const refused = leftoverHarness({ staleRecords: [...rows], deleteReply: { ok: false, error: 'This record has already been filled in — not removed.' } });
-  await refused.run();
-  assert.deepEqual(refused.calls.forgotten, ['rec-1'], 'a failed delete can be retried');
-  assert.equal(vm.runInContext('staleRecords.length', refused.context), 1, 'and the row stays listed');
 });
 
-test('setUnknown preserves incomplete lookup records', () => {
-  assert.doesNotMatch(fn("setUnknown"), /removeStaleRecordsForChat|lark-delete-record/);
+test('un-ticking only reports the untick (the server clears the exclusion); nothing is removed', async () => {
+  const h = unknownHarness({ caRecordId: null, staleRecords: [{ recordId: 'rec-1', threadId: 'THREAD' }] });
+  await h.run(false);
+  assert.deepEqual(h.calls.fetched.map(([, body]) => [body.ticked, body.staleRecordIds]), [[false, undefined]]);
+  assert.deepEqual(h.calls.remembered, []);
 });

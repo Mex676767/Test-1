@@ -1,0 +1,370 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { initEnv } from './_lib/lark.js';
+import { CONTEXT_FIELDS, RETENTION_MS } from './_lib/case-context.js';
+import { putExclusion, clearExclusion, chatExclusion, mytDay, exclusionKey } from './_lib/exclusions.js';
+import { handler as tickHandler } from './unknown-tick.js';
+import { handler as lookupHandler } from './lark-search.js';
+import { handler as exportHandler, resetExportCache } from './qa-export.js';
+import { handler as retention } from './qa-retention.js';
+import { handler as crosscheck } from './crosscheck.js';
+import { handler as unrecorded } from './livechat-unrecorded.js';
+import { handler as staleRecords } from './lark-stale-records.js';
+
+// Fakes only: Lark is a fake fetch, KV is in memory. Nothing here reaches LiveChat, Lark, tickets or real KV.
+function fakeKv({ failList = false, metadataless = [] } = {}) {
+  const data = new Map();
+  return {
+    data,
+    async put(key, value, options = {}) { data.set(key, { value, metadata: options.metadata, expiration: options.expiration }); },
+    async getWithMetadata(key) { return data.get(key) || { value: null, metadata: null }; },
+    async get(key) { return data.get(key)?.value ?? null; },
+    async delete(key) { data.delete(key); },
+    async list({ prefix = '', limit = 1000, cursor } = {}) {
+      if (failList) throw Error('KV list failed');
+      const names = [...data.keys()].filter((name) => name.startsWith(prefix)).sort();
+      const start = cursor ? Number(cursor) : 0;
+      const page = names.slice(start, start + limit);
+      return { keys: page.map((name) => ({ name, metadata: metadataless.includes(name) ? undefined : data.get(name).metadata })), list_complete: start + limit >= names.length, cursor: String(start + limit) };
+    },
+  };
+}
+
+const json = (data) => new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
+let serial = 0;
+function fakeLark(t, { records = {}, pnl = 'none', caRows = [] } = {}) {
+  const env = {
+    LARK_APP_ID: `excl${++serial}`, LARK_APP_SECRET: 'fake', LARK_BASE_APP_TOKEN: `excl-base${serial}`,
+    LARK_TABLE_CUSTOMER_APPROACHING: 'cases', LARK_TABLE_PNL: 'pnl', LARK_TABLE_UNRECORDED: 'unrec',
+    QA_EXPORT_KEY: 'fake-export', QA_EXPORT_CREATED_TIME_FIELD: 'Created Time', SCAN_KEY: 'fake-admin',
+  };
+  initEnv(env); resetExportCache();
+  const calls = [];
+  const store = { ...records };
+  const original = globalThis.fetch;
+  globalThis.fetch = async (input, options = {}) => {
+    const url = new URL(String(input));
+    const body = options.body ? JSON.parse(options.body) : null;
+    calls.push({ url, method: options.method || 'GET', body });
+    if (url.pathname.includes('tenant_access_token')) return json({ code: 0, tenant_access_token: 'fake', expire: 3600 });
+    if (url.pathname.endsWith('/fields')) return json({ code: 0, data: { items: [...CONTEXT_FIELDS, 'Username', 'Brand', 'Agent Name', 'Inquiry', 'Status', 'Released amount', 'Created Time'].map((name) => ({ field_name: name, type: name === 'Created Time' ? 1001 : 1 })) } });
+    if (url.pathname.endsWith('/records/search')) {
+      if (url.pathname.includes('/tables/pnl/')) {
+        if (pnl === 'fail') return json({ code: 1254043, msg: 'FieldNameNotFound' });
+        return json({ code: 0, data: { items: pnl === 'vvip' ? [{ record_id: 'pnl1', fields: { Tier: 'Tier 3' } }] : [], has_more: false } });
+      }
+      if (url.pathname.includes('/tables/cases/')) return json({ code: 0, data: { items: caRows, has_more: false } });
+      return json({ code: 0, data: { items: [], has_more: false } });
+    }
+    if (options.method === 'POST' && url.pathname.endsWith('/records')) {
+      const id = `recNew${calls.length}`;
+      store[id] = { record_id: id, fields: body.fields };
+      return json({ code: 0, data: { record: store[id] } });
+    }
+    const id = url.pathname.split('/').at(-1);
+    if (options.method === 'PUT') { store[id] = { record_id: id, fields: { ...(store[id]?.fields || {}), ...body.fields } }; return json({ code: 0, data: { record: store[id] } }); }
+    if (options.method === 'DELETE') { delete store[id]; return json({ code: 0, data: { deleted: true } }); }
+    if (url.pathname.includes('/records/')) return store[id] ? json({ code: 0, data: { record: store[id] } }) : json({ code: 1254043, msg: 'RecordIdNotFound' });
+    throw Error(`Unexpected fake request ${url.pathname}`);
+  };
+  t.after(() => { globalThis.fetch = original; resetExportCache(); });
+  return { env, calls, store };
+}
+const writes = (calls) => calls.filter((c) => ['PUT', 'DELETE'].includes(c.method) || (c.method === 'POST' && c.url.pathname.endsWith('/records')));
+const result = async (promise) => { const r = await promise; return { status: r.statusCode, body: JSON.parse(r.body) }; };
+const LINK = 'https://my.livechatinc.com/chats/CHAT1/THREAD1';
+const lookup = (env, kv, extra = {}) => result(lookupHandler({ env: { ...env, UNKNOWN_TICKS: kv }, body: JSON.stringify({ username: 'player1', brand: 'PP', picName: '96 Alice', link: LINK, ...extra }) }));
+const tick = (env, kv, extra = {}) => result(tickHandler({ env: { ...env, UNKNOWN_TICKS: kv }, body: JSON.stringify({ agentName: '96 Alice', ticked: true, threadId: 'THREAD1', chatId: 'CHAT1', caseChatId: 'CHAT1', accountKey: 'lc1', brand: 'PP', username: 'player1', ...extra }) }));
+const exclusionKeys = (kv) => [...kv.data.keys()].filter((key) => key.startsWith('excl:'));
+const exportExclusions = (env, kv, query = {}) => result(exportHandler({ httpMethod: 'GET', headers: { 'x-export-key': 'fake-export' }, env: { ...env, UNKNOWN_TICKS: kv }, queryStringParameters: { from: mytDayDash(Date.now() - 86400000), to: mytDayDash(Date.now() + 86400000), account: 'all', part: 'exclusions', ...query } }));
+const mytDayDash = (ms) => new Date(ms + 8 * 3600000).toISOString().slice(0, 10);
+
+test('a confirmed Non-VVIP lookup writes no VIP Status / Customer Gave ID; the auto-tick removes the fresh row and writes one exclusion that the export lists', async (t) => {
+  const h = fakeLark(t, { pnl: 'none' });
+  const kv = fakeKv();
+  const looked = await lookup(h.env, kv);
+  assert.equal(looked.body.notVip, true);
+  const recordId = looked.body.caRecordId;
+  assert.ok(recordId, 'the lookup created its row as before');
+  const metadataWrites = writes(h.calls).filter((c) => c.method === 'PUT').flatMap((c) => Object.keys(c.body.fields));
+  assert.deepEqual(metadataWrites.filter((name) => ['VIP Status', 'Customer Gave ID', 'Player Tier at Lookup'].includes(name)), [], 'no Non-VVIP or Customer Gave ID = Yes write');
+
+  const ticked = await tick(h.env, kv, { recordId, source: 'auto', reason: 'Non-VVIP' });
+  assert.equal(ticked.body.excluded, true);
+  assert.equal(ticked.body.deleted, recordId);
+  assert.equal(h.store[recordId], undefined, 'no CA row is left');
+  assert.ok(kv.data.has('t:THREAD1:96 alice'), 'the QA tick is still written');
+  const keys = exclusionKeys(kv);
+  assert.deepEqual(keys, [exclusionKey(mytDay(Date.now()), 'lc1', 'THREAD1')]);
+  const meta = kv.data.get(keys[0]).metadata;
+  assert.deepEqual(Object.keys(meta).sort(), ['account', 'agent', 'brand', 'chatId', 'reason', 'threadId', 'time']);
+  assert.equal(meta.reason, 'Non-VVIP');
+  assert.ok(!JSON.stringify([...kv.data.values()]).includes('player1'), 'no username is stored anywhere in KV');
+  assert.ok(kv.data.get(keys[0]).expiration * 1000 - Date.now() > RETENTION_MS - 120000, '45-day expiry');
+
+  const exported = await exportExclusions(h.env, kv);
+  assert.equal(exported.status, 200);
+  assert.deepEqual(exported.body.exclusions.map((e) => [e.chatId, e.threadId, e.account, e.reason, e.agent, e.brand]), [['CHAT1', 'THREAD1', 'lc1', 'Non-VVIP', '96 Alice', 'PP']]);
+  assert.equal(exported.body.exclusionsComplete, true);
+  assert.equal(exported.body.exclusionsNext, null);
+});
+
+test('an Unknown tick (no ID) removes the row without writing Customer Gave ID = No and records reason "No ID"; a repeat keeps one key', async (t) => {
+  const h = fakeLark(t, { records: { recA: { record_id: 'recA', fields: { 'Agent Name': '96 Alice', Username: 'player1', Inquiry: ['Unknown'], Status: 'Done' } } } });
+  const kv = fakeKv();
+  const first = await tick(h.env, kv, { recordId: 'recA' });
+  assert.equal(first.body.deleted, 'recA');
+  assert.equal(h.store.recA, undefined);
+  assert.ok(!writes(h.calls).some((c) => c.method === 'PUT'), 'no Customer Gave ID write');
+  await tick(h.env, kv, {});
+  await tick(h.env, kv, { agentName: '96 Bob' });
+  const keys = exclusionKeys(kv);
+  assert.equal(keys.length, 1, 'the same chat gives one key');
+  assert.equal(kv.data.get(keys[0]).metadata.reason, 'No ID');
+  assert.equal(kv.data.get(keys[0]).metadata.agent, '96 Bob', 'updated in place');
+});
+
+test('a tick without a lookup (no row) still writes the exclusion; a no-link card is keyed by its chat id', async (t) => {
+  const h = fakeLark(t);
+  const kv = fakeKv();
+  await tick(h.env, kv, { threadId: '', caseChatId: '', chatId: 'NOLINK' });
+  assert.deepEqual(exclusionKeys(kv), [exclusionKey(mytDay(Date.now()), 'lc1', 'c-NOLINK')]);
+  assert.equal(writes(h.calls).length, 0);
+});
+
+test('a chat with a claimed bonus keeps its row exactly as today (No ID still writes Customer Gave ID = No) and gets no exclusion', async (t) => {
+  for (const [label, setup, extra] of [
+    ['claim log', (kv) => kv.put('claim:THREAD1:96 bob:topPnl', '1', { metadata: { agent: '96 Bob' } }), {}],
+    ['widget says claimed', () => {}, { claimed: true }],
+    ['released amount on the row', () => {}, { amountOnRow: true }],
+  ]) {
+    const h = fakeLark(t, { records: { recC: { record_id: 'recC', fields: { 'Agent Name': '96 Alice', Username: 'player1', ...(extra.amountOnRow ? { 'Released amount': 18 } : {}) } } } });
+    const kv = fakeKv();
+    await setup(kv);
+    const { amountOnRow, ...body } = extra;
+    const kept = await tick(h.env, kv, { recordId: 'recC', staleRecordIds: ['recStale'], ...body });
+    assert.equal(kept.body.kept, 'claimed', label);
+    assert.ok(h.store.recC, `${label}: the row is never deleted`);
+    assert.ok(!writes(h.calls).some((c) => c.method === 'DELETE'), label);
+    assert.equal(h.store.recC.fields['Customer Gave ID'], 'No', label);
+    assert.deepEqual(exclusionKeys(kv), [], label);
+  }
+  const h = fakeLark(t, { records: { recN: { record_id: 'recN', fields: { 'Agent Name': '96 Alice', Username: 'player1' } } } });
+  const kv = fakeKv();
+  await tick(h.env, kv, { recordId: 'recN', claimed: true, reason: 'Non-VVIP' });
+  assert.equal(h.store.recN.fields['Customer Gave ID'], undefined, 'a claimed Non-VVIP row gets no Customer Gave ID write');
+});
+
+test('another agent\'s row is kept and the chat is not excluded; leftover rows are removed only when blank, this agent\'s and this chat\'s', async (t) => {
+  const h = fakeLark(t, { records: {
+    recB: { record_id: 'recB', fields: { 'Agent Name': '96 Bob', Username: 'player1' } },
+    s1: { record_id: 's1', fields: { 'Agent Name': '96 Alice', Username: 'p', link: { link: LINK } } },
+    s2: { record_id: 's2', fields: { 'Agent Name': '96 Alice', Username: 'p', link: { link: 'https://my.livechatinc.com/chats/X/OTHER' } } },
+    s3: { record_id: 's3', fields: { 'Agent Name': '96 Alice', Username: 'p', Status: 'Done', link: { link: LINK } } },
+    s4: { record_id: 's4', fields: { 'Agent Name': '96 Bob', Username: 'p', link: { link: LINK } } },
+  } });
+  const kv = fakeKv();
+  const other = await tick(h.env, kv, { recordId: 'recB' });
+  assert.equal(other.body.kept, 'otherAgent');
+  assert.ok(h.store.recB);
+  assert.deepEqual(exclusionKeys(kv), []);
+  const cleaned = await tick(h.env, kv, { recordId: '', staleRecordIds: ['s1', 's2', 's3', 's4'] });
+  assert.deepEqual(cleaned.body.staleDeleted, ['s1']);
+  assert.deepEqual(Object.keys(h.store).sort(), ['recB', 's2', 's3', 's4']);
+  assert.equal(cleaned.body.excluded, true);
+});
+
+test('training guards: a training username, record id or leftover id writes and deletes nothing in Lark or KV', async (t) => {
+  const h = fakeLark(t, { records: { recT: { record_id: 'recT', fields: { 'Agent Name': '96 Alice', Username: 'edwintest' } }, recS: { record_id: 'recS', fields: { 'Agent Name': '96 Alice', Username: 'edwintest', link: { link: LINK } } } } });
+  for (const extra of [{ username: 'edwintest' }, { recordId: 'rectrainingcase' }, { recordId: 'recT' }, { readOnly: true }, { preview: true }]) {
+    const kv = fakeKv();
+    const res = await tick(h.env, kv, extra);
+    assert.equal(res.body.ok, true, JSON.stringify(extra));
+    assert.equal(kv.data.size, 0, `${JSON.stringify(extra)}: no KV write`);
+  }
+  const kv = fakeKv();
+  await tick(h.env, kv, { recordId: '', staleRecordIds: ['rectrainingx', 'recS'] });
+  assert.ok(h.store.recT && h.store.recS);
+  assert.ok(!writes(h.calls).length, 'no Lark write or delete at all');
+  // Un-ticking a training chat touches nothing either.
+  const untick = fakeKv();
+  await untick.put('exclref:THREAD1', JSON.stringify({ key: 'excl:x', time: Date.now() }));
+  await tick(h.env, untick, { ticked: false, username: 'edwintest' });
+  assert.ok(untick.data.has('exclref:THREAD1'));
+  // The training lookup never creates rows or touches exclusions.
+  const lookupKv = fakeKv();
+  await putExclusion(lookupKv, { threadId: 'THREAD1', chatId: 'CHAT1', account: 'lc1', agent: 'A', reason: 'No ID' });
+  const before = h.calls.length;
+  await result(lookupHandler({ env: { ...h.env, UNKNOWN_TICKS: lookupKv }, body: JSON.stringify({ username: 'edwintest', brand: 'LPK', picName: '96 Alice', link: LINK }) }));
+  assert.equal(h.calls.length, before);
+  assert.equal(exclusionKeys(lookupKv).length, 1);
+});
+
+test('a failed P&L lookup keeps the row with VIP Status Unknown; a later VVIP match or an untick removes the exclusion', async (t) => {
+  const failed = fakeLark(t, { pnl: 'fail' });
+  const kv = fakeKv();
+  await putExclusion(kv, { threadId: 'THREAD1', chatId: 'CHAT1', account: 'lc1', agent: '96 Alice', brand: 'PP', reason: 'Non-VVIP' });
+  const res = await lookup(failed.env, kv);
+  assert.equal(res.body.notVip, false);
+  assert.equal(failed.store[res.body.caRecordId].fields['VIP Status'], 'Unknown');
+  assert.equal(failed.store[res.body.caRecordId].fields['Customer Gave ID'], 'Yes');
+  assert.deepEqual(exclusionKeys(kv), [], 'the chat now keeps a row, so it is no longer excluded');
+
+  const vvip = fakeLark(t, { pnl: 'vvip' });
+  const kv2 = fakeKv();
+  await putExclusion(kv2, { threadId: 'THREAD1', chatId: 'CHAT1', account: 'lc1', agent: '96 Alice', brand: 'PP', reason: 'No ID' });
+  const found = await lookup(vvip.env, kv2);
+  assert.equal(vvip.store[found.body.caRecordId].fields['VIP Status'], 'VVIP');
+  assert.deepEqual([...kv2.data.keys()], [], 'exclusion and its ref are gone');
+
+  const forced = fakeLark(t, { pnl: 'none' });
+  const kv3 = fakeKv();
+  await putExclusion(kv3, { threadId: 'THREAD1', chatId: 'CHAT1', account: 'lc1', agent: '96 Alice', reason: 'Non-VVIP' });
+  const kept = await lookup(forced.env, kv3, { forceVip: true });
+  assert.ok(forced.store[kept.body.caRecordId], 'a forced lookup keeps its row');
+  assert.deepEqual(exclusionKeys(kv3), []);
+
+  const h = fakeLark(t);
+  const kv4 = fakeKv();
+  await tick(h.env, kv4, {});
+  assert.equal(exclusionKeys(kv4).length, 1);
+  await tick(h.env, kv4, { ticked: false });
+  assert.deepEqual([...kv4.data.keys()].filter((k) => k.startsWith('excl') || k.startsWith('t:')), []);
+});
+
+test('an unforced Non-VVIP lookup does not clear an existing exclusion; preview lookups touch nothing', async (t) => {
+  const h = fakeLark(t, { pnl: 'none' });
+  const kv = fakeKv();
+  await putExclusion(kv, { threadId: 'THREAD1', chatId: 'CHAT1', account: 'lc1', agent: '96 Alice', reason: 'Non-VVIP' });
+  await lookup(h.env, kv);
+  assert.equal(exclusionKeys(kv).length, 1);
+  const p = fakeLark(t, { pnl: 'vvip' });
+  await lookup(p.env, kv, { preview: true });
+  assert.equal(exclusionKeys(kv).length, 1);
+  assert.equal(writes(p.calls).length, 0);
+});
+
+test('without a known account no exclusion key is written, and the response says so', async (t) => {
+  const h = fakeLark(t);
+  const kv = fakeKv();
+  const res = await tick(h.env, kv, { accountKey: '' });
+  assert.equal(res.body.excluded, false);
+  assert.match(res.body.warnings.join(' '), /account/);
+  assert.deepEqual(exclusionKeys(kv), []);
+});
+
+test('export pages exclusions with their own cursor, filters by account and range, and never reports a failed or partial listing as complete', async (t) => {
+  const h = fakeLark(t);
+  const kv = fakeKv();
+  for (let i = 0; i < 5; i += 1) await putExclusion(kv, { threadId: `T${i}`, account: i % 2 ? 'lc2' : 'lc1', agent: 'A', reason: 'No ID' });
+  const seen = [];
+  let cursor;
+  for (let page = 0; page < 5; page += 1) {
+    const res = await exportExclusions(h.env, kv, { limit: '2', ...(cursor ? { exclusionsCursor: cursor } : {}) });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.exclusionsComplete, true);
+    seen.push(...res.body.exclusions.map((e) => e.threadId));
+    cursor = res.body.exclusionsNext;
+    if (!cursor) break;
+  }
+  assert.deepEqual(seen.sort(), ['T0', 'T1', 'T2', 'T3', 'T4']);
+  const lc2 = await exportExclusions(h.env, kv, { account: 'lc2' });
+  assert.deepEqual(lc2.body.exclusions.map((e) => e.threadId).sort(), ['T1', 'T3']);
+  const past = await exportExclusions(h.env, kv, { from: '2026-01-01', to: '2026-01-02' });
+  assert.deepEqual(past.body.exclusions, []);
+  assert.equal(past.body.exclusionsComplete, true);
+
+  const failing = await exportExclusions(h.env, fakeKv({ failList: true }));
+  assert.equal(failing.body.exclusionsComplete, false);
+  assert.match(failing.body.warnings.join(' '), /exclusion/i);
+  const missing = await result(exportHandler({ httpMethod: 'GET', headers: { 'x-export-key': 'fake-export' }, env: h.env, queryStringParameters: { from: '2026-12-01', to: '2026-12-04', account: 'all', part: 'exclusions' } }));
+  assert.equal(missing.body.exclusionsComplete, false);
+  const damaged = fakeKv({ metadataless: [] });
+  await putExclusion(damaged, { threadId: 'TD', account: 'lc1', agent: 'A', reason: 'No ID' });
+  const dkey = exclusionKeys(damaged)[0];
+  damaged.data.get(dkey).metadata = undefined;
+  const partial = await exportExclusions(h.env, damaged);
+  assert.equal(partial.body.exclusionsComplete, false, 'a key without readable metadata makes the list incomplete');
+  assert.equal(writes(h.calls).length, 0, 'export writes nothing to Lark');
+  assert.equal((await exportExclusions(h.env, kv, { exclusionsCursor: 'not-a-cursor' })).status, 400);
+});
+
+test('the default export still returns the same case rows and now adds the exclusion list', async (t) => {
+  const h = fakeLark(t, { caRows: [{ record_id: 'r1', created_time: Date.now() - 1000, fields: { Username: 'u', 'Agent Name': 'A', 'LiveChat Account': 'lc1' } }] });
+  const kv = fakeKv();
+  await putExclusion(kv, { threadId: 'T9', account: 'lc1', agent: 'A', reason: 'Non-VVIP' });
+  const res = await result(exportHandler({ httpMethod: 'GET', headers: { 'x-export-key': 'fake-export' }, env: { ...h.env, UNKNOWN_TICKS: kv }, queryStringParameters: { from: mytDayDash(Date.now() - 86400000), to: mytDayDash(Date.now() + 86400000), account: 'all' } }));
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body.rows.map((r) => r.recordId), ['r1']);
+  assert.equal(res.body.next, null);
+  assert.deepEqual(res.body.exclusions.map((e) => e.threadId), ['T9']);
+  const casesOnly = await result(exportHandler({ httpMethod: 'GET', headers: { 'x-export-key': 'fake-export' }, env: { ...h.env, UNKNOWN_TICKS: kv }, queryStringParameters: { from: mytDayDash(Date.now() - 86400000), to: mytDayDash(Date.now() + 86400000), account: 'all', part: 'cases' } }));
+  assert.equal(casesOnly.body.exclusions, undefined);
+});
+
+test('retention leaves exclusion keys to their TTL and does not fail on them', async (t) => {
+  const h = fakeLark(t);
+  const kv = fakeKv();
+  await putExclusion(kv, { threadId: 'T1', account: 'lc1', agent: 'A', reason: 'No ID' });
+  await kv.put('excl:20260101:lc1:OLD', '1', { metadata: { reason: 'No ID', account: 'lc1', time: Date.now() - RETENTION_MS - 1000 } });
+  for (const apply of [false, true]) {
+    const res = await result(retention({ httpMethod: 'POST', headers: { 'x-scan-key': 'fake-admin' }, env: { ...h.env, UNKNOWN_TICKS: kv }, body: JSON.stringify({ apply, scopes: ['logs'] }) }));
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.body.warnings, []);
+    assert.equal(res.body.eligible.kv, 0);
+  }
+  assert.equal(exclusionKeys(kv).length, 2);
+});
+
+test('QA chat check, the ticks step and the exclusions step recognise excluded chats', async (t) => {
+  const h = fakeLark(t);
+  const kv = fakeKv();
+  await putExclusion(kv, { threadId: 'THREADX', account: 'lc1', agent: '96 Alice', reason: 'Non-VVIP' });
+  const env = { ...h.env, UNKNOWN_TICKS: kv };
+  const ask = async (body) => JSON.parse((await crosscheck({ body: JSON.stringify(body), env, headers: { 'x-scan-key': 'fake-admin' } })).body);
+  const log = await ask({ step: 'chatlog', threadId: 'THREADX' });
+  assert.equal(log.exclusion.reason, 'Non-VVIP');
+  const listed = await ask({ step: 'exclusions' });
+  assert.deepEqual(listed.exclusions.map((e) => e.threadId), ['THREADX']);
+  assert.equal(listed.next, '');
+  assert.equal((await chatExclusion(kv, { threadId: 'THREADX' })).source, 'exclusion');
+  await kv.put('t:THREADY:96 bob', '1', { metadata: { threadId: 'THREADY', agent: '96 Bob' } });
+  assert.equal((await chatExclusion(kv, { threadId: 'THREADY' })).source, 'tick', 'an Unknown tick (any agent) also counts');
+  assert.equal(await chatExclusion(kv, { threadId: 'THREADZ' }), null);
+  await clearExclusion(kv, { threadId: 'THREADX' });
+  assert.equal(await chatExclusion(kv, { threadId: 'THREADX' }), null);
+});
+
+test('stale-records (Needs attention) skips blank rows of excluded or ticked chats', async (t) => {
+  const old = Date.now() - 3600000;
+  const row = (id, thread) => ({ record_id: id, created_time: old, fields: { 'Agent Name': '96 Alice', Username: 'p', Brand: 'PP', link: { link: `https://my.livechatinc.com/chats/C${id}/${thread}` } } });
+  const h = fakeLark(t, { caRows: [row('a', 'TEX'), row('b', 'TTICK'), row('c', 'TOPEN')] });
+  const kv = fakeKv();
+  await putExclusion(kv, { threadId: 'TEX', account: 'lc1', agent: '96 Alice', reason: 'No ID' });
+  await kv.put('t:TTICK:96 alice', '1', { metadata: { threadId: 'TTICK', agent: '96 Alice' } });
+  const res = await result(staleRecords({ env: { ...h.env, UNKNOWN_TICKS: kv }, body: JSON.stringify({ agentName: '96 Alice' }) }));
+  assert.deepEqual(res.body.records.map((r) => r.recordId), ['c']);
+});
+
+test('the agent\'s unrecorded list (Needs attention) leaves out excluded or ticked chats', async (t) => {
+  const h = fakeLark(t);
+  const kv = fakeKv();
+  await putExclusion(kv, { threadId: 'TEX1', account: 'lc1', agent: 'A', reason: 'Non-VVIP' });
+  await kv.put('t:TTICK1:96 bob', '1', { metadata: { threadId: 'TTICK1', agent: '96 Bob' } });
+  const { filterExcludedChats } = await import('./livechat-unrecorded.js');
+  const chats = [{ threadId: 'TEX1' }, { threadId: 'TTICK1' }, { threadId: 'TOPEN1' }];
+  assert.deepEqual((await filterExcludedChats(kv, chats)).map((c) => c.threadId), ['TOPEN1']);
+  assert.deepEqual((await filterExcludedChats(undefined, chats)).length, 3, 'without KV nothing is hidden');
+  assert.equal(typeof unrecorded, 'function');
+});
+
+test('the crosscheck write step refuses to add an excluded or ticked chat to the Unrecorded Chats table', async (t) => {
+  const h = fakeLark(t);
+  const kv = fakeKv();
+  await putExclusion(kv, { threadId: 'TEX', account: 'lc1', agent: 'A', reason: 'No ID' });
+  await kv.put('t:TTICK:96 bob', '1', { metadata: { threadId: 'TTICK', agent: '96 Bob' } });
+  const res = JSON.parse((await crosscheck({ body: JSON.stringify({ step: 'write', entries: ['TEX', 'TTICK', 'TOPEN'].map((threadId) => ({ threadId, chatId: `C${threadId}`, email: 'a@x', account: 'lc1' })) }), env: { ...h.env, UNKNOWN_TICKS: kv }, headers: { 'x-scan-key': 'fake-admin' } })).body);
+  assert.equal(res.created, 1);
+  assert.equal(res.skippedExcluded, 2);
+  assert.deepEqual(writes(h.calls).map((c) => c.body.fields['Thread ID'] ?? Object.values(c.body.fields)[0]), ['TOPEN']);
+});

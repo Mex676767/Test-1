@@ -1,4 +1,5 @@
 import { adapt } from "./_lib/adapt.js";
+import { chatExclusion } from "./_lib/exclusions.js";
 import { isTrainingWrite } from './_lib/training.js';
 import { RETENTION_MS } from './_lib/case-context.js';
 import { searchRecords, getRecord, deleteRecord, toDisplay, TABLE_CUSTOMER_APPROACHING } from "./_lib/lark.js";
@@ -85,8 +86,11 @@ export async function handler(event) {
     const candidates = blank.filter((r) => r.username && r.brand && r.createdAt
       && now - r.createdAt >= MIN_AGE_ENDED_MS);
 
+    const kv = event.env?.UNKNOWN_TICKS;
     const checked = await Promise.all(candidates.map(async (r) => {
       const { chatId, threadId } = parseChatLink(r.link);
+      // A Non-VVIP / No-ID chat (exclusion record or Unknown tick) is not stored in CA on purpose: never "Needs attention".
+      try { if (threadId && await chatExclusion(kv, { threadId, chatId })) return null; } catch (_) { }
       const inspected = threadId && LIVECHAT_PATS.length
         ? await inspectThread(chatId, threadId, accountKey)
         : { active: null, accountKey: "" };

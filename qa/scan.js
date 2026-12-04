@@ -16,7 +16,10 @@ export async function stepWithRetry(step, body, tries = 4, pauseMs = 2000) {
   }
 }
 
-export function planEntries(chats, recorded, existing, account, names = null, { onlyKnown = true, stats = {}, minAgentMessages = 1, minCustomerMessages = 1, exclude = new Set(), only = null } = {}) {
+// Chats kept out of Customer Approaching on purpose (Non-VVIP / No ID) carry a KV exclusion record, keyed by thread or c-<chat id>.
+export const exclusionFor = (exclusions, chat) => exclusions?.get(chat.threadId) || (chat.chatId ? exclusions?.get(`c-${chat.chatId}`) : null) || null;
+
+export function planEntries(chats, recorded, existing, account, names = null, { onlyKnown = true, stats = {}, minAgentMessages = 1, minCustomerMessages = 1, exclude = new Set(), only = null, exclusions = null } = {}) {
   const seen = new Set();
   const entries = [];
   for (const chat of chats) {
@@ -34,7 +37,8 @@ export function planEntries(chats, recorded, existing, account, names = null, { 
       const customerMessages = chat.counts ? (chat.customerMessages || 0) : null;
       if (chat.counts && (agentMessages < minAgentMessages || customerMessages < minCustomerMessages)) { stats.belowMinimum = (stats.belowMinimum || 0) + 1; continue; }
       seen.add(key);
-      entries.push({ threadId: chat.threadId, chatId: chat.chatId, account, email, date: chat.date, customer: chat.customer, agentMessages, customerMessages });
+      const exclusion = exclusionFor(exclusions, chat);
+      entries.push({ threadId: chat.threadId, chatId: chat.chatId, account, email, date: chat.date, customer: chat.customer, agentMessages, customerMessages, ...(exclusion ? { exclusion: exclusion.reason } : {}) });
     }
   }
   return entries;
@@ -133,6 +137,9 @@ export async function scanChats({ step, fromMs, toMs, windowMs, onlyKnown = true
     pageToken = data.next;
   } while (pageToken);
   log(`Customer Approaching: read ${rows} rows; ${recorded.size} chats since the start date have a record.`);
+  stopIfCancelled();
+  const exclusions = await loadExclusions(step);
+  log(`Exclusion records: ${exclusions.size} Non-VVIP / No-ID chats are kept out of Customer Approaching on purpose.`);
 
   const agents = await step({ step: "agents" });
   if (!agents.ok) throw new Error(`agents: ${agents.error}`);
@@ -176,7 +183,7 @@ export async function scanChats({ step, fromMs, toMs, windowMs, onlyKnown = true
 
   const results = await Promise.all(accounts.map(scanAccount));
   const alwaysExcluded = await matchingEmails(results.map((result) => result.chats), ALWAYS_EXCLUDED_HASHES);
-  return { recorded, names: { pairs, byEmail }, byEmail, results, alwaysExcluded };
+  return { recorded, names: { pairs, byEmail }, byEmail, results, alwaysExcluded, exclusions };
 }
 
 export function planAll(scan, { existing = new Set(), onlyKnown = true, minAgentMessages = 1, minCustomerMessages = 1, exclude = [], only = null, log = () => {} } = {}) {
@@ -187,7 +194,7 @@ export function planAll(scan, { existing = new Set(), onlyKnown = true, minAgent
     const { account, chats, fetchedAlone, unjudged, outreach } = result;
     if (!result.configured) { log(`${account}: not configured, skipped.`); continue; }
     const stats = {};
-    const entries = planEntries([...chats.values()], scan.recorded, existing, account, scan.names, { onlyKnown, stats, minAgentMessages, minCustomerMessages, exclude: excluded, only: onlySet });
+    const entries = planEntries([...chats.values()], scan.recorded, existing, account, scan.names, { onlyKnown, stats, minAgentMessages, minCustomerMessages, exclude: excluded, only: onlySet, exclusions: scan.exclusions });
     log(`${account}: ${chats.size} ended chats with an agent message, ${entries.length} never recorded by an agent who uses the widget.${stats.excluded ? ` ${stats.excluded} chat/writer pairs left out: excluded emails.` : ""}${stats.unknownWriters ? ` ${stats.unknownWriters} chat/writer pairs left out: the writer is not in the Agent Logins table (customer service, bots, or an agent who has not opened the widget yet).` : ""}${stats.belowMinimum ? ` ${stats.belowMinimum} left out for having fewer messages than the minimum.` : ""}${outreach ? ` ${outreach} outreach-only chats (the customer never wrote, e.g. Blast) were left out.` : ""}${fetchedAlone ? ` ${fetchedAlone} chats had to be fetched one by one.` : ""}${unjudged ? ` ${unjudged} could NOT be judged (LiveChat refused them); run again to retry.` : ""}`);
     all.push(...entries);
   }
@@ -205,11 +212,28 @@ export function loggedIssues(row) {
 }
 
 export const MARK_LABELS = {
+  excluded: "Excluded: not stored in Customer Approaching (Non-VVIP / No ID)",
   ticked: "Ticked Unknown",
   "ticked-auto": "Ticked Unknown (automatic: Look up said not VIP)",
   "not-ticked": "Not ticked: left without logging",
   untracked: "Before tick tracking",
 };
+
+// Fails loudly: a missing exclusion list would show excluded chats as unrecorded.
+export async function loadExclusions(step) {
+  const exclusions = new Map();
+  let cursor = "";
+  do {
+    const data = await stepWithRetry(step, { step: "exclusions", cursor });
+    if (!data.ok) throw new Error(`exclusions: ${data.error}`);
+    for (const item of data.exclusions || []) {
+      if (item.threadId) exclusions.set(item.threadId, item);
+      if (item.chatId) exclusions.set(`c-${item.chatId}`, item);
+    }
+    cursor = data.next;
+  } while (cursor);
+  return exclusions;
+}
 
 export async function loadTicks(step) {
   const ticks = [];
@@ -241,6 +265,7 @@ export function classifyEntries(entries, { ticks, configured, since }, byEmail) 
     const agent = nameKey(byEmail.get(entry.email));
     const tick = byThread.get(`${agent}|${entry.threadId}`) || byChat.get(`${agent}|${entry.chatId}`) || byChat.get(`${agent}|${entry.threadId}`);
     if (tick) entry.mark = tick.source === "auto" ? "ticked-auto" : "ticked";
+    else if (entry.exclusion) entry.mark = "excluded";
     else if (!configured || !since || entry.date < since) entry.mark = "untracked";
     else entry.mark = "not-ticked";
   }
@@ -263,7 +288,7 @@ export async function dropOwnUntracked(entries) {
 export function countMarks(entries) {
   const counts = { ticked: 0, notTicked: 0, untracked: 0 };
   for (const entry of entries) {
-    if (entry.mark === "ticked" || entry.mark === "ticked-auto") counts.ticked += 1;
+    if (entry.mark === "ticked" || entry.mark === "ticked-auto" || entry.mark === "excluded") counts.ticked += 1;
     else if (entry.mark === "not-ticked") counts.notTicked += 1;
     else counts.untracked += 1;
   }
@@ -336,6 +361,9 @@ export function describeChatLog(data) {
   } else if (ticks.length) {
     verdict = "ticked";
     headline = `Not logged: ${[...new Set(ticks.map((tick) => tick.agent))].join(", ")} ticked Unknown player on this chat`;
+  } else if (data.exclusion) {
+    verdict = "excluded";
+    headline = `Not stored on purpose: ${data.exclusion.reason === "Non-VVIP" ? "the Look up said not VVIP" : "the customer gave no ID"}${data.exclusion.agent ? ` (${data.exclusion.agent})` : ""}`;
   } else {
     verdict = "nothing";
     headline = "Nothing was logged for this chat and nobody ticked Unknown player";

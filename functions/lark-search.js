@@ -1,4 +1,5 @@
 import { saveCaseContext, vipSnapshot } from "./_lib/case-context.js";
+import { clearExclusion } from "./_lib/exclusions.js";
 import { adapt } from "./_lib/adapt.js";
 import {
   searchRecords, createRecord, toDisplay, getFieldOptionMap, findOldestClaimableRow, runWithRequestStart, noteCounter,
@@ -540,8 +541,16 @@ async function lookupHandler(event, hardEnd) {
     if (caseTableFull) noteCounter("caseTableFull");
     for (const source of new Set(lookupWarnings)) noteCounter(`lookupWarning:${source}`);
     const access = await accessP;
-    const contextWarnings = !access.readOnly && caRecordId ? await saveCaseContext({ ...lookupBody, recordId: caRecordId, agentName: agentVal }, { snapshot: vipSnapshot(pnlInfo), customerGaveId: "Yes" }) : [];
+    // A confirmed no-match that the agent did not force is excluded from the CA table: the widget ticks Unknown,
+    // which removes the fresh row and writes a KV exclusion record. Nothing (no Non-VVIP / Customer Gave ID) is written here.
+    const excludedNotVip = notVip === true && !lookupBody.forceVip;
+    const contextWarnings = !access.readOnly && caRecordId && !excludedNotVip ? await saveCaseContext({ ...lookupBody, recordId: caRecordId, agentName: agentVal }, { snapshot: vipSnapshot(pnlInfo), customerGaveId: "Yes" }) : [];
     lookupWarnings.push(...contextWarnings);
+    if (!preview && !access.readOnly && caRecordId && !excludedNotVip && event.env?.UNKNOWN_TICKS) {
+      // This chat now keeps a CA row (VVIP, Unknown or forced), so it is no longer an exclusion.
+      try { await clearExclusion(event.env.UNKNOWN_TICKS, parseChatLink(chatLink)); }
+      catch (error) { console.warn("Exclusion record not cleared", String(error?.message || error).slice(0, 160)); }
+    }
     return {
       statusCode: 200,
       body: JSON.stringify({

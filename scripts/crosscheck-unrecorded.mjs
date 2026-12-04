@@ -1,6 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
-import { archiveLink, createClient, histogram, pool, planAll, planEntries, scanChats, stepWithRetry, summarize, toCsv, windows } from "../qa/scan.js";
+import { archiveLink, createClient, histogram, loadTicks, pool, planAll, planEntries, scanChats, stepWithRetry, summarize, toCsv, windows } from "../qa/scan.js";
 
 export { archiveLink, createClient, histogram, pool, planEntries, stepWithRetry, summarize, toCsv, windows };
 
@@ -20,7 +20,13 @@ export async function run({ step, fromMs, toMs, windowMs, write, onlyKnown = tru
     log(`Unrecorded Chats table: ${existing.size} rows already there.`);
   }
 
-  const all = planAll(scan, { existing, onlyKnown, minAgentMessages, minCustomerMessages, exclude, log: say });
+  const planned = planAll(scan, { existing, onlyKnown, minAgentMessages, minCustomerMessages, exclude, log: say });
+  // Non-VVIP / No-ID chats are not stored in Customer Approaching on purpose: an exclusion record or an
+  // Unknown tick (by any agent) keeps them out of the Unrecorded Chats table (the agents' "Needs attention").
+  const { ticks } = await loadTicks(step);
+  const ticked = new Set(ticks.flatMap((tick) => [tick.threadId, tick.chatId && `c-${tick.chatId}`]).filter(Boolean));
+  const all = planned.filter((entry) => !entry.exclusion && !ticked.has(entry.threadId) && !ticked.has(`c-${entry.chatId}`));
+  if (planned.length !== all.length) log(`${planned.length - all.length} chat/writer pairs left out: the chat was excluded (Non-VVIP / No ID) or ticked Unknown.`);
 
   log("\nNever-recorded chats per agent email:");
   for (const [email, count] of summarize(all)) log(`  ${String(count).padStart(4)}  ${email}`);

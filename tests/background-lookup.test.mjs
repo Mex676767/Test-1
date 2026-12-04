@@ -136,9 +136,20 @@ test("Not VVIP result for a chat that is not in front: stored on its card as an 
   assert.deepEqual(w.calls.status, []);
   assert.equal(w.state.A.generalSupportIdentity.username, "alice");
   assert.equal(w.state.A.generalSupportIdentity.brand, "PP");
-  assert.match(w.state.A.lookupMessage.text, /^Not VVIP — customer ID recorded\./); assert.equal(w.state.A.lookupMessage.kind, 'error'); assert.equal(w.state.A.lookupMessage.attention, false);
-  assert.equal(w.state.A.isUnknown, false); assert.equal(w.state.B.isUnknown, undefined);
+  assert.match(w.state.A.lookupMessage.text, /^Not VVIP — marked Unknown player\./); assert.equal(w.state.A.lookupMessage.kind, 'error'); assert.equal(w.state.A.lookupMessage.attention, false);
+  assert.equal(w.state.A.isUnknown, true, 'Non-VVIP is ticked Unknown, so its CA row is removed and a KV exclusion is written'); assert.equal(w.state.B.isUnknown, undefined);
+  assert.equal(w.calls.fetch[0][7], false, 'a normal lookup does not force VIP');
   assert.deepEqual(w.calls.toast.map((t) => [t.kind, t.text]), [['info', 'Lookup for alice finished (other chat)']]);
+});
+
+test('Force lookup (and a repeat of a forced username) tells the server to keep the row; a forced Non-VVIP is not ticked Unknown', async () => {
+  const w = widget({ persisted: { A: chat() }, focus: 'A', storage: makeStorage(), clock: { now: 1 }, fetchBonusRow: () => Promise.resolve(okResult({ notVip: true })) });
+  await start(w, 'A', { forcing: true });
+  assert.equal(w.calls.fetch[0][7], true);
+  assert.notEqual(w.state.A.isUnknown, true);
+  assert.equal(w.state.A.forcedVipFor, 'alice');
+  await start(w, 'A');
+  assert.equal(w.calls.fetch[1][7], true, 'the same forced username stays forced');
 });
 
 test('a lookup in the chat that IS in front behaves as before: toast + status bar text, and its own card message', async () => {

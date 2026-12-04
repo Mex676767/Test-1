@@ -86,6 +86,16 @@ Training usernames/record IDs and read-only/preview requests are guarded before 
 - Only records within the 45-day window are returned. Ten-second in-memory caching, bounded sequential reads, and an advisory KV lease limit load. Each background read rejoins the shared queue with a fresh request age. KV is eventually consistent: the lease is not a distributed lock. The existing queue has no separate priority lane, so this reduces contention but cannot promise zero impact; Luna should poll off-peak and respect 429/Retry-After.
 - Export never edits Lark records. Its only KV changes are the short-lived coordination lease. There is no full-table fallback if field/filter configuration is invalid.
 
+### Non-VVIP / No-ID exclusions — 4 December 2026 (branch `feature/exclusions-kv`, not deployed)
+
+Owner decision: confirmed Non-VVIP chats and Unknown-player (no ID) chats are not stored in Customer Approaching. This supersedes the "retain Non-VVIP cases" and "Customer Gave ID = No" points above.
+
+- A confirmed no-match lookup that is not forced auto-ticks Unknown again. `/unknown-tick` removes the chat's case row and the agent's blank leftover rows for that chat, then writes a KV exclusion record. Nothing writes `Non-VVIP` or `Customer Gave ID = No` in these flows. Exception: a chat with a claimed bonus (claim log, released amount, or the widget's own claim state) keeps its row exactly as before, and gets no exclusion record.
+- P&L unavailable/unconfigured (`VIP Status = Unknown`), Force lookup and VVIP matches keep the row; such a lookup, or unticking Unknown, deletes any exclusion record for the chat.
+- KV binding: `UNKNOWN_TICKS`. Key `excl:{YYYYMMDD MYT}:{lc1|lc2}:{threadId | c-chatId}`, metadata only (`chatId, threadId, account, agent, brand, reason, time`; reason `Non-VVIP` or `No ID`), 45-day expiry from the first exclusion. A pointer `exclref:{threadId | c-chatId}` keeps one key per chat. The per-agent `t:` tick is still written. No record is written when the LiveChat account is unknown (the response warns).
+- `/qa-export` adds `exclusions`, `exclusionsNext` and `exclusionsComplete` for the same from/to/account range. Page them with `exclusionsCursor`; `part=cases` or `part=exclusions` returns one list only (exclusion-only pages read KV only, no Lark). `exclusionsComplete: false` (with a warning) means the list is unavailable or partial; it is never silently empty. Case rows are unchanged.
+- QA scan, chat check, crosscheck writes, the agent's unrecorded list and stale records treat a chat with an exclusion record or any Unknown tick as intentionally not logged. `/qa-retention` leaves `excl:`/`exclref:` keys to their TTL.
+
 ## Retention and recovery
 
 `POST /qa-retention`, protected by existing `x-scan-key`, defaults to dry-run. Mutation requires JSON `apply: true`. It uses bounded pages and returns per-scope cursors. It is separate from export and agent polling.

@@ -1,4 +1,5 @@
 import { adapt } from "./_lib/adapt.js";
+import { chatExclusion } from "./_lib/exclusions.js";
 import { LIVECHAT_ACCOUNTS } from "./_lib/livechat.js";
 import { identifyAgent } from "./_lib/livechat-identity.js";
 import { searchRecords, updateRecord, toDisplay, TABLE_UNRECORDED } from "./_lib/lark.js";
@@ -6,6 +7,21 @@ import { UNREC } from "./_lib/unrecorded.js";
 
 const THREAD_ID_RE = /^[A-Za-z0-9_-]{4,64}$/;
 const RESOLVE_ALL_CHUNK = 50;
+const EXCLUSION_CHECK_MAX = 100;
+
+// Chats kept out of the CA table on purpose (KV exclusion record, or an Unknown tick by any agent) are not
+// "Needs attention". The check is bounded; chats past the first 100 are listed unchecked.
+export async function filterExcludedChats(kv, chats) {
+  if (!kv) return chats;
+  const checked = chats.slice(0, EXCLUSION_CHECK_MAX);
+  const excluded = new Set();
+  for (let i = 0; i < checked.length; i += 10) {
+    await Promise.all(checked.slice(i, i + 10).map(async (chat) => {
+      try { if (await chatExclusion(kv, chat)) excluded.add(chat); } catch (_) { }
+    }));
+  }
+  return chats.filter((chat) => !excluded.has(chat));
+}
 const clean = (value) => String(value ?? "").trim();
 const reply = (statusCode, body) => ({ statusCode, body: JSON.stringify(body) });
 
@@ -49,7 +65,7 @@ export async function handler(event) {
       }))
       .filter((chat) => THREAD_ID_RE.test(chat.threadId))
       .sort((a, b) => a.date - b.date);
-    return reply(200, { ok: true, chats });
+    return reply(200, { ok: true, chats: await filterExcludedChats(event.env?.UNKNOWN_TICKS, chats) });
   } catch (err) {
     return reply(200, { ok: false, error: err.message });
   }
