@@ -30,8 +30,10 @@ function widget() {
     ticketBulkFor: () => ({ selected: [], visibleRefs: [], running: false, summary: '', status: '' }), renderTicketBulkBar: () => '',
     escapeHtml: value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;'),
     fetch: async url => { requests.push(url); return { json: async () => ({ ok: true, tickets: [], total: 0 }) }; },
+    localStorage: { items: new Map(), getItem(key) { return this.items.has(key) ? this.items.get(key) : null; }, setItem(key, value) { this.items.set(key, String(value)); } },
+    TICKET_PIN_LIMIT: 10, ticketPinUndo: null, ticketPinUndoTimer: null, setTimeout: () => 0, clearTimeout: () => {}, JSON,
   });
-  vm.runInContext(['ticketWorkspaceView', 'ticketStatusTone', 'ticketStatusLabel', 'ticketTitle', 'ticketUpdatedLabel', 'ticketRaisedByLabel', 'ticketRaisedDateLabel', 'ticketUiIcon', 'ticketScopedWho', 'ticketServerFilters', 'ticketListStale', 'ticketMatchesAgent', 'ticketActiveList', 'fetchTicketList', 'renderTicketExplorer', 'renderTicketStatus', 'renderEscalationSection', 'ticketReadAuthor', 'ticketReadFailure', 'searchTickets', 'refreshTicketInbox'].map(fn).join('\n'), context);
+  vm.runInContext(['ticketPinKey', 'ticketPinLoad', 'ticketPinSave', 'ticketPinSnapshot', 'ticketPinRefresh', 'ticketPinFind', 'toggleTicketPin', 'undoTicketUnpin', 'renderTicketPinButton', 'renderTicketPinned', 'ticketWorkspaceView', 'ticketStatusTone', 'ticketStatusLabel', 'ticketTitle', 'ticketUpdatedLabel', 'ticketRaisedByLabel', 'ticketRaisedDateLabel', 'ticketUiIcon', 'ticketScopedWho', 'ticketServerFilters', 'ticketListStale', 'ticketMatchesAgent', 'ticketActiveList', 'fetchTicketList', 'renderTicketExplorer', 'renderTicketStatus', 'renderEscalationSection', 'ticketReadAuthor', 'ticketReadFailure', 'searchTickets', 'refreshTicketInbox'].map(fn).join('\n'), context);
   context.renderTicketSlot = () => {};
   return { state, context, requests, run: code => vm.runInContext(code, context) };
 }
@@ -731,4 +733,73 @@ test('Load all tickets: the rest of the list is read page by page, each ticket o
   assert.equal(failed.result.tickets.length, 100, 'what was loaded stays');
   assert.match(app, /data-action="loadAllTickets"/);
   assert.match(app, /btn\.dataset\.action === "loadAllTickets"/);
+});
+
+test('pinned tickets: pin, show at the top, collapse, unpin with undo, and the pin limit', () => {
+  const w = widget();
+  w.context.currentLiveChatAccount = 'agent-a';
+  w.context.ticketSearchResultsByChat.set('chat', { mode: 'all', total: 3, tickets: [
+    { ref: 'TK1', fields: { status: 'OPEN', member_id: 'p1' } },
+    { ref: 'TK2', fields: { status: 'SOLVED', member_id: 'p2' } },
+    { ref: 'TK3', fields: { status: 'OPEN', member_id: 'p3' } },
+  ] });
+  let html = w.run('renderTicketExplorer("chat")');
+  assert.match(html, /ticket-pinned-empty/, 'no pins: the one-line hint');
+  assert.match(html, /data-action="toggleTicketPin" data-chat="chat" data-ref="TK1" aria-pressed="false"/);
+
+  assert.equal(w.run('toggleTicketPin("chat", "TK2")'), 'pinned');
+  assert.equal(w.run('toggleTicketPin("chat", "TK3")'), 'pinned');
+  const saved = JSON.parse(w.context.localStorage.getItem('rc-ticket-pins:agent-a'));
+  assert.deepEqual(saved.pins.map(pin => pin.ref), ['TK3', 'TK2'], 'newest pin first, saved per agent in this browser');
+  assert.equal(saved.pins[1].fields.member_id, 'p2', 'a snapshot is kept for when the ticket is not loaded');
+
+  w.state.chat.ticketInboxFilter = 'active';
+  html = w.run('renderTicketExplorer("chat")');
+  const group = html.slice(html.indexOf('class="ticket-pinned'), html.indexOf('ticket-inbox-caption'));
+  assert.match(group, /ticket-pinned-count">2</);
+  assert.match(group, /data-action="openTicketResult" data-chat="chat" data-ref="TK2"/, 'pins ignore the list filters: solved TK2 stays pinned');
+  assert.match(html, /data-ref="TK3" aria-pressed="true"/, 'the list row shows it is pinned');
+
+  w.run('(() => { const s = ticketPinLoad(); s.collapsed = true; ticketPinSave(s); })()');
+  html = w.run('renderTicketExplorer("chat")');
+  assert.match(html, /ticket-pinned collapsed/);
+  assert.match(html, /ticket-pinned-peek">TK3, TK2</);
+  assert.doesNotMatch(html, /ticket-pinned-body/, 'collapsed hides the pinned rows');
+
+  assert.equal(w.run('toggleTicketPin("chat", "TK3")'), 'unpinned');
+  html = w.run('renderTicketExplorer("chat")');
+  assert.match(html, /Unpinned TK3.*data-action="undoTicketUnpin"/s);
+  assert.equal(w.run('undoTicketUnpin()'), true);
+  assert.deepEqual(JSON.parse(JSON.stringify(w.run('ticketPinLoad().pins.map(pin => pin.ref)'))), ['TK3', 'TK2'], 'undo puts it back in its place');
+  assert.equal(w.run('undoTicketUnpin()'), false, 'undo works once');
+
+  for (let i = 10; i < 18; i += 1) w.run(`toggleTicketPin("chat", "TK${i}")`);
+  assert.equal(w.run('ticketPinLoad().pins.length'), 10);
+  assert.equal(w.run('toggleTicketPin("chat", "TK99")'), 'full', 'the 11th pin is refused');
+  html = w.run('renderTicketExplorer("chat")');
+  assert.match(html, /data-ref="TK1" aria-pressed="false" aria-label="Pin limit reached \(10\)\. Unpin one first\."/);
+
+  w.context.currentLiveChatAccount = 'agent-b';
+  assert.equal(w.run('ticketPinLoad().pins.length'), 0, 'another agent in the same browser has their own pins');
+});
+
+test('pinned tickets: a pin not in the loaded list shows its snapshot, and a fresh load updates it; bad storage is ignored', () => {
+  const w = widget();
+  w.context.localStorage.setItem('rc-ticket-pins:', JSON.stringify({ pins: [{ ref: 'TK7', fields: { status: 'OPEN', member_id: 'old' } }, { ref: 'TK7' }, null, { ref: 5 }] }));
+  w.context.ticketSearchResultsByChat.set('chat', { mode: 'all', total: 0, tickets: [] });
+  let html = w.run('renderTicketExplorer("chat")');
+  assert.match(html, /ticket-pinned-count">1</, 'duplicates and broken entries are dropped');
+  assert.match(html, /old/);
+  w.context.ticketSearchResultsByChat.set('chat', { mode: 'all', total: 1, tickets: [{ ref: 'TK7', fields: { status: 'SOLVED', member_id: 'new' } }] });
+  html = w.run('renderTicketExplorer("chat")');
+  assert.match(html.slice(html.indexOf('class="ticket-pinned'), html.indexOf('ticket-inbox-caption')), /new/);
+  assert.equal(JSON.parse(w.context.localStorage.getItem('rc-ticket-pins:')).pins[0].fields.status, 'SOLVED');
+  w.context.localStorage.setItem('rc-ticket-pins:', '{not json');
+  assert.equal(w.run('ticketPinLoad().pins.length'), 0);
+});
+
+test('pinned tickets: the ticket page has a Pin button and the clicks are wired', () => {
+  assert.match(app, /renderTicketPinButton\(chatId, s\.ticketRecord\.ref, .*\{ text: true \}\)/);
+  assert.match(app, /\["toggleTicketPin", "toggleTicketPins", "undoTicketUnpin"\]\.includes\(btn\.dataset\.action\)/);
+  assert.match(app, /const TICKET_PIN_LIMIT = 10;/);
 });

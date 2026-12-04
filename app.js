@@ -4634,6 +4634,115 @@ function ticketNoteSave() {
   try { localStorage.setItem(ticketNoteStoreKey, JSON.stringify(ticketNoteStore)); } catch (_) { }
 }
 
+// Pinned tickets: kept per agent in this browser only (no server copy). Each pin keeps a
+// small snapshot so it can still be shown when the ticket is not in the loaded list.
+const TICKET_PIN_LIMIT = 10;
+let ticketPinUndo = null;
+let ticketPinUndoTimer = null;
+
+function ticketPinKey() {
+  return `rc-ticket-pins:${currentLiveChatAccount || ""}`;
+}
+
+// Read fresh every time so two open widget tabs never overwrite each other's pins.
+function ticketPinLoad() {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(ticketPinKey()) || "null"); } catch (_) { saved = null; }
+  const seen = new Set();
+  const pins = (Array.isArray(saved?.pins) ? saved.pins : [])
+    .filter(pin => pin && typeof pin.ref === "string" && pin.ref && !seen.has(pin.ref) && seen.add(pin.ref))
+    .slice(0, TICKET_PIN_LIMIT);
+  return { pins, collapsed: Boolean(saved?.collapsed) };
+}
+
+function ticketPinSave(store) {
+  try { localStorage.setItem(ticketPinKey(), JSON.stringify({ pins: store.pins, collapsed: Boolean(store.collapsed) })); } catch (_) { }
+}
+
+function ticketPinSnapshot(ticket, at) {
+  const fields = {};
+  for (const key of ["status", "query_type", "title", "member_id", "member_platform", "brand"]) {
+    const value = ticket?.fields?.[key];
+    if (value !== undefined && value !== null && value !== "") fields[key] = value;
+  }
+  return { ref: String(ticket.ref), fields, updatedAt: ticket.updatedAt || "", createdAt: ticket.createdAt || "", at: Number(at) || Date.now() };
+}
+
+// Keeps pinned snapshots up to date with tickets the widget has just loaded.
+function ticketPinRefresh(store, tickets) {
+  const latest = new Map((tickets || []).filter(ticket => ticket?.ref).map(ticket => [ticket.ref, ticket]));
+  let changed = false;
+  store.pins = store.pins.map((pin) => {
+    const ticket = latest.get(pin.ref);
+    if (!ticket) return pin;
+    const fresh = ticketPinSnapshot(ticket, pin.at);
+    if (JSON.stringify(fresh) !== JSON.stringify(pin)) changed = true;
+    return fresh;
+  });
+  if (changed) ticketPinSave(store);
+  return store;
+}
+
+function ticketPinFind(chatId, ref) {
+  const s = state[chatId];
+  if (s?.ticketRecord?.ref === ref) return s.ticketRecord;
+  return (ticketActiveList(chatId)?.tickets || []).find(ticket => ticket?.ref === ref) || null;
+}
+
+function toggleTicketPin(chatId, ref) {
+  const store = ticketPinLoad();
+  const index = store.pins.findIndex(pin => pin.ref === ref);
+  clearTimeout(ticketPinUndoTimer);
+  if (index >= 0) {
+    ticketPinUndo = { pin: store.pins[index], index, chatId };
+    store.pins.splice(index, 1);
+    ticketPinSave(store);
+    ticketPinUndoTimer = setTimeout(() => { ticketPinUndo = null; renderTicketSlot(chatId); }, 6000);
+    return "unpinned";
+  }
+  ticketPinUndo = null;
+  if (store.pins.length >= TICKET_PIN_LIMIT) return "full";
+  store.pins.unshift(ticketPinSnapshot(ticketPinFind(chatId, ref) || { ref }));
+  ticketPinSave(store);
+  return "pinned";
+}
+
+function undoTicketUnpin() {
+  clearTimeout(ticketPinUndoTimer);
+  const undo = ticketPinUndo;
+  ticketPinUndo = null;
+  if (!undo) return false;
+  const store = ticketPinLoad();
+  if (store.pins.length >= TICKET_PIN_LIMIT || store.pins.some(pin => pin.ref === undo.pin.ref)) return false;
+  store.pins.splice(Math.min(undo.index, store.pins.length), 0, undo.pin);
+  ticketPinSave(store);
+  return true;
+}
+
+function renderTicketPinButton(chatId, ref, store, { text = false } = {}) {
+  const on = store.pins.some(pin => pin.ref === ref);
+  const full = !on && store.pins.length >= TICKET_PIN_LIMIT;
+  const tip = on ? `Unpin ${ref}` : full ? `Pin limit reached (${TICKET_PIN_LIMIT}). Unpin one first.` : `Pin ${ref} to the top`;
+  return `<button type="button" class="${text ? "ticket-pin-text" : "ticket-pin-btn"}${on ? " pinned" : ""}" data-action="toggleTicketPin" data-chat="${escapeHtml(chatId)}" data-ref="${escapeHtml(ref)}" aria-pressed="${on}" aria-label="${escapeHtml(tip)}" title="${escapeHtml(tip)}"${full ? ' aria-disabled="true"' : ""}>${ticketUiIcon("pin")}${text ? (on ? "Pinned" : "Pin") : ""}</button>`;
+}
+
+function renderTicketPinned(chatId, tickets) {
+  const store = ticketPinRefresh(ticketPinLoad(), tickets);
+  const chat = escapeHtml(chatId);
+  const undo = ticketPinUndo && ticketPinUndo.chatId === chatId
+    ? `<div class="ticket-pin-undo" role="status"><span>Unpinned ${escapeHtml(ticketPinUndo.pin.ref)}</span><button type="button" class="ticket-inbox-text-button" data-action="undoTicketUnpin" data-chat="${chat}">Undo</button></div>` : "";
+  if (!store.pins.length) return `<div class="ticket-pinned-empty">${ticketUiIcon("pin")}<span>Pin a ticket with its pin icon to keep it at the top.</span></div>${undo}`;
+  const rows = store.pins.map(pin => `<div class="ticket-inbox-row-wrap"><button type="button" class="ticket-inbox-row" data-action="openTicketResult" data-chat="${chat}" data-ref="${escapeHtml(pin.ref)}">
+      <span class="ticket-inbox-row-top"><span class="ticket-inbox-ref">${escapeHtml(pin.ref)}</span><span class="ticket-inbox-status ${ticketStatusTone(pin)}">${escapeHtml(ticketStatusLabel(pin))}</span></span>
+      <strong class="ticket-inbox-row-title">${escapeHtml(ticketTitle(pin))}</strong>
+      <span class="ticket-inbox-row-bottom ticket-pinned-line"><span>${escapeHtml(pin.fields?.member_id || "No player ID")}${pin.fields?.member_platform || pin.fields?.brand ? ` · ${escapeHtml(ticketValueDisplay("member_platform", pin.fields.member_platform || pin.fields.brand))}` : ""}</span><span>${escapeHtml(ticketUpdatedLabel(pin))}</span></span>
+    </button>${renderTicketPinButton(chatId, pin.ref, store)}</div>`).join("");
+  return `<section class="ticket-pinned${store.collapsed ? " collapsed" : ""}" aria-label="Pinned tickets">
+    <button type="button" class="ticket-pinned-head" data-action="toggleTicketPins" data-chat="${chat}" aria-expanded="${!store.collapsed}">${ticketUiIcon("pin")}<span>Pinned</span><span class="ticket-pinned-count">${store.pins.length}</span>${store.collapsed ? `<span class="ticket-pinned-peek">${escapeHtml(store.pins.map(pin => pin.ref).join(", "))}</span>` : ""}${ticketUiIcon("chevron")}</button>
+    ${store.collapsed ? "" : `<div class="ticket-pinned-body">${rows}${store.pins.length >= TICKET_PIN_LIMIT ? `<p class="ticket-pinned-full">Pin limit reached (${TICKET_PIN_LIMIT}). Unpin one to add another.</p>` : ""}</div>`}
+  </section>${undo}`;
+}
+
 function ticketNotePeople(ticket) {
   return [ticket?.raisedBy, ...(Array.isArray(ticket?.assignees) ? ticket.assignees : [])].filter(Boolean);
 }
@@ -5088,6 +5197,8 @@ function ticketUiIcon(name) {
     refresh: '<path d="M13 5A6 6 0 1 0 13 11M13 1v4H9"/>',
     bell: '<path d="M3 11h10l-1.5-2V6A3.5 3.5 0 0 0 4.5 6v3L3 11ZM6 13h4"/>',
     filter: '<path d="M2 4h12M4 8h8M6 12h4"/>',
+    pin: '<path d="M5.5 2h5l-.6 4.2L12.5 9h-9l2.6-2.8L5.5 2Z"/><path d="M8 9v5"/>',
+    chevron: '<path d="m4 6 4 4 4-4"/>',
   };
   return `<svg class="ticket-ui-icon" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${paths[name] || ""}</svg>`;
 }
@@ -5290,6 +5401,7 @@ function renderTicketExplorer(chatId) {
     [{ value: "all", label: allLabel }, ...lead, ...values.map(value => ({ value, label: label(value) }))], { allowEmpty: false });
   const activeFilters = [s.ticketExplorerAgent, statusFilter, departmentFilter, marketFilter].filter(value => value && value !== "all").length;
   const counts = { all: tickets.length, active: tickets.filter(ticket => ticketStatusTone(ticket) !== "solved").length, solved: tickets.filter(ticket => ticketStatusTone(ticket) === "solved").length };
+  const pinStore = ticketPinLoad();
   return `<section class="ticket-inbox-list">
     <div class="ticket-inbox-filters" aria-label="Ticket filters">${[["all", "All"], ["active", "Active"], ["solved", "Solved"]].map(([value, label]) => `<button type="button" class="ticket-inbox-filter ${group === value ? "selected" : ""}" aria-pressed="${group === value}" data-action="filterTicketInbox" data-chat="${escapeHtml(chatId)}" data-value="${value}">${label}<span>${counts[value]}</span></button>`).join("")}
       <button type="button" class="ticket-inbox-filter-toggle" data-action="toggleTicketFilters" data-chat="${escapeHtml(chatId)}" aria-label="More ticket filters" aria-expanded="${Boolean(s.ticketFiltersOpen)}">${ticketUiIcon("filter")}${activeFilters ? `<span>${activeFilters}</span>` : ""}</button>
@@ -5301,6 +5413,7 @@ function renderTicketExplorer(chatId) {
       <div class="ticket-explorer-field"><span>Market</span>${filterChoice("ticketExplorerMarket", "All markets", markets)}</div>
       <button type="button" class="ticket-inbox-text-button" data-action="clearTicketFilters" data-chat="${escapeHtml(chatId)}">Clear filters</button>
     </div>` : ""}
+    ${renderTicketPinned(chatId, tickets)}
     ${!result || result.loading ? '<div class="ticket-inbox-empty" role="status">Loading tickets…</div>' : result.error ? `<div class="record-error-banner">${escapeHtml(result.error)}</div><button type="button" class="secondary-btn" data-action="searchTickets" data-chat="${escapeHtml(chatId)}">Try again</button>` : `
     <div class="ticket-inbox-caption"><span>${filtered.length} ticket${filtered.length === 1 ? "" : "s"}</span><span>Latest update</span></div>
     ${renderTicketBulkBar(chatId, filtered)}
@@ -5310,7 +5423,7 @@ function renderTicketExplorer(chatId) {
       <span class="ticket-inbox-row-meta"><span>${escapeHtml(ticket.fields?.member_id || "No player ID")}${ticket.fields?.member_platform || ticket.fields?.brand ? ` · ${escapeHtml(ticketValueDisplay("member_platform", ticket.fields.member_platform || ticket.fields.brand))}` : ""}</span><span>${escapeHtml(ticket.currentDepartment?.name || ticket.currentDepartment?.code || "Unassigned")}</span></span>
       <span class="ticket-inbox-row-meta ticket-inbox-row-raised"><span>${ticketRaisedByLabel(ticket) ? `Raised by ${escapeHtml(ticketRaisedByLabel(ticket))}` : "Raiser unknown"}</span><span>${escapeHtml(ticketRaisedDateLabel(ticket))}</span></span>
       <span class="ticket-inbox-row-bottom"><span>${Number(ticket.commentCount || 0)} comment${Number(ticket.commentCount || 0) === 1 ? "" : "s"}</span><span>${escapeHtml(ticketUpdatedLabel(ticket))}</span></span>
-    </button></div>`).join("") : '<div class="ticket-inbox-empty">No tickets match. Try another search or clear the filters.</div>'}</div>
+    </button>${renderTicketPinButton(chatId, ticket.ref, pinStore)}</div>`).join("") : '<div class="ticket-inbox-empty">No tickets match. Try another search or clear the filters.</div>'}</div>
     ${Number(list?.total) > tickets.length ? `<div class="ticket-inbox-limit"><p>Loaded ${tickets.length} of ${Number(list.total)} tickets. ${list.loadingAll ? "Loading the rest…" : "Search to narrow the results, or load them all."}</p>${list.loadingAll ? "" : `<button type="button" class="secondary-btn ticket-load-all" data-action="loadAllTickets" data-chat="${escapeHtml(chatId)}">Load all ${Math.min(Number(list.total), TICKET_PAGE_SIZE * TICKET_LOAD_ALL_MAX_PAGES)} tickets</button>`}${list.loadAllNote ? `<p class="ticket-inbox-limit-error">${escapeHtml(list.loadAllNote)}</p>` : ""}</div>` : ""}`}
   </section>`;
 }
@@ -6055,7 +6168,7 @@ function renderEscalationSection(chatId) {
   const action = (name, label, classes = "ticket-inbox-text-button", icon = "", attrs = "") => `<button type="button" class="${classes}" data-action="${name}" data-chat="${escapeHtml(chatId)}" ${attrs}>${icon ? ticketUiIcon(icon) : ""}${label}</button>`;
   return `<div class="ticket-inbox-header"><h2>Tickets</h2><div><span class="ticket-bell" data-chat="${escapeHtml(chatId)}">${renderTicketBell(chatId)}</span>${view === "list" ? action("newTicket", "New ticket", "ticket-inbox-primary", "plus") : ""}</div></div>
     ${renderTicketAccountLine(chatId)}
-    ${view !== "list" ? `<div class="ticket-inbox-back">${action("ticketInbox", "All tickets", "ticket-inbox-text-button", "back")}${view === "detail" && s.ticketRecord ? action("openTicketResult", "Refresh", "ticket-inbox-text-button", "refresh", `data-ref="${escapeHtml(s.ticketRecord.ref)}"`) : ""}</div>` : ""}
+    ${view !== "list" ? `<div class="ticket-inbox-back">${action("ticketInbox", "All tickets", "ticket-inbox-text-button", "back")}${view === "detail" && s.ticketRecord ? `<span class="ticket-inbox-back-tools">${action("openTicketResult", "Refresh", "ticket-inbox-text-button", "refresh", `data-ref="${escapeHtml(s.ticketRecord.ref)}"`)}${renderTicketPinButton(chatId, s.ticketRecord.ref, ticketPinRefresh(ticketPinLoad(), [s.ticketRecord]), { text: true })}</span>` : ""}</div>` : ""}
     ${s.escalationError ? `<div class="record-error-banner" role="alert">${escapeHtml(s.escalationError)}</div>` : ""}
     ${view === "list" ? `<div class="ticket-search-row ticket-inbox-search">${ticketUiIcon("search")}<input type="search" class="input ticket-search-input" data-chat="${escapeHtml(chatId)}" value="${escapeHtml(s.ticketSearchQuery || "")}" placeholder="Ticket, player or agent…" aria-label="Search tickets" /><button type="button" class="secondary-btn" data-action="searchTickets" data-chat="${escapeHtml(chatId)}" ${ticketSearchResultsByChat.get(chatId)?.loading ? "disabled" : ""}>Search</button>${action("loadAllTickets", "", "ticket-inbox-refresh", "refresh", 'aria-label="Refresh ticket list"')} </div>${renderTicketExplorer(chatId)}` : view === "detail" ? renderTicketStatus(chatId) : `
     <h3 class="ticket-inbox-form-title">New ticket</h3>
@@ -6685,6 +6798,18 @@ chatListEl.addEventListener("click", async (e) => {
     ticketNoteSave();
     if (store.sound) ticketNoteChime();
     repaintTicketBell();
+    return;
+  }
+
+  if (["toggleTicketPin", "toggleTicketPins", "undoTicketUnpin"].includes(btn.dataset.action)) {
+    if (btn.dataset.action === "toggleTicketPin" && btn.dataset.ref) toggleTicketPin(chatId, btn.dataset.ref);
+    if (btn.dataset.action === "undoTicketUnpin") undoTicketUnpin();
+    if (btn.dataset.action === "toggleTicketPins") {
+      const store = ticketPinLoad();
+      store.collapsed = !store.collapsed;
+      ticketPinSave(store);
+    }
+    renderTicketSlot(chatId);
     return;
   }
 
