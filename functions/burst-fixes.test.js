@@ -44,7 +44,7 @@ async function withLark(route, run) {
 const twins = () => json({ code: 0, data: { items: [blankRow("rec-old", 1), blankRow("rec-twin", 2)], has_more: false } });
 const pending = (promise) => Promise.race([promise.then(() => false), new Promise((resolve) => setTimeout(() => resolve(true), 60))]);
 
-test("a twin delete that hangs does not delay the answer: it is handed to waitUntil and the lookup still returns the kept row", async () => {
+test("a repeat lookup reuses the oldest twin without issuing a cleanup deletion", async () => {
   await withLark((kind, url, options) => {
     if (kind === "caseSearch") return twins();
     if (kind === "get" || kind === "delete") return never(options);
@@ -57,35 +57,34 @@ test("a twin delete that hangs does not delay the answer: it is handed to waitUn
     assert.equal(result.statusCode, 200);
     assert.equal(answer.caRecordId, "rec-old", "the oldest blank row is kept");
     assert.equal(answer.caseRowError, undefined);
-    assert.equal(deferred.length, 1, "the cleanup was handed to waitUntil");
-    assert.equal(await pending(deferred[0]), true, "and is still running (hung) after the response");
-    assert.deepEqual(log.gets, ["rec-twin"]);
+    assert.equal(deferred.length, 0, "no cleanup queued");
+    assert.deepEqual(log.gets, []);
   });
 });
 
-test("when nothing hangs the twin is still deleted exactly once, after the response", async () => {
+test("duplicate incomplete rows remain available for export until expiry", async () => {
   await withLark((kind) => (kind === "caseSearch" ? twins() : undefined), async (log) => {
     const deferred = [];
     const result = await handler(body({}, { waitUntil: (promise) => deferred.push(promise) }));
     assert.equal(JSON.parse(result.body).caRecordId, "rec-old");
     await Promise.all(deferred);
-    assert.deepEqual(log.deletes, ["rec-twin"]);
+    assert.deepEqual(log.deletes, []);
   });
 });
 
-test("without waitUntil (e.g. a caller that does not pass one) the cleanup still starts and still deletes the twin", async () => {
+test("without waitUntil the lookup still retains duplicate incomplete rows", async () => {
   await withLark((kind) => (kind === "caseSearch" ? twins() : undefined), async (log) => {
     const result = await handler(body({}));
     assert.equal(JSON.parse(result.body).caRecordId, "rec-old");
     await new Promise((resolve) => setTimeout(resolve, 100));
-    assert.deepEqual(log.deletes, ["rec-twin"]);
+    assert.deepEqual(log.deletes, []);
   });
 });
 
-test("a twin that was completed in the meantime is NOT deleted (the ownership re-check still runs, just deferred)", async () => {
+test("a completed twin is also retained", async () => {
   await withLark((kind, url) => {
     if (kind === "caseSearch") return twins();
-    if (kind === "get") return json({ code: 0, data: { record: { record_id: "rec-twin", fields: { "Agent Name": "Agent A", Status: "Solved", Inquiry: ["Others"] } } } });
+    if (kind === "get") return json({ code: 0, data: { record: { record_id: "rec-twin", fields: { "Agent Name": "Agent A", Status: "Solved", Inquiry: ["Unknown"] } } } });
   }, async (log) => {
     const deferred = [];
     await handler(body({}, { waitUntil: (promise) => deferred.push(promise) }));

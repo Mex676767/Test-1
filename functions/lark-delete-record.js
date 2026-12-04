@@ -1,7 +1,8 @@
 import { adapt } from "./_lib/adapt.js";
 import { isTrainingWrite } from "./_lib/training.js";
-import { deleteRecord, TABLE_CUSTOMER_APPROACHING } from "./_lib/lark.js";
-import { readOwnership, ownedBy } from "./_lib/ca-row.js";
+import { deleteRecord, getRecord, toDisplay, TABLE_CUSTOMER_APPROACHING } from "./_lib/lark.js";
+import { RETENTION_MS } from './_lib/case-context.js';
+import { ownedBy } from "./_lib/ca-row.js";
 
 export async function handler(event) {
   try {
@@ -10,7 +11,10 @@ export async function handler(event) {
     if (!recordId || !String(agentName || "").trim()) {
       return { statusCode: 400, body: JSON.stringify({ ok: false, error: "recordId and agentName are required" }) };
     }
-    const { owner } = await readOwnership(recordId);
+    const record = await getRecord(TABLE_CUSTOMER_APPROACHING, recordId, { automaticFields: true });
+    if (isTrainingWrite({ recordId, username: toDisplay(record.fields?.Username) })) return { statusCode: 200, body: JSON.stringify({ ok: true, training: true }) };
+    if (!Number(record.created_time) || Date.now() - Number(record.created_time) < RETENTION_MS) return { statusCode: 409, body: JSON.stringify({ ok: false, error: 'Cases are retained for 45 days, including incomplete records.' }) };
+    const owner = toDisplay(record.fields?.['Agent Name']).trim();
     if (!ownedBy(owner, agentName)) {
       return { statusCode: 409, body: JSON.stringify({ ok: false, error: `This record belongs to ${owner} — not removed.` }) };
     }

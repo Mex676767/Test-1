@@ -196,8 +196,8 @@ export function planAll(scan, { existing = new Set(), onlyKnown = true, minAgent
 
 export function loggedIssues(row) {
   const issues = [];
-  if (!row.inquiry || !row.inquiry.length) issues.push("No inquiry");
-  if (!row.status) issues.push("No status");
+  if (row.customerGaveId !== 'No' && (!row.inquiry || !row.inquiry.length)) issues.push("No inquiry");
+  if (row.customerGaveId !== 'No' && !row.status) issues.push("No status");
   if (!row.username) issues.push("No username");
   if (!row.brand) issues.push("No brand");
   if (!row.link) issues.push("No chat link");

@@ -4,7 +4,7 @@ import { handler } from "./lark-stale-records.js";
 import { initEnv as initLarkEnv } from "./_lib/lark.js";
 import { initEnv as initLiveChatEnv } from "./_lib/livechat.js";
 
-test("removes only the empty row when the exact link also has inquiry records", async () => {
+test("retains the incomplete row when the exact link also has inquiry records", async () => {
   initLarkEnv({
     LARK_APP_ID: "app-id",
     LARK_APP_SECRET: "app-secret",
@@ -56,8 +56,8 @@ test("removes only the empty row when the exact link also has inquiry records", 
     });
     const body = JSON.parse(response.body);
     assert.equal(body.ok, true);
-    assert.deepEqual(body.records, []);
-    assert.match(deletedUrl, /records\/rec-blank$/);
+    assert.deepEqual(body.records.map(r => r.recordId), ['rec-blank']);
+    assert.equal(deletedUrl, '');
   } finally {
     globalThis.fetch = originalFetch;
   }

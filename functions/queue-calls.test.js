@@ -186,6 +186,7 @@ function lark({ rows = [], recordOwner = "Agent A", searchFails = false } = {}) 
   return {
     log,
     route: (url, init) => {
+      if (url.includes('/fields?')) return json({ code: 0, data: { items: [] } });
       if (url.includes("/records/search")) { log.searches++; return searchFails ? json({ code: 1254290, msg: "TooManyRequest" }, 429) : json({ code: 0, data: { items: rows, has_more: false } }); }
       if (init.method === "PUT") { log.puts++; log.putBodies.push(JSON.parse(init.body)); return json({ code: 0, data: { record: { record_id: "rec1", fields: {} } } }); }
       if (!init.method || init.method === "GET") { log.gets++; return json({ code: 0, data: { record: { record_id: "rec1", fields: { "Agent Name": recordOwner } } } }); }
@@ -193,7 +194,7 @@ function lark({ rows = [], recordOwner = "Agent A", searchFails = false } = {}) 
     },
   };
 }
-const submit = (extra = {}) => recordHandler({ body: JSON.stringify({ recordId: "rec1", agentName: "Agent A", username: "Player1", brand: "PP", inquiry: ["Others"], status: "Solved", chatLink: "https://my.livechatinc.com/chats/C/T", ...extra }) });
+const submit = (extra = {}) => recordHandler({ body: JSON.stringify({ recordId: "rec1", agentName: "Agent A", username: "Player1", brand: "PP", inquiry: ["Unknown"], status: "Solved", chatLink: "https://my.livechatinc.com/chats/C/T", ...extra }) });
 
 test("C: a submit by the row's owner is checked with ONE search (no record GET) and then updated", async () => {
   initEnv({ ...ENV });
@@ -277,7 +278,7 @@ test("C: every fallback reason is counted: noUsername, noAgent, missing, searchE
   const fake = lark({ rows: [caRow("someone-else", "Agent B")] });
   await withFetch((url, init) => fake.route(url, init), async () => {
     await submit({ username: undefined });
-    await recordHandler({ body: JSON.stringify({ recordId: "rec1", agentName: " ", picName: "", username: "player1", inquiry: ["Others"], status: "Solved" }) }).catch(() => {});
+    await recordHandler({ body: JSON.stringify({ recordId: "rec1", agentName: " ", picName: "", username: "player1", inquiry: ["Unknown"], status: "Solved" }) }).catch(() => {});
     await submit();
   });
   const failing = lark({ searchFails: true });

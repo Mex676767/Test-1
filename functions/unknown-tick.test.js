@@ -9,7 +9,8 @@ function fakeKv() {
   const data = new Map();
   return {
     data,
-    async put(key, value, options = {}) { data.set(key, { value, metadata: options.metadata, ttl: options.expirationTtl }); },
+    async put(key, value, options = {}) { data.set(key, { value, metadata: options.metadata, ttl: options.expirationTtl || options.expiration - Math.floor(Date.now()/1000) }); },
+    async getWithMetadata(key) { return data.get(key) || { value: null, metadata: null }; },
     async get(key) { return data.get(key)?.value ?? null; },
     async delete(key) { data.delete(key); },
     async list({ prefix = "", limit = 1000, cursor } = {}) {
@@ -88,7 +89,8 @@ test("a claim is stored per chat, agent and bonus with its facts in the metadata
   const claim = (extra = {}) => ({ agentName: "96 Alice", threadId: "T1", chatId: "C1", claim: { program: "topPnl", label: "Top 10 P&L", source: "Pass RM18", inquiry: "TOP P&L", amount: "18", ...extra } });
   assert.equal((await send(claim())).ok, true);
   const stored = kv.data.get("claim:T1:96 alice:topPnl");
-  assert.deepEqual({ ...stored.metadata, at: 0 }, { threadId: "T1", chatId: "C1", agent: "96 Alice", program: "topPnl", at: 0, label: "Top 10 P&L", source: "Pass RM18", inquiry: "TOP P&L", amount: "18" });
+  assert.ok(stored.metadata.createdAt > 0);
+  assert.deepEqual({ ...stored.metadata, at: 0, createdAt: 0 }, { threadId: "T1", chatId: "C1", agent: "96 Alice", program: "topPnl", at: 0, createdAt: 0, label: "Top 10 P&L", source: "Pass RM18", inquiry: "TOP P&L", amount: "18" });
   assert.ok(stored.ttl > 86400);
   const since = kv.data.get("meta:claims-since").value;
   await send(claim({ program: "ltvTest", amount: 20 }));

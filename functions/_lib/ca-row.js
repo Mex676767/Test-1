@@ -9,7 +9,7 @@ export const CA = {
 
 export const CA_SUMMARY_FIELDS = [
   CA.username, CA.brand, CA.agentName, CA.inquiry, CA.status, CA.link, CA.amount, CA.claimSecret,
-  CA.dob, CA.telegram, CA.vs96FeedbackQuery1, CA.vs96FeedbackQuery2,
+  CA.dob, CA.telegram, CA.vs96FeedbackQuery1, CA.vs96FeedbackQuery2, 'Customer Gave ID', 'VIP Status',
 ];
 
 export function linkUrl(v) {
@@ -67,6 +67,7 @@ export function summarizeRow(r) {
     link,
     threadId: parseChatLink(link).threadId,
     createdAt: Number(r.created_time) || 0,
+    ...(f['Customer Gave ID'] !== undefined ? { customerGaveId: toDisplay(f['Customer Gave ID']).trim() } : {}),
   };
 }
 

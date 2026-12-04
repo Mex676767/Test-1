@@ -1,13 +1,14 @@
+import { saveCaseContext, vipSnapshot } from "./_lib/case-context.js";
 import { adapt } from "./_lib/adapt.js";
 import {
-  searchRecords, createRecord, deleteRecord, toDisplay, getFieldOptionMap, findOldestClaimableRow, runWithRequestStart, noteCounter,
+  searchRecords, createRecord, toDisplay, getFieldOptionMap, findOldestClaimableRow, runWithRequestStart, noteCounter,
   malaysiaMidnight,
   TABLE_CUSTOMER_APPROACHING, TABLE_REDEEM_CODE, TABLE_PNL,
   TABLE_GRACE_PERIOD, TABLE_TOP_PNL_NIGHT, TABLE_LTV_DAY, TABLE_RISK_PLAYER,
   TABLE_SPECIAL_RELOAD, TABLE_VIP_BOOSTER,
   TABLE_TELEGRAM28, TABLE_MOONCAKE, TABLE_VS96_FEEDBACK, TABLE_HALLOWEEN, TABLE_BIRTHDAY,
 } from "./_lib/lark.js";
-import { readOwnership, ownedBy, summarizeRow, parseChatLink } from "./_lib/ca-row.js";
+import { summarizeRow, parseChatLink } from "./_lib/ca-row.js";
 import { isConfiguredBonusEligible, listBonusConfigs } from "./_lib/bonus-config.js";
 import { halloweenStatus, malaysiaToday, dayNumber, brandKey, testDateFor } from "./_lib/halloween.js";
 import { readHalloweenRow, readOptionMaps } from "./_lib/halloween-io.js";
@@ -107,12 +108,7 @@ async function reusableBlankCase(agent, username, brand, link, timeoutMs = CASE_
       && !row.inquiry.length && !row.status)
     .sort((a, b) => (a.createdAt - b.createdAt) || a.recordId.localeCompare(b.recordId));
   if (!matches.length) return null;
-  if (matches.length > 1) {
-    defer(Promise.allSettled(matches.slice(1).map(async (row) => {
-      const { owner, blank } = await readOwnership(row.recordId);
-      if (blank && ownedBy(owner, agent)) await deleteRecord(TABLE_CUSTOMER_APPROACHING, row.recordId);
-    })));
-  }
+  // Reuse the oldest matching row, but retain every logged case until maintenance expiry.
   return matches[0].recordId;
 }
 
@@ -163,7 +159,8 @@ async function lookupWithDeadline(event) {
 
 async function lookupHandler(event, hardEnd) {
   try {
-    const { username, brand, picName, previousRecordId, link, preview, chatAccess } = JSON.parse(event.body || "{}");
+    const lookupBody = JSON.parse(event.body || "{}");
+    const { username, brand, picName, previousRecordId, link, preview, chatAccess } = lookupBody;
     if (!username || !brand) {
       return { statusCode: 400, body: JSON.stringify({ ok: false, error: "username and brand are required" }) };
     }
@@ -285,14 +282,7 @@ async function lookupHandler(event, hardEnd) {
         }
       }
 
-      if (!preview && previousRecordId && previousRecordId !== recordId) {
-        try {
-          const { owner, blank } = await readOwnership(previousRecordId);
-          if (blank && ownedBy(owner, agentVal)) {
-            await deleteRecord(TABLE_CUSTOMER_APPROACHING, previousRecordId);
-          }
-        } catch (_) { }
-      }
+      // Existing incomplete cases are retained until the 45-day maintenance expiry.
 
       let created = false;
       if (!preview && !recordId) {
@@ -546,6 +536,8 @@ async function lookupHandler(event, hardEnd) {
     if (caseTableFull) noteCounter("caseTableFull");
     for (const source of new Set(lookupWarnings)) noteCounter(`lookupWarning:${source}`);
     const access = await accessP;
+    const contextWarnings = !access.readOnly && caRecordId ? await saveCaseContext({ ...lookupBody, recordId: caRecordId, agentName: agentVal }, { snapshot: vipSnapshot(pnlInfo), customerGaveId: "Yes" }) : [];
+    lookupWarnings.push(...contextWarnings);
     return {
       statusCode: 200,
       body: JSON.stringify({

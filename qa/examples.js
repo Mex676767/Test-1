@@ -8,7 +8,7 @@ export function buildExamples(now = Date.now()) {
   const claim = (extra = {}) => ({ agent: "96 Alice", program: "topPnl", label: "Top 10 P&L", source: "Pass RM18", inquiry: "TOP P&L", amount: "18", at: now - 3 * HOUR, ...extra });
   return [
     { id: "logged", label: "Logged correctly", data: { rows: [row()], ticks: [], claims: [claim()], tracking } },
-    { id: "mismatch", label: "Wrong inquiry and amount", data: { rows: [row({ inquiry: ["Others"], amount: 20 })], ticks: [], claims: [claim()], tracking } },
+    { id: "mismatch", label: "Wrong inquiry and amount", data: { rows: [row({ inquiry: ["Unknown"], amount: 20 })], ticks: [], claims: [claim()], tracking } },
     { id: "missing", label: "Something missing", data: { rows: [row({ agent: "96 Bob", username: "", inquiry: [], status: "", amount: null, claimSecret: false })], ticks: [], claims: [], tracking } },
     { id: "ticked", label: "Ticked Unknown player", data: { rows: [], ticks: [{ threadId: "EXAMPLE", agent: "96 Carl", source: "manual", at: now - 2 * HOUR }], claims: [], tracking } },
     { id: "claimed", label: "Claimed, nothing logged", data: { rows: [], ticks: [], claims: [claim({ agent: "96 Cara", program: "redeemCode", label: "Redeem Code", source: "Active", inquiry: "Redeem Code", amount: "" })], tracking } },

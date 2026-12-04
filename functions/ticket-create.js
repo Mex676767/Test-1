@@ -1,4 +1,6 @@
 import { adapt } from "./_lib/adapt.js";
+import { isTrainingWrite, isTrainingRecord } from './_lib/training.js';
+import { saveCaseContext, RETENTION_SECONDS } from './_lib/case-context.js';
 import { actingAs, flag, isOnBehalfRefusal, needTicketEmail, refusalResponse } from "./_lib/ticket-actor.js";
 import { rememberTicketEmail } from "./_lib/ticket-email.js";
 import { deleteTicketImages, fileMatchesType, isStoredImage, storeTicketImages, useImageBucket } from "./_lib/ticket-images.js";
@@ -27,6 +29,7 @@ export async function handler(event) {
     } else {
       body = JSON.parse(event.body || "{}");
     }
+    if (isTrainingWrite(body) || isTrainingWrite(body.caseContext) || isTrainingRecord(body.caseContext?.caRecordId)) return json(200, { ok: false, training: true, error: 'Training player: no ticket was created.' });
     if (!body.fields || typeof body.fields !== "object" || Array.isArray(body.fields)) {
       return json(400, { ok: false, error: "Ticket fields are required" });
     }
@@ -50,6 +53,11 @@ export async function handler(event) {
     if (totalSize > 10 * 1024 * 1024) return json(413, { ok: false, error: "The complete ticket request must be under 10MB" });
 
     const fields = { ...body.fields };
+    const context = body.caseContext;
+    if (context?.caRecordId && context?.chatLink && !context.readOnly) {
+      const remarks = String(event.env?.TICKETS_IMAGE_LINKS_FIELD || 'remarks');
+      fields[remarks] = [String(fields[remarks] || '').trim(), `Chat: ${context.chatLink}\nCA record: ${context.caRecordId}`].filter(Boolean).join('\n\n');
+    }
     const authorIdField = String(event.env?.TICKETS_AUTHOR_ID_FIELD || "").trim();
     const authorEmailField = String(event.env?.TICKETS_AUTHOR_EMAIL_FIELD || "").trim();
     const onBehalf = flag(event.env?.TICKETS_ON_BEHALF_OF);
@@ -93,7 +101,26 @@ export async function handler(event) {
         const save = rememberTicketEmail(acting.agentLogin.accountKey, acting.agentLogin.login, onBehalfEmail);
         if (event.waitUntil) event.waitUntil(save); else await save;
       }
-      return json(201, { ok: true, id: data.id, ref: data.ref, attachments: data.attachments || [], images: imageKeys.length, ...(onBehalfEmail ? { actedAs: onBehalfEmail } : {}) });
+      let warning = '';
+      if (context?.caRecordId && !context.readOnly) {
+        const ticketLine = `${data.ref} | ${data.id}`;
+        let recoverySaved = false;
+        try {
+            if (!event.env.UNKNOWN_TICKS) throw Error('Pending link storage unavailable');
+            const createdAt = Date.now();
+            await event.env.UNKNOWN_TICKS.put(`qa-ticket-link:${context.accountKey}:${context.caRecordId}:${data.id}`, JSON.stringify({
+              recordId: context.caRecordId, accountKey: context.accountKey, agentName: context.agentName,
+              username: context.username, chatLink: context.chatLink, ticketLine, createdAt,
+            }), { expirationTtl: RETENTION_SECONDS, metadata: { createdAt } });
+            recoverySaved = true;
+        } catch (_) { }
+        const warnings = await saveCaseContext(context, { ticketLine });
+        if (warnings.length) {
+          warning = `Ticket ${data.ref} created but not linked to the case. Don't create it again.`;
+          if (!recoverySaved) warning += ' Pending link could not be saved; manual reconciliation is required.';
+        }
+      }
+      return json(201, { ok: true, id: data.id, ref: data.ref, ...(warning ? { warning } : {}), attachments: data.attachments || [], images: imageKeys.length, ...(onBehalfEmail ? { actedAs: onBehalfEmail } : {}) });
     } catch (err) {
       await deleteTicketImages(event.env, imageKeys);
       if (onBehalfEmail && isOnBehalfRefusal(err)) return refusalResponse(err, onBehalfEmail, acting.source);

@@ -1,6 +1,9 @@
+import { saveCaseContext, RETENTION_SECONDS } from "./_lib/case-context.js";
+import { isTrainingWrite } from "./_lib/training.js";
 import { adapt } from "./_lib/adapt.js";
+import { putRetained } from './_lib/retained-kv.js';
 
-export const TICK_TTL_SECONDS = 120 * 24 * 3600;
+export const TICK_TTL_SECONDS = RETENTION_SECONDS;
 const reply = (statusCode, body) => ({ statusCode, body: JSON.stringify(body) });
 const clean = (value) => String(value ?? "").trim();
 const ID = /^[A-Za-z0-9_.:-]{1,80}$/;
@@ -12,6 +15,7 @@ export async function handler(event) {
     const kv = event.env?.UNKNOWN_TICKS;
     if (!kv) return reply(200, { ok: false, notConfigured: true, error: "UNKNOWN_TICKS (a KV binding) is not set." });
     const body = JSON.parse(event.body || "{}");
+    if (isTrainingWrite(body) || body.readOnly || body.preview) return reply(200, { ok: true, training: isTrainingWrite(body) });
     const threadId = clean(body.threadId);
     const chatId = clean(body.chatId);
     const agent = clean(body.agentName).replace(/\s+/g, " ");
@@ -27,9 +31,10 @@ export async function handler(event) {
 
     const at = Date.now();
     const source = body.source === "auto" ? "auto" : "manual";
-    await kv.put(tickKey(threadId, chatId, agent), "1", { expirationTtl: TICK_TTL_SECONDS, metadata: { threadId, chatId, agent, source, at } });
+    await putRetained(kv, tickKey(threadId, chatId, agent), "1", { threadId, chatId, agent, source, at });
     if (!(await kv.get("meta:since"))) await kv.put("meta:since", String(at));
-    return reply(200, { ok: true, ticked: true });
+    const warnings = await saveCaseContext(body, { customerGaveId: "No" });
+    return reply(200, { ok: true, ticked: true, ...(warnings.length ? { warnings } : {}) });
   } catch (err) {
     return reply(500, { ok: false, error: err.message });
   }

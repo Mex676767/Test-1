@@ -5,7 +5,7 @@ const ID = /^[A-Za-z0-9_.:-]{1,100}$/;
 const ACTIONS = new Set(["resume_chat", "send_event", "deactivate_chat", "add_user_to_chat", "remove_user_from_chat", "skip_ongoing"]);
 const OUTCOMES = new Set(["attempt", "accepted", "failed_or_unknown", "skipped"]);
 const reply = (statusCode, data) => ({ statusCode, headers: { "Cache-Control": "no-store" }, body: JSON.stringify(data) });
-export const RETENTION_SECONDS = 120 * 86400;
+export const RETENTION_SECONDS = 45 * 86400;
 function adminAllowed(event) {
   const expected = String(event.env?.SCAN_KEY || "").trim();
   const supplied = String(event.headers?.["x-scan-key"] || "").trim();

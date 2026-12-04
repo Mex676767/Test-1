@@ -803,7 +803,7 @@ test("B: a write the DO accepted is applied exactly once even if the caller has 
   const { lark, d, done } = await setup({ tables, conc: 1, gap: 10 });
   try {
     const hold = await d.acquire("read", "hold");
-    void d.larkCall(call("PUT", "r1", { requestStartedAt: Date.now() }, { fields: { Status: "Solved", Inquiry: ["Others"] } }));
+    void d.larkCall(call("PUT", "r1", { requestStartedAt: Date.now() }, { fields: { Status: "Solved", Inquiry: ["Unknown"] } }));
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(lark.stats.update || 0, 0, "still queued");
     await d.release(hold.ticket);
@@ -937,7 +937,7 @@ test("A+B+C: 50 whole submits through the real handler -> 3 or fewer searches, 5
   try {
     initPagesEnv(e2eEnv(d));
     const results = await Promise.all(Array.from({ length: 50 }, (_, i) => recordHandler({ body: JSON.stringify({
-      recordId: `rec${i}`, username: `Player${i}`, agentName: "Agent A", brand: "PP", inquiry: ["Others"], status: i % 2 ? "Solved" : "Unsolved",
+      recordId: `rec${i}`, username: `Player${i}`, agentName: "Agent A", brand: "PP", inquiry: ["Unknown"], status: i % 2 ? "Solved" : "Unsolved",
       chatLink: `https://my.livechatinc.com/chats/C${i}/T${i}`, telegram: false, claimSecret: false }) })));
     results.forEach((res, i) => assert.equal(res.statusCode, i === 7 ? 409 : 200, `submit ${i}`));
     assert.ok(lark.stats.search <= 3, `searches: ${lark.stats.search}`);
@@ -946,7 +946,7 @@ test("A+B+C: 50 whole submits through the real handler -> 3 or fewer searches, 5
     rows.forEach((row, i) => {
       if (i === 7) { assert.equal(row.fields.Status, undefined, "another agent's row is never written"); return; }
       assert.equal(row.fields.Status, i % 2 ? "Solved" : "Unsolved");
-      assert.deepEqual(row.fields.Inquiry, ["Others"]);
+      assert.deepEqual(row.fields.Inquiry, ["Unknown"]);
       assert.equal(row.fields["Agent Name"], "Agent A");
     });
     const stats = d.getStats();
@@ -961,7 +961,7 @@ test("A: a Pages request stamps its start on all its steps, so an older submit f
   const { lark, d, done } = await setup({ tables: { ca: { rows, schema: caSchema } }, gap: 20, conc: 1, median: 40 });
   try {
     initPagesEnv(e2eEnv(d));
-    const submit = (i) => recordHandler({ body: JSON.stringify({ recordId: `rec${i}`, username: `player${i}`, agentName: "Agent A", brand: "PP", inquiry: ["Others"], status: "Solved", chatLink: "https://x/y" }) });
+    const submit = (i) => recordHandler({ body: JSON.stringify({ recordId: `rec${i}`, username: `player${i}`, agentName: "Agent A", brand: "PP", inquiry: ["Unknown"], status: "Solved", chatLink: "https://x/y" }) });
     const finished = [];
     const run = [0, 1, 2, 3].map(async (i) => { await new Promise((r) => setTimeout(r, i * 5)); await submit(i); finished.push(i); });
     await Promise.all(run);
@@ -985,7 +985,7 @@ test("2: Unsolved then Solved for one record, both queued -> ONE Lark PUT, final
   try {
     const hold = await d.acquire("read", "hold");
     const puts = spyOnPuts("r1");
-    const first = d.larkCall(putCall("r1", { Status: "Unsolved", Inquiry: ["Others"] }));
+    const first = d.larkCall(putCall("r1", { Status: "Unsolved", Inquiry: ["Unknown"] }));
     const second = d.larkCall(putCall("r1", { Status: "Solved" }));
     await new Promise((r) => setTimeout(r, 30));
     await d.release(hold.ticket);
@@ -993,7 +993,7 @@ test("2: Unsolved then Solved for one record, both queued -> ONE Lark PUT, final
     assert.equal(a.status, 200); assert.equal(b.status, 200);
     assert.equal(JSON.parse(a.body).data.record.fields.Status, "Solved");
     assert.equal(tables.ca.rows[0].fields.Status, "Solved", "latest submit wins");
-    assert.deepEqual(tables.ca.rows[0].fields.Inquiry, ["Others"], "fields only the older write had are kept (same as applying them in order)");
+    assert.deepEqual(tables.ca.rows[0].fields.Inquiry, ["Unknown"], "fields only the older write had are kept (same as applying them in order)");
     assert.equal(lark.stats.update, 1, "<= 2 PUTs, here exactly one");
     assert.equal(puts.length, 1);
     assert.equal(d.getStats().writesSuperseded, 1);
@@ -1438,7 +1438,7 @@ test("4: end to end with the flag on: refused (409) rows never enter a batch; th
     initPagesEnv({ ...e2eEnv(d), LARK_BATCH_UPDATE: "1" });
     const bodies = spyOnBatchUpdates();
     const results = await Promise.all(Array.from({ length: 50 }, (_, i) => recordHandler({ body: JSON.stringify({
-      recordId: `rec${i}`, username: `Player${i}`, agentName: "Agent A", brand: "PP", inquiry: ["Others"], status: "Solved",
+      recordId: `rec${i}`, username: `Player${i}`, agentName: "Agent A", brand: "PP", inquiry: ["Unknown"], status: "Solved",
       chatLink: `https://my.livechatinc.com/chats/C${i}/T${i}`, telegram: false, claimSecret: false }) })));
     results.forEach((res, i) => assert.equal(res.statusCode, i % 10 === 7 ? 409 : 200, `submit ${i}`));
     const sent = bodies.flat().map((r) => r.record_id);

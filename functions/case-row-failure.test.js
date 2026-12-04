@@ -187,7 +187,7 @@ test("a repeat lookup that matches the same blank row reuses it without reading 
   });
 });
 
-test("a repeat lookup for a different player still deletes the old blank row (once) and creates the new one", async () => {
+test("a repeat lookup for a different player retains the old incomplete row and creates the new one", async () => {
   await withLark({
     caseSearch: noBlankRow,
     create: created,
@@ -205,7 +205,7 @@ test("a repeat lookup for a different player still deletes the old blank row (on
     const body = JSON.parse((await lookupAgain("rec-old")).body);
     assert.equal(body.caRecordId, "rec-created");
     assert.equal(calls.creates.length, 1);
-    assert.deepEqual(seen, ["GET", "DELETE"], "ownership read, then delete");
+    assert.deepEqual(seen, [], "the old case remains until retention expiry");
   });
 });
 

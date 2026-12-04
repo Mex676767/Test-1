@@ -1,28 +1,12 @@
 import { adapt } from "./_lib/adapt.js";
+import { isTrainingWrite } from './_lib/training.js';
+import { RETENTION_MS } from './_lib/case-context.js';
 import { searchRecords, getRecord, deleteRecord, toDisplay, TABLE_CUSTOMER_APPROACHING } from "./_lib/lark.js";
 import { LIVECHAT_PATS, accountKeyForPat } from "./_lib/livechat.js";
 import { CA, CA_SUMMARY_FIELDS, summarizeRow, parseChatLink, archiveUrl, isBlank } from "./_lib/ca-row.js";
 
 const MIN_AGE_NO_LINK_MS = 30 * 60 * 1000;
 const MIN_AGE_ENDED_MS = 3 * 60 * 1000;
-async function removeCompletedTwinDuplicate(row) {
-  const exactLink = String(row.link || "").trim().replace(/\/$/, "");
-  if (!exactLink) return false;
-  const related = await searchRecords(TABLE_CUSTOMER_APPROACHING, [
-    { field_name: CA.agentName, operator: "is", value: [row.agent] },
-    { field_name: CA.username, operator: "is", value: [row.username] },
-    { field_name: CA.brand, operator: "is", value: [row.brand] },
-  ], undefined, { pageSize: 100, automaticFields: true, fieldNames: CA_SUMMARY_FIELDS });
-  const completedTwin = related.map(summarizeRow).some((candidate) =>
-    candidate.recordId !== row.recordId
-    && String(candidate.link || "").trim().replace(/\/$/, "") === exactLink
-    && candidate.inquiry.length > 0
-  );
-  if (!completedTwin) return false;
-  await deleteRecord(TABLE_CUSTOMER_APPROACHING, row.recordId);
-  return true;
-}
-
 async function inspectThread(chatId, threadId, preferredAccountKey) {
   const orderedPats = [...LIVECHAT_PATS].sort((a, b) =>
     Number(accountKeyForPat(b) === preferredAccountKey) - Number(accountKeyForPat(a) === preferredAccountKey)
@@ -72,8 +56,10 @@ export async function handler(event) {
     }
 
     if (deleteRecordId) {
-      const rec = await getRecord(TABLE_CUSTOMER_APPROACHING, deleteRecordId);
+      if (isTrainingWrite({ deleteRecordId })) return { statusCode: 200, body: JSON.stringify({ ok: true, training: true }) };
+      const rec = await getRecord(TABLE_CUSTOMER_APPROACHING, deleteRecordId, { automaticFields: true });
       const f = rec.fields || {};
+      if (!Number(rec.created_time) || Date.now() - Number(rec.created_time) < RETENTION_MS) return { statusCode: 409, body: JSON.stringify({ ok: false, error: 'Lookup records are retained for 45 days, including incomplete records.' }) };
       if (toDisplay(f[CA.agentName]).trim() !== agent) {
         return { statusCode: 403, body: JSON.stringify({ ok: false, error: "This record belongs to a different agent." }) };
       }
@@ -92,7 +78,7 @@ export async function handler(event) {
 
     const blank = items
       .map(summarizeRow)
-      .filter((r) => r.agent === agent && !r.inquiry.length && !r.status);
+      .filter((r) => r.agent === agent && !r.inquiry.length && !r.status && r.customerGaveId !== 'No');
     const blankIds = new Set(blank.map((r) => r.recordId));
 
     const now = Date.now();
@@ -108,11 +94,6 @@ export async function handler(event) {
       if (accountKey && inspected.accountKey && inspected.accountKey !== accountKey) return null;
       if (active === true) return null;
       if (active === null && now - r.createdAt < MIN_AGE_NO_LINK_MS) return null;
-      if (active === false) {
-        try {
-          if (await removeCompletedTwinDuplicate(r)) return null;
-        } catch (_) { }
-      }
       return {
         recordId: r.recordId,
         username: r.username,

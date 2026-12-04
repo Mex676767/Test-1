@@ -1,3 +1,5 @@
+import { normalizeInquiries } from "./_lib/inquiries.js";
+import { saveCaseContext } from "./_lib/case-context.js";
 import { adapt } from "./_lib/adapt.js";
 import { isTrainingWrite } from "./_lib/training.js";
 import { updateRecord, TABLE_CUSTOMER_APPROACHING } from "./_lib/lark.js";
@@ -26,11 +28,12 @@ export function handler(event) { return runWithRequestStart(() => recordHandler(
 async function recordHandler(event) {
   try {
     var body = JSON.parse(event.body || "{}");
+    if (body.readOnly || body.preview) return { statusCode: 200, body: JSON.stringify({ ok: true, skipped: true }) };
     if (isTrainingWrite(body)) return { statusCode: 200, body: JSON.stringify({ ok: true, training: true }) };
     var recordId = body.recordId;
     var agentName = body.agentName || body.picName || "";
     var brand = body.brand || "";
-    var inquiry = body.inquiry;
+    var inquiry = Array.isArray(body.inquiry) ? normalizeInquiries(body.inquiry) : body.inquiry;
     var status = body.status;
     var releasedAmount = body.releasedAmount;
     var releasedAmountRaw = body.releasedAmountRaw;
@@ -76,7 +79,8 @@ async function recordHandler(event) {
       var linked = await updateRecord(TABLE_CUSTOMER_APPROACHING, recordId, {
         "link": { link: chatLink, text: chatLink }
       });
-      return { statusCode: 200, body: JSON.stringify({ ok: true, record: linked }) };
+      const warnings = await saveCaseContext(body);
+      return { statusCode: 200, body: JSON.stringify({ ok: true, record: linked, warnings }) };
     }
 
     if (!recordId || !inquiry || !inquiry.length || !status) {
@@ -103,7 +107,8 @@ async function recordHandler(event) {
 
     if (doubleBonusAck) fields[DOUBLE_BONUS_FIELD] = doubleBonusAck;
     var record = await updateRecord(TABLE_CUSTOMER_APPROACHING, recordId, fields);
-    return { statusCode: 200, body: JSON.stringify({ ok: true, record: record }) };
+    const warnings = await saveCaseContext(body);
+    return { statusCode: 200, body: JSON.stringify({ ok: true, record: record, warnings }) };
   } catch (err) {
     return { statusCode: 500, body: JSON.stringify({ ok: false, error: err.message }) };
   }

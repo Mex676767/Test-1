@@ -1,6 +1,10 @@
 import { adapt } from "./_lib/adapt.js";
+import { isTrainingWrite, isTrainingRecord } from './_lib/training.js';
+import { persistClaimHistory } from './_lib/claim-history.js';
+import { RETENTION_SECONDS } from './_lib/case-context.js';
+import { putRetained } from './_lib/retained-kv.js';
 
-export const CLAIM_TTL_SECONDS = 120 * 24 * 3600;
+export const CLAIM_TTL_SECONDS = RETENTION_SECONDS;
 const reply = (statusCode, body) => ({ statusCode, body: JSON.stringify(body) });
 const clean = (value) => String(value ?? "").trim();
 const ID = /^[A-Za-z0-9_.:-]{1,80}$/;
@@ -10,9 +14,10 @@ export const claimPrefix = (threadId, chatId, agent) => `claim:${threadId || `c-
 
 export async function handler(event) {
   try {
+    const body = JSON.parse(event.body || "{}");
+    if (body.readOnly || body.preview || isTrainingWrite(body) || isTrainingRecord(body.caRecordId)) return reply(200, { ok: true, training: isTrainingWrite(body) || isTrainingRecord(body.caRecordId) });
     const kv = event.env?.UNKNOWN_TICKS;
     if (!kv) return reply(200, { ok: false, notConfigured: true, error: "UNKNOWN_TICKS (a KV binding) is not set." });
-    const body = JSON.parse(event.body || "{}");
     const threadId = clean(body.threadId);
     const chatId = clean(body.chatId);
     const agent = clean(body.agentName).replace(/\s+/g, " ");
@@ -21,12 +26,13 @@ export async function handler(event) {
     if ((threadId && !ID.test(threadId)) || (chatId && !ID.test(chatId))) return reply(400, { ok: false, error: "Invalid chat id." });
 
     if (body.remove === true) {
+      const warnings = await persistClaimHistory(event.env, body);
       const prefixes = [threadId && claimPrefix(threadId, "", agent), chatId && claimPrefix("", chatId, agent)].filter(Boolean);
       for (const prefix of prefixes) {
         const listed = await kv.list({ prefix, limit: 100 });
         await Promise.all(listed.keys.map((key) => kv.delete(key.name)));
       }
-      return reply(200, { ok: true, removed: true });
+      return reply(200, { ok: true, removed: true, warnings });
     }
 
     const claim = body.claim || {};
@@ -40,9 +46,10 @@ export async function handler(event) {
       inquiry: clean(claim.inquiry).slice(0, 80),
       amount: clean(claim.amount).slice(0, 60),
     };
-    await kv.put(`${claimPrefix(threadId, chatId, agent)}${program}`, "1", { expirationTtl: CLAIM_TTL_SECONDS, metadata });
+    await putRetained(kv, `${claimPrefix(threadId, chatId, agent)}${program}`, "1", metadata);
     if (!(await kv.get("meta:claims-since"))) await kv.put("meta:claims-since", String(at));
-    return reply(200, { ok: true });
+    const warnings = await persistClaimHistory(event.env, body);
+    return reply(200, { ok: true, warnings });
   } catch (err) {
     return reply(500, { ok: false, error: err.message });
   }
