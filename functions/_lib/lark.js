@@ -63,6 +63,10 @@ export function runWithRequestStart(fn, startedAt = Date.now()) {
   if (requestContext.getStore()) return fn();
   return requestContext.run({ startedAt, id: ++requestSeq }, fn);
 }
+// Background pages rejoin at the current queue age instead of keeping an old export's place.
+export function runAsBackgroundCall(fn) {
+  return requestContext.run({ startedAt: Date.now(), id: ++requestSeq }, fn);
+}
 const currentRequestStart = () => requestContext.getStore()?.startedAt;
 // Cloudflare (handle_cross_request_promise_resolution) never settles a promise for a request other than the one that
 // created it, so a shared in-flight promise may only be reused inside the request that started it. Cached VALUES
@@ -741,8 +745,8 @@ async function searchPageWith(token, tableId, conditions, { pageSize = 500, page
 }
 
 export function getRecord(...args) { return withToken((token) => getRecordWith(token, ...args)); }
-async function getRecordWith(token, tableId, recordId) {
-  const url = `https://open.larksuite.com/open-apis/bitable/v1/apps/${BASE_APP_TOKEN}/tables/${tableId}/records/${recordId}`;
+async function getRecordWith(token, tableId, recordId, { automaticFields = false } = {}) {
+  const url = `https://open.larksuite.com/open-apis/bitable/v1/apps/${BASE_APP_TOKEN}/tables/${tableId}/records/${recordId}${automaticFields ? '?automatic_fields=true' : ''}`;
   const init = { headers: { Authorization: `Bearer ${token}` } };
   const queued = await queueCall("larkCall", callInput(url, init, { expiresAt: Date.now() + LARK_SEARCH_CALLER_DEADLINE_MS }), LARK_SEARCH_CALLER_DEADLINE_MS);
   const res = queued ? queued.res : await larkFetch(url, init);
@@ -764,11 +768,11 @@ async function forgetCreatedRow(tableId, recordId) {
 }
 
 export function updateRecord(...args) { return withToken((token) => updateRecordWith(token, ...args)); }
-async function updateRecordWith(token, tableId, recordId, fields, baseToken) {
-  const url = `https://open.larksuite.com/open-apis/bitable/v1/apps/${baseToken || BASE_APP_TOKEN}/tables/${tableId}/records/${recordId}`;
+async function updateRecordWith(token, tableId, recordId, fields, baseToken, { clientToken = '' } = {}) {
+  const url = `https://open.larksuite.com/open-apis/bitable/v1/apps/${baseToken || BASE_APP_TOKEN}/tables/${tableId}/records/${recordId}${clientToken ? `?client_token=${encodeURIComponent(clientToken)}` : ''}`;
   const init = { method: "PUT", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify({ fields }) };
   const input = callInput(url, init, { expiresAt: Date.now() + LARK_WRITE_CALLER_DEADLINE_MS });
-  const queued = (LARK_BATCH_UPDATE && await queueCall("updateBatch", input, LARK_WRITE_CALLER_DEADLINE_MS))
+  const queued = (!clientToken && LARK_BATCH_UPDATE && await queueCall("updateBatch", input, LARK_WRITE_CALLER_DEADLINE_MS))
     || await queueCall("larkCall", input, LARK_WRITE_CALLER_DEADLINE_MS);
   const res = queued ? queued.res : await larkFetch(url, init);
   const data = queued ? queued.data : await res.json();
@@ -778,8 +782,9 @@ async function updateRecordWith(token, tableId, recordId, fields, baseToken) {
 }
 
 export function createRecord(...args) { return withToken((token) => createRecordWith(token, ...args)); }
-async function createRecordWith(token, tableId, fields, baseToken) {
-  const createUrl = `https://open.larksuite.com/open-apis/bitable/v1/apps/${baseToken || BASE_APP_TOKEN}/tables/${tableId}/records`;
+async function createRecordWith(token, tableId, fields, baseToken, { clientToken = '' } = {}) {
+  const createUrl = `https://open.larksuite.com/open-apis/bitable/v1/apps/${baseToken || BASE_APP_TOKEN}/tables/${tableId}/records`
+    + (clientToken ? `?client_token=${encodeURIComponent(clientToken)}` : '');
   if (LARK_BATCH_CREATE && LARK_SEARCH_QUEUE && tableId === TABLE_CUSTOMER_APPROACHING) {
     const stub = queueStub();
     try {
