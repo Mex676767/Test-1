@@ -1,0 +1,108 @@
+import { timingSafeEqual } from 'node:crypto';
+import { adapt } from './_lib/adapt.js';
+import { searchPage, getRecord, deleteRecord, TABLE_CUSTOMER_APPROACHING } from './_lib/lark.js';
+import { RETENTION_MS, text, saveCaseContext } from './_lib/case-context.js';
+import { isTrainingWrite, isTrainingRecord } from './_lib/training.js';
+import { persistClaimHistory } from './_lib/claim-history.js';
+import { IMAGE_KEY } from './_lib/ticket-images.js';
+
+const reply = (statusCode, body) => ({ statusCode, headers: { 'Cache-Control': 'no-store' }, body: JSON.stringify(body) });
+export function expiredRecord(record, now = Date.now()) {
+  return Number(record.created_time) > 0 && Number(record.created_time) <= now - RETENTION_MS;
+}
+function authorized(event) {
+  const key = event.env?.SCAN_KEY;
+  const value = Object.entries(event.headers || {}).find(([key]) => key.toLowerCase() === 'x-scan-key')?.[1];
+  if (!key || typeof value !== 'string') return false;
+  const a = Buffer.from(key), b = Buffer.from(value);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+// Explicit admin maintenance operation. Never called by GET /qa-export or agent polling.
+// A scheduler must invoke this bounded operation; the feature branch does not deploy one.
+export async function handler(event) {
+  if (!authorized(event)) return reply(401, { ok: false, error: 'Unauthorized' });
+  if (event.httpMethod !== 'POST') return reply(405, { ok: false, error: 'Method not allowed' });
+  const env = event.env;
+  let body;
+  try { body = JSON.parse(event.body || '{}'); } catch (_) { return reply(400, { ok: false, error: 'Invalid JSON' }); }
+  const apply = body.apply === true;
+  const scopes = body.scopes || ['cases', 'claims', 'logs', 'blast', 'images'];
+  if (!Array.isArray(scopes) || scopes.some(s => !['cases', 'claims', 'logs', 'blast', 'images'].includes(s))) return reply(400, { ok: false, error: 'Invalid maintenance scopes' });
+  const now = Date.now();
+  const cutoff = now - RETENTION_MS;
+  const deleted = { cases: 0, claims: 0, kv: 0 };
+  const eligible = { cases: 0, claims: 0, kv: 0 };
+  const warnings = [];
+  const next = {};
+  try {
+    const tables = [
+      ['cases', TABLE_CUSTOMER_APPROACHING, env.QA_EXPORT_CREATED_TIME_FIELD],
+      ['claims', env.LARK_TABLE_BONUS_CLAIM_LOG, 'Claim Time'],
+    ];
+    for (const [kind, table, dateField] of tables) {
+      if (!scopes.includes(kind)) continue;
+      if (!table || !dateField) { warnings.push(`${kind}: table/date field missing; not deleted.`); continue; }
+      // Claim event times may precede creation. Re-read and check native created_time before ANY deletion.
+      const page = await searchPage(table, [{ field_name: dateField, operator: 'isLess', value: ['ExactDate', String(cutoff + 86400000)] }], { pageSize: 100, pageToken: String(body.cursor?.[kind] || ''), automaticFields: true, fieldNames: kind === 'cases' ? ['Username'] : ['CA Record ID'] });
+      next[kind] = page.next || null;
+      for (const item of page.items) {
+        if (!expiredRecord(item, now) || isTrainingRecord(text(item.fields?.['CA Record ID'])) || isTrainingWrite({ recordId: item.record_id, username: text(item.fields?.Username) })) continue;
+        eligible[kind]++;
+        if (!apply) continue;
+        const record = await getRecord(table, item.record_id, { automaticFields: true });
+        if (!expiredRecord(record, now) || isTrainingRecord(text(record.fields?.['CA Record ID'])) || isTrainingWrite({ recordId: record.record_id, username: text(record.fields?.Username) })) continue;
+        await deleteRecord(table, item.record_id);
+        deleted[kind]++;
+      }
+    }
+    const stores = [['logs', env.UNKNOWN_TICKS], ['blast', env.BLAST_AUDIT]];
+    for (const [name, kv] of stores) {
+      if (!scopes.includes(name)) continue;
+      if (!kv || (name === 'blast' && kv === env.UNKNOWN_TICKS)) continue;
+      const page = await kv.list({ limit: 100, ...(body.cursor?.[name] ? { cursor: body.cursor[name] } : {}) });
+      next[name] = page.list_complete ? null : page.cursor;
+      for (const key of page.keys) {
+        if (!/^(t:|claim:|blast-audit:|qa-ticket-link:|qa-claim-warning:|qa-claim-pending:)/.test(key.name)) continue;
+        if (isTrainingWrite(key.metadata) || isTrainingRecord(key.metadata?.caRecordId)) continue;
+        const at = Number(key.metadata?.createdAt || key.metadata?.at);
+        if (at > 0 && at <= cutoff) {
+          eligible.kv++;
+          if (apply) { await kv.delete(key.name); deleted.kv++; }
+          continue;
+        }
+        if (apply && key.name.startsWith('qa-claim-pending:')) {
+          try {
+            const pending = JSON.parse(await kv.get(key.name) || 'null');
+            if (pending && !pending.done && !isTrainingWrite(pending.body) && !isTrainingRecord(pending.body?.caRecordId)) {
+              warnings.push(...await persistClaimHistory(env, { ...pending.body, claim: pending.claims?.[0] }));
+            }
+          } catch (_) { warnings.push('A pending claim still needs reconciliation.'); }
+        }
+        if (apply && key.name.startsWith('qa-ticket-link:')) {
+          try {
+            const pending = JSON.parse(await kv.get(key.name) || 'null');
+            if (!pending || isTrainingWrite(pending)) continue;
+            if (Number(pending.createdAt) <= cutoff) { await kv.delete(key.name); continue; }
+            const result = await saveCaseContext(pending, { ticketLine: pending.ticketLine });
+            // Keep the receipt until expiry: reconciliation repairs concurrent append races too.
+            warnings.push(...result);
+          } catch (_) { warnings.push('A pending ticket link still needs reconciliation.'); }
+        }
+      }
+    }
+    if (scopes.includes('images') && env.TICKET_IMAGES) {
+      const page = await env.TICKET_IMAGES.list({ prefix: 'tickets/', limit: 100, ...(body.cursor?.images ? { cursor: body.cursor.images } : {}) });
+      next.images = page.truncated ? page.cursor : null;
+      eligible.images = 0; deleted.images = 0;
+      for (const object of page.objects) {
+        if (!IMAGE_KEY.test(object.key)) continue;
+        if (new Date(object.uploaded).getTime() > cutoff || !Number.isFinite(new Date(object.uploaded).getTime())) continue;
+        eligible.images++;
+        if (apply) { await env.TICKET_IMAGES.delete(object.key); deleted.images++; }
+      }
+    }
+    return reply(200, { ok: true, dryRun: !apply, eligible, deleted, next, warnings, retentionDays: 45 });
+  } catch (_) { return reply(503, { ok: false, eligible, deleted, warnings: [...warnings, 'Maintenance stopped; retry after checking configuration.'], next }); }
+}
+export const onRequest = adapt(handler);

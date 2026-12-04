@@ -1,0 +1,136 @@
+# SentryAI-ready case logging — review handover
+
+Prepared on `feature/sentryai-ready`. No merge, deployment, production write, schema change, or execution of the inquiry migration script is part of this work. Production/domain settings are unchanged.
+
+## Decisions implemented
+
+- Canonical inquiries: Deposit Challenge, PG Maintenance, Reload - Ang Pao, Unknown, Technical Issue, VIP SMS, Telegram Transition Message, Complain, and `12hour VIP Deposit Booster` (no trailing space). Old labels are accepted only as compatibility aliases and normalized before case/claim writes. The Special Reload bonus keeps its existing eligibility source and now uses the canonical Ang Pao inquiry.
+- Free Spin, Free Spin Request, and Reload - Free Spin remain available: deletion is on hold pending the automation check. Ang Pao merging was separately approved.
+- Writable successful lookups retain cases for VVIP and Non-VVIP players, including incomplete cases. Read-only/preview lookups do not create case metadata. A supplied customer ID is not an Unknown-player tick simply because P&L has no match.
+- A real P&L match produces VVIP; a confirmed no-match produces Non-VVIP; unavailable/unconfigured P&L produces Unknown. Tier/status are initial snapshots, including Unknown. Repeat lookups do not overwrite them; first snapshot writes use a stable Lark idempotency token and bypass update batching.
+- Explicit Unknown-player ticks write Customer Gave ID = No on an existing case and keep the existing KV tracking. They do not create a case without a lookup or invent an Inquiry. No-ID cases are exempt from missing-inquiry/status QA findings.
+- Existing incomplete cases are not deleted by repeat lookup, Unknown tick, case switching, or duplicate cleanup. Manual deletion endpoints enforce the 45-day age boundary too.
+- No automatic bonus tickets: `AUTO_TICKET_LIVE` remains false. The two-second chat-status poll and Blast duplicate-send journal/protection are unchanged.
+
+## Lark schema
+
+The owner creates fields manually. Code never creates schema. Additional metadata writes skip missing columns and return warnings; the original agent action remains successful. Existing CA columns, especially `link`, remain in use.
+
+Customer Approaching (existing table):
+
+| Field | Type | Options / meaning |
+|---|---|---|
+| Chat ID | Text | Actual LiveChat chat ID; never substitute an archive thread ID |
+| Thread ID | Text | LiveChat thread ID |
+| LiveChat Account | Single select | lc1, lc2 |
+| Player Tier at Lookup | Text | Initial P&L tier; empty if unavailable |
+| VIP Status | Single select | VVIP, Non-VVIP, Unknown |
+| Customer Gave ID | Single select | Yes, No |
+| Ticket ID | Text | Distinct newline-separated `<ref> | <id>` entries |
+| Created Time | Automatic Created time (1001) | The export filter column; not a manually entered date |
+
+The export configuration must identify the automatic field. Existing manual `Created on` / `Created Date` fields are not used. Expiry and response timestamps use Lark's native `created_time`.
+
+Bonus Claim Log (already exists; use the supplied table through its environment binding):
+
+| Field | Type / options |
+|---|---|
+| Chat ID | Text, primary |
+| Thread ID | Text |
+| LiveChat Account | Single select: lc1, lc2 |
+| Agent Name | Text |
+| Brand | Text |
+| Program | Text |
+| Inquiry | Text |
+| Amount | Number, two decimals |
+| Claim Time | Date with time |
+| CA Record ID | Text |
+
+No Event ID, Status, Undo, or other extra claim columns are required.
+
+## Configuration names
+
+New Pages configuration:
+
+- `LARK_TABLE_BONUS_CLAIM_LOG`
+- `QA_EXPORT_KEY` (secret; Luna read access only)
+- `QA_EXPORT_CREATED_TIME_FIELD`
+
+Maintenance runner configuration:
+
+- `QA_APP_BASE_URL` (new; deployment origin, supplied by the scheduler)
+- `SCAN_KEY` (existing admin secret; not the export key)
+
+Existing `LARK_BASE_APP_TOKEN`, `LARK_TABLE_CUSTOMER_APPROACHING`, Lark credentials/queue binding, `UNKNOWN_TICKS`, optional `BLAST_AUDIT`, optional `TICKET_IMAGES`, and ticket settings are reused. No secret values belong in this file, command arguments, commits, or console output.
+
+## Tickets and claims
+
+Chat-created manual tickets append chat link and CA record ID to the configured remarks/image-links field while preserving existing remarks and images. Tickets without chat context still work. On-behalf-of enforcement and ticket-update `412 precondition_failed` behavior are unchanged.
+
+A successful ticket stays HTTP 201 even if the CA link cannot be saved. The response warns not to recreate the ticket. KV receipts allow maintenance to reconcile links without creating tickets; receipts remain until expiry so later reconciliation can repair concurrent append races. If receipt storage fails too, the response explicitly requires manual reconciliation. Ticket-field append is eventually reconciled, not a distributed transaction.
+
+Claims keep the existing KV log and append to Bonus Claim Log. The selected undo design uses negative `undo:<program>` rows. A claim-report transport retry reuses its original client timestamp and stable Lark client token; it never repeats the bonus action. Durable receipts save exact undo amounts before sending, so a later retry cannot undo a newer claim. Maintenance retries incomplete receipts. Failures leave a conservative incomplete-history warning for Luna; a successful retry does not silently erase that warning. An unavailable claim table/schema never fails the bonus action.
+
+Training usernames/record IDs and read-only/preview requests are guarded before new business writes. No historical account or chat ID is guessed. Missing context is reported as incomplete logging.
+
+## Luna read API
+
+`GET /qa-export?from=YYYY-MM-DD&to=YYYY-MM-DD&account=lc1&limit=25&cursor=...`
+
+- Header: `x-export-key`; absent/incorrect key returns 401 before any Lark read.
+- `account`: lc1, lc2, or all. `all` includes legacy missing-account rows. Account-specific exports exclude those rows.
+- Inclusive date range in Asia/Kuala_Lumpur; limit 1–100, default 25. Pass the returned `next` as `cursor` until null, even when a filtered page has no rows.
+- Explicit case allowlist: recordId, createdTime, agent, brand, username, inquiry, status, releasedAmount, chatId, threadId, account, vipStatus, tierAtLookup, customerGaveId, ticketIds. Missing historical values remain null.
+- Each row includes allowed claim fields, `claimNetByProgram`, `claimsComplete`, and warnings. Claim reads are scoped by account + actual chat ID. At most 100 claim entries are joined per case; overflow is explicitly incomplete and totals must not be treated as final. This bound avoids an unbounded agent-queue workload.
+- Never exports DOB, customer/player name, notes, remarks, credentials, or raw upstream records.
+- Only records within the 45-day window are returned. Ten-second in-memory caching, bounded sequential reads, and an advisory KV lease limit load. Each background read rejoins the shared queue with a fresh request age. KV is eventually consistent: the lease is not a distributed lock. The existing queue has no separate priority lane, so this reduces contention but cannot promise zero impact; Luna should poll off-peak and respect 429/Retry-After.
+- Export never edits Lark records. Its only KV changes are the short-lived coordination lease. There is no full-table fallback if field/filter configuration is invalid.
+
+## Retention and recovery
+
+`POST /qa-retention`, protected by existing `x-scan-key`, defaults to dry-run. Mutation requires JSON `apply: true`. It uses bounded pages and returns per-scope cursors. It is separate from export and agent polling.
+
+Expiry is 45 days after record creation for every tier, including incomplete cases. The operation checks native creation time again immediately before deletion. It covers CA rows, Bonus Claim Log rows, recognized app log/recovery KV prefixes, and expired app-owned `tickets/` R2 image objects. Source P&L/eligibility tables, original LiveChat conversations, and the external ticket system are not deleted. Training records are skipped. Image removal means old ticket image links expire too.
+
+KV log updates preserve the original retention clock. The browser's case cache keeps its existing seven-day idle limit and now also has an absolute 45-day limit; expired local entries are removed when the app next runs. Restored cases use their recorded creation time. An offline browser cannot be remotely purged.
+
+After review and deployment, configure a secure off-peak scheduler to run:
+
+```sh
+node scripts/qa-maintenance.mjs
+node scripts/qa-maintenance.mjs --apply
+```
+
+The first command previews; the second applies. They read configuration only from the environment. Run preview first and review counts. The runner follows unfinished cursors, stops on failures/warnings or its page budget, and prints only aggregate counts. Schedule repeated runs and monitor failures; physical deletion occurs on a successful maintenance run, not at an exact millisecond. No scheduler was installed and no maintenance command was run against production. A missing scheduler means Lark/R2 physical deletion will not happen automatically, although export still excludes expired records and KV TTLs still apply.
+
+## Attached merge script review — not executed
+
+Reviewed `merge-inquiry-options.mjs` as supplied. The Bitable route/payload shapes are consistent with the official SDK: record search, `batch_get` returning `records`, `batch_update` accepting `records`, and full field-property replacement. The script handles HTTP 429 and Lark 1254290, uses small batches, rereads rows, and saves pre-write Inquiry values.
+
+Required fixes/operating constraints before running it:
+
+1. Remove the three Free Spin deletion mappings while that decision is on hold. The current script would clear those tags and can leave an empty Inquiry.
+2. It has no training-record/username guard. Add one before writes; a record-ID prefix check alone cannot identify every training row.
+3. A reread is not compare-and-swap. An agent edit between `batch_get` and `batch_update` can still be lost. The final no-old-option scan and field PUT have the same race. Pause affected writes/automations for the operation.
+4. Check every requested batch-get ID against returned, forbidden, and absent IDs. Stop on partial coverage; otherwise the script can report completion while skipping inaccessible records.
+5. Validate HTTP success, returned record coverage, token expiry, and write conflicts, not only `data.code`. Retry transient write conflicts with a fresh read; do not blindly replay a stale whole-cell replacement.
+6. Save the backup through an atomic temporary-file rename before each write. The current backup begins as an ID-only list and is then overwritten; interruption during that overwrite can damage the recovery file. Record IDs are operational data: keep the backup outside git.
+7. Its standalone requests bypass this app's shared queue. Do not run it concurrently with normal app traffic. The app's canonical normalizer does not make the migration race-free.
+
+References: [official Lark Bitable SDK models](https://raw.githubusercontent.com/larksuite/oapi-sdk-go/v3_main/service/bitable/v1/model.go), [official filter examples](https://github.com/larksuite/openclaw-lark/blob/main/skills/feishu-bitable/references/examples.md). Date filtering uses `isGreater`/`isLess` and native millisecond checks; date fields do not support numeric `isGreaterEqual`. Lark client tokens and `automatic_fields` are supported by the SDK.
+
+## Review/deployment follow-up
+
+- Owner confirms the existing/new Lark schema and environment names above are configured before rollout. Missing fields warn rather than block agent actions.
+- Free Spin automation check/deletion remains unresolved; no removal is included.
+- Owner chooses/enables the off-peak maintenance schedule after approving deployment.
+- No historical backfill or guessing of missing metadata is included.
+- Client release is bumped because inquiry choices and Non-VVIP/Unknown behavior change. Main and both Durable Object implementation copies are untouched.
+
+## Verification — 4 December 2026 (Malaysia)
+
+- `node --test functions/*.test.js tests/*.test.mjs`: **1,049 passed, 0 failed**.
+- `node --no-warnings --test claude-lookup-review/proposal/worker-v2/gate.test.mjs`: **112 passed, 0 failed**.
+- `node scripts/runtime-smoke.mjs`: **passed** in the local Workers runtime, using the repository's pinned Wrangler version. A temporary local launcher bridged this machine's pnpm installation to the script's expected npx command; it is not committed.
+- Both Durable Object implementation files have identical SHA-256 hashes. No queue Worker deployment is required.
+- `git diff --check`: passed. Tests used fake services; no real LiveChat, Lark, ticket, KV, or R2 writes were performed. The migration script was read only.

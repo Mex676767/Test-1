@@ -1,0 +1,124 @@
+import { timingSafeEqual } from 'node:crypto';
+import { adapt } from './_lib/adapt.js';
+import { listFields, searchPage, runAsBackgroundCall as runWithRequestStart, TABLE_CUSTOMER_APPROACHING } from './_lib/lark.js';
+import { text, RETENTION_MS } from './_lib/case-context.js';
+import { CLAIM_FIELDS, claimWarningKey } from './_lib/claim-history.js';
+
+const CASE_FIELDS = ['Username', 'Brand', 'Agent Name', 'Inquiry', 'Status', 'Released amount', 'Chat ID', 'Thread ID', 'LiveChat Account', 'VIP Status', 'Player Tier at Lookup', 'Customer Gave ID', 'Ticket ID'];
+const cache = new Map();
+let busy = false;
+export function resetExportCache() { cache.clear(); busy = false; }
+export function exportAuthorized(headers, key) {
+  const supplied = Object.entries(headers || {}).find(([name]) => name.toLowerCase() === 'x-export-key')?.[1];
+  if (!key || typeof supplied !== 'string') return false;
+  const a = Buffer.from(supplied), b = Buffer.from(key);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+function day(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value || '')) throw Error('Dates must be YYYY-MM-DD.');
+  const utc = Date.parse(`${value}T00:00:00Z`);
+  if (!Number.isFinite(utc) || new Date(utc).toISOString().slice(0, 10) !== value) throw Error('Invalid calendar date.');
+  return utc - 8 * 3600000;
+}
+export function exportQuery(query = {}) {
+  const from = day(query.from), to = day(query.to) + 86400000;
+  if (to <= from) throw Error('to must not precede from.');
+  const account = query.account;
+  if (!['lc1', 'lc2', 'all'].includes(account)) throw Error('account must be lc1, lc2 or all.');
+  const size = query.limit === undefined ? 25 : Number(query.limit);
+  if (!Number.isInteger(size) || size < 1 || size > 100) throw Error('limit must be 1–100.');
+  if (String(query.cursor || '').length > 4096) throw Error('Invalid cursor.');
+  return { from, to, account, size, cursor: String(query.cursor || '') };
+}
+const nullable = value => text(value) || null;
+function numberOrNull(value) { return value === '' || value === null || value === undefined ? null : Number.isFinite(Number(value)) ? Number(value) : null; }
+export function exportRow(record) {
+  const f = record.fields || {};
+  return {
+    recordId: record.record_id, createdTime: Number(record.created_time) || null,
+    agent: nullable(f['Agent Name']), brand: nullable(f.Brand), username: nullable(f.Username),
+    inquiry: f.Inquiry == null ? null : [].concat(f.Inquiry).map(text), status: nullable(f.Status),
+    releasedAmount: numberOrNull(f['Released amount']), chatId: nullable(f['Chat ID']), threadId: nullable(f['Thread ID']),
+    account: nullable(f['LiveChat Account']), vipStatus: nullable(f['VIP Status']), tierAtLookup: nullable(f['Player Tier at Lookup']),
+    customerGaveId: nullable(f['Customer Gave ID']), ticketIds: text(f['Ticket ID']) ? text(f['Ticket ID']).split('\n').filter(Boolean) : null,
+  };
+}
+export function exportClaim(record) {
+  const f = record.fields || {};
+  return { recordId: record.record_id, chatId: nullable(f['Chat ID']), threadId: nullable(f['Thread ID']), account: nullable(f['LiveChat Account']), agent: nullable(f['Agent Name']), brand: nullable(f.Brand), program: nullable(f.Program), inquiry: nullable(f.Inquiry), amount: numberOrNull(f.Amount), time: numberOrNull(f['Claim Time']), caRecordId: nullable(f['CA Record ID']) };
+}
+const reply = (statusCode, body) => ({ statusCode, headers: { 'Cache-Control': 'no-store', ...(statusCode === 429 ? { 'Retry-After': '30' } : {}) }, body: JSON.stringify(body) });
+
+export async function handler(event) {
+  if (!exportAuthorized(event.headers, event.env?.QA_EXPORT_KEY)) return reply(401, { ok: false, error: 'Unauthorized' });
+  if (event.httpMethod !== 'GET') return reply(405, { ok: false, error: 'Method not allowed' });
+  let q;
+  try { q = exportQuery(event.queryStringParameters); } catch (error) { return reply(400, { ok: false, error: error.message }); }
+  const env = event.env || {};
+  const dateField = env.QA_EXPORT_CREATED_TIME_FIELD;
+  if (!dateField || !TABLE_CUSTOMER_APPROACHING) return reply(503, { ok: false, error: 'Export table/date field is not configured.' });
+  const key = JSON.stringify([env.LARK_BASE_APP_TOKEN, TABLE_CUSTOMER_APPROACHING, env.LARK_TABLE_BONUS_CLAIM_LOG, dateField, q]);
+  const cached = cache.get(key);
+  if (cached && Date.now() - cached.at < 10000) return reply(200, cached.body);
+  if (busy) return reply(429, { ok: false, error: 'An export is already running. Retry off-peak.' });
+  busy = true;
+  let lease;
+  const kv = env.UNKNOWN_TICKS;
+  try {
+    // KV lease is advisory across isolates, NOT an atomic/distributed lock.
+    if (kv) {
+      if (await kv.get('qa-export:lease')) return reply(429, { ok: false, error: 'An export is already running.' });
+      lease = crypto.randomUUID();
+      await kv.put('qa-export:lease', lease, { expirationTtl: 60 });
+    }
+    const fields = await runWithRequestStart(() => listFields(TABLE_CUSTOMER_APPROACHING));
+    const names = new Set(fields.map(f => f.field_name));
+    if (!fields.some(f => f.field_name === dateField && f.type === 1001)) return reply(503, { ok: false, error: 'Export needs the configured automatic Created time field.' });
+    if (q.account !== 'all' && !names.has('LiveChat Account')) return reply(503, { ok: false, error: 'LiveChat Account field is missing; account-scoped export is unavailable.' });
+    const floor = Math.max(q.from, Date.now() - RETENTION_MS);
+    const conditions = [
+      { field_name: dateField, operator: 'isGreater', value: ['ExactDate', String(floor - 86400000)] },
+      { field_name: dateField, operator: 'isLess', value: ['ExactDate', String(q.to)] },
+      ...(q.account === 'all' ? [] : [{ field_name: 'LiveChat Account', operator: 'is', value: [q.account] }]),
+    ];
+    const page = await runWithRequestStart(() => searchPage(TABLE_CUSTOMER_APPROACHING, conditions, { pageSize: q.size, pageToken: q.cursor, automaticFields: true, fieldNames: CASE_FIELDS.filter(f => names.has(f)) }));
+    const rows = [];
+    for (const record of page.items) {
+      const row = exportRow(record);
+      if (!row.createdTime || row.createdTime < floor || row.createdTime >= q.to || (q.account !== 'all' && row.account !== q.account)) continue;
+      row.claims = [];
+      row.claimsComplete = true;
+      row.warnings = [];
+      if (!row.chatId || !row.account || !env.LARK_TABLE_BONUS_CLAIM_LOG) {
+        row.claimsComplete = false;
+        row.warnings.push('Claim history cannot be joined: account/chat or table configuration missing.');
+      } else {
+        try {
+          const claims = await runWithRequestStart(() => searchPage(env.LARK_TABLE_BONUS_CLAIM_LOG, [
+            { field_name: 'Chat ID', operator: 'is', value: [row.chatId] },
+            { field_name: 'LiveChat Account', operator: 'is', value: [row.account] },
+          ], { pageSize: 100, automaticFields: true, fieldNames: CLAIM_FIELDS }));
+          row.claims = claims.items.filter(c => Number(c.created_time) >= Date.now() - RETENTION_MS && text(c.fields?.['Chat ID']) === row.chatId && text(c.fields?.['LiveChat Account']) === row.account).map(exportClaim);
+          if (claims.next) { row.claimsComplete = false; row.warnings.push('Claim history exceeds 100 entries; totals are partial.'); }
+          const issue = await kv?.get(claimWarningKey(row.account, row.recordId));
+          if (issue) { row.claimsComplete = false; row.warnings.push('Claim persistence previously failed or was uncertain.'); }
+        } catch (_) { row.claimsComplete = false; row.warnings.push('Claim history could not be read.'); }
+      }
+      row.claimNetByProgram = {};
+      for (const claim of row.claims) if (claim.program && claim.amount !== null) {
+        const program = claim.program.replace(/^undo:/, '');
+        row.claimNetByProgram[program] = Math.round(((row.claimNetByProgram[program] || 0) + claim.amount) * 100) / 100;
+      }
+      rows.push(row);
+    }
+    const body = { ok: true, rows, next: page.next || null, warnings: CASE_FIELDS.filter(f => !names.has(f)).map(f => `Missing field: ${f}`), retentionDays: 45 };
+    if (cache.size >= 8) cache.delete(cache.keys().next().value);
+    cache.set(key, { at: Date.now(), body });
+    return reply(200, body);
+  } catch (_) { return reply(503, { ok: false, error: 'Export unavailable; retry off-peak. No full-table fallback was attempted.' }); }
+  finally {
+    busy = false;
+    if (lease) { try { if (await kv.get('qa-export:lease') === lease) await kv.delete('qa-export:lease'); } catch (_) { } }
+  }
+}
+export const onRequest = adapt(handler);

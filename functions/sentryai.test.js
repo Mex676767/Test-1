@@ -1,0 +1,251 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { initEnv } from './_lib/lark.js';
+import { saveCaseContext, vipSnapshot, RETENTION_MS, CONTEXT_FIELDS } from './_lib/case-context.js';
+import { handler as exportHandler, exportRow, exportQuery, resetExportCache } from './qa-export.js';
+import { handler as retention, expiredRecord } from './qa-retention.js';
+import { appendClaim, stableClaimToken, persistClaimHistory, CLAIM_FIELDS } from './_lib/claim-history.js';
+import { putRetained } from './_lib/retained-kv.js';
+import { loggedIssues } from '../qa/scan.js';
+import { handler as claimHandler } from './claim-log.js';
+import { handler as tickHandler } from './unknown-tick.js';
+import { handler as ticketHandler } from './ticket-create.js';
+
+const json = data => new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
+let serial = 0;
+function fake(t, { fields = CONTEXT_FIELDS, rows = [], records = {}, pageToken = '', missing = [], claims = [] } = {}) {
+  const env = { LARK_APP_ID: `fake${++serial}`, LARK_APP_SECRET: 'fake', LARK_BASE_APP_TOKEN: `fake-base${serial}`, LARK_TABLE_CUSTOMER_APPROACHING: 'cases', LARK_TABLE_BONUS_CLAIM_LOG: 'claims', QA_EXPORT_KEY: 'fake-export', QA_EXPORT_CREATED_TIME_FIELD: 'Created Time', SCAN_KEY: 'fake-admin' };
+  initEnv(env); resetExportCache();
+  const calls = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = async (input, options = {}) => {
+    const url = new URL(input);
+    const body = options.body ? JSON.parse(options.body) : null;
+    calls.push({ url, method: options.method || 'GET', body });
+    if (url.pathname.includes('tenant_access_token')) return json({ code: 0, tenant_access_token: 'fake', expire: 1000 });
+    const claimTable = url.pathname.includes('/tables/claims/');
+    if (url.pathname.endsWith('/fields')) return json({ code: 0, data: { items: (claimTable ? CLAIM_FIELDS : [...new Set([...fields, 'Username', 'Brand', 'Agent Name', 'Inquiry', 'Status', 'Released amount', 'Created Time'])]).filter(name => !missing.includes(name)).map(name => ({ field_name: name, type: name === 'Created Time' ? 1001 : 1 })) } });
+    if (url.pathname.endsWith('/records/search')) return json({ code: 0, data: { items: claimTable ? claims : rows, has_more: !claimTable && !!pageToken, page_token: pageToken } });
+    if (options.method === 'PUT') return json({ code: 0, data: { record: { record_id: url.pathname.split('/').at(-1), fields: body.fields } } });
+    if (options.method === 'POST' && url.pathname.endsWith('/records')) return json({ code: 0, data: { record: { record_id: 'new-claim', fields: body.fields } } });
+    if (options.method === 'DELETE') return json({ code: 0, data: { deleted: true } });
+    if (url.pathname.includes('/records/')) return json({ code: 0, data: { record: records[url.pathname.split('/').at(-1)] || { record_id: 'r', fields: { 'Agent Name': 'Agent', Username: 'player' } } } });
+    throw Error(`Unexpected fake request ${url.pathname}`);
+  };
+  t.after(() => { globalThis.fetch = original; resetExportCache(); });
+  return { env, calls };
+}
+const result = async promise => { const r = await promise; return { status: r.statusCode, body: JSON.parse(r.body) }; };
+const writes = calls => calls.filter(c => ['PUT', 'DELETE'].includes(c.method) || (c.method === 'POST' && c.url.pathname.endsWith('/records')));
+
+test('VIP snapshot distinguishes a real match, a confirmed no-match and failures', () => {
+  assert.equal(vipSnapshot({ pnlRecordId: 'p', notVip: false }).status, 'VVIP');
+  assert.equal(vipSnapshot({ notVip: true }).status, 'Non-VVIP');
+  assert.equal(vipSnapshot({ notVip: false }).status, 'Unknown');
+});
+
+test('case metadata writes context, no-ID and initial snapshot; missing fields warn without failing', async t => {
+  const h = fake(t, { missing: ['Thread ID'] });
+  const warnings = await saveCaseContext({ recordId: 'r', agentName: 'Agent', chatLink: '/chats/C/T', accountKey: 'lc1' }, { snapshot: { status: 'Non-VVIP', tier: '' }, customerGaveId: 'Yes' });
+  assert.match(warnings.join(' '), /Thread ID/);
+  const fields = Object.assign({}, ...writes(h.calls).map(c => c.body.fields));
+  assert.equal(fields['Chat ID'], 'C'); assert.equal(fields['LiveChat Account'], 'lc1');
+  assert.equal(fields['Customer Gave ID'], 'Yes'); assert.equal(fields['VIP Status'], 'Non-VVIP');
+  assert.ok(!('Thread ID' in fields));
+});
+
+test('an Unknown snapshot remains frozen; ticket lines append without duplicates', async t => {
+  const h = fake(t, { records: { r: { fields: { 'Agent Name': 'Agent', 'VIP Status': 'Unknown', 'Player Tier at Lookup': '', 'Ticket ID': 'TK1 | 1' } } } });
+  await saveCaseContext({ recordId: 'r', agentName: 'Agent' }, { snapshot: { status: 'VVIP', tier: '3' }, ticketLine: 'TK1 | 1' });
+  assert.equal(writes(h.calls).length, 0, 'existing snapshot and ticket are not rewritten');
+});
+
+test('training and read-only metadata/claim writes never reach Lark', async t => {
+  const h = fake(t);
+  for (const body of [{ recordId: 'rectraining1' }, { username: 'edwintest' }, { caRecordId: 'rectrainingcase' }, { readOnly: true }]) {
+    await saveCaseContext({ agentName: 'Agent', ...body });
+    await appendClaim(h.env, body, {});
+    await claimHandler({ env: h.env, body: JSON.stringify(body) });
+  }
+  assert.equal(h.calls.length, 0);
+});
+
+test('training ticket context cannot upload files or create an external ticket', async t => {
+  const h = fake(t);
+  const response = await result(ticketHandler({ httpMethod: 'POST', env: { ...h.env, TICKETS_API_KEY: 'fake' }, body: JSON.stringify({ caseContext: { caRecordId: 'rectrainingcase' } }) }));
+  assert.equal(response.body.training, true);
+  assert.equal(h.calls.length, 0);
+});
+
+test('claim inserts reuse a deterministic Lark token and use the exact fixed schema', async t => {
+  const h = fake(t);
+  const body = { eventTime: Date.now(), caRecordId: 'r', accountKey: 'lc1', chatId: 'C', threadId: 'T', agentName: 'Agent', brand: 'VS' };
+  const claim = { program: 'topPnl', inquiry: 'TOP P&L', amount: 18 };
+  await appendClaim(h.env, body, claim); await appendClaim(h.env, body, claim);
+  const requests = writes(h.calls);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].url.searchParams.get('client_token'), requests[1].url.searchParams.get('client_token'));
+  assert.deepEqual(Object.keys(requests[0].body.fields).sort(), [...CLAIM_FIELDS].sort());
+  assert.notEqual(await stableClaimToken(['lc1','C']), await stableClaimToken(['lc2','C']));
+});
+
+test('export rejects credentials before any Lark read and validates calendar dates/page bounds', async t => {
+  const h = fake(t);
+  for (const headers of [{}, { 'x-export-key': 'wrong' }]) assert.equal((await result(exportHandler({ env: h.env, headers, httpMethod: 'GET' }))).status, 401);
+  assert.equal(h.calls.length, 0);
+  assert.throws(() => exportQuery({ from: '2026-02-30', to: '2026-03-01', account: 'lc1' }));
+  assert.throws(() => exportQuery({ from: '2026-12-01', to: '2026-12-01', account: 'lc1', limit: 101 }));
+  assert.equal(exportQuery({ from: '2026-12-01', to: '2026-12-01', account: 'lc1' }).from, Date.parse('2026-12-01T00:00:00+08:00'));
+});
+
+test('export includes incomplete cases, uses server filters/cursor, and excludes private fields', async t => {
+  const now = Date.now(); const today = new Date(now + 8*3600000).toISOString().slice(0,10);
+  const h = fake(t, { pageToken: 'next-page', rows: [{ record_id: 'r', created_time: now, fields: { 'LiveChat Account': 'lc1', 'Chat ID': 'C', Username: 'player', 'Player D.O.B': 'secret-dob', 'Player Name': 'secret-name', Notes: 'secret-note', Token: 'secret-token' } }] });
+  const r = await result(exportHandler({ env: h.env, headers: { 'x-export-key': 'fake-export' }, httpMethod: 'GET', queryStringParameters: { from: today, to: today, account: 'lc1', cursor: 'prior', limit: '10' } }));
+  assert.equal(r.status, 200); assert.equal(r.body.next, 'next-page'); assert.equal(r.body.rows.length, 1);
+  assert.equal(r.body.rows[0].inquiry, null); assert.equal(r.body.rows[0].vipStatus, null);
+  assert.ok(!JSON.stringify(r.body).includes('secret-'));
+  const search = h.calls.find(c => c.url.pathname.includes('/tables/cases/records/search'));
+  assert.equal(search.url.searchParams.get('page_token'), 'prior');
+  assert.equal(search.url.searchParams.get('page_size'), '10');
+  assert.equal(search.body.filter.conditions.length, 3);
+  assert.ok(!search.body.field_names.includes('Player D.O.B'));
+  assert.equal(writes(h.calls).length, 0);
+});
+
+test('old export rows remain null rather than deriving account or chat identifiers', () => {
+  const row = exportRow({ record_id: 'r', fields: { link: '/chats/C/T' } });
+  assert.equal(row.account, null); assert.equal(row.chatId, null); assert.equal(row.createdTime, null);
+});
+
+test('45-day expiry uses immutable record creation time, not case completeness', async t => {
+  const now = Date.now();
+  assert.equal(expiredRecord({ created_time: now - RETENTION_MS }, now), true);
+  assert.equal(expiredRecord({ created_time: now - RETENTION_MS + 1 }, now), false);
+  assert.equal(expiredRecord({ fields: { 'Created on': '2000-01-01' } }, now), false);
+  const h = fake(t, { rows: [{ record_id: 'old', created_time: now - RETENTION_MS - 1000, fields: {} }], records: { old: { record_id: 'old', created_time: now - RETENTION_MS - 1000, fields: {} } } });
+  const denied = await result(retention({ env: h.env, headers: { 'x-export-key': 'fake-export' }, httpMethod: 'POST', body: '{"apply":true}' }));
+  assert.equal(denied.status, 401);
+  const preview = await result(retention({ env: h.env, headers: { 'x-scan-key': 'fake-admin' }, httpMethod: 'POST', body: '{}' }));
+  assert.equal(preview.body.eligible.cases, 1); assert.equal(writes(h.calls).length, 0);
+  await retention({ env: h.env, headers: { 'x-scan-key': 'fake-admin' }, httpMethod: 'POST', body: '{"apply":true}' });
+  assert.equal(writes(h.calls).filter(c => c.method === 'DELETE').length, 1);
+});
+
+function memoryKv() {
+  const entries = new Map();
+  return {
+    entries,
+    async get(key) { return entries.get(key)?.value ?? null; },
+    async getWithMetadata(key) { return entries.get(key) || { value: null, metadata: null }; },
+    async put(key, value, options = {}) { entries.set(key, { value, ...options }); },
+    async delete(key) { entries.delete(key); },
+    async list() { return { keys: [...entries].map(([name, e]) => ({ name, metadata: e.metadata })), list_complete: true }; },
+  };
+}
+
+test('repeated log writes preserve the first creation time and expiry', async () => {
+  const kv = memoryKv(); const now = Date.now();
+  await putRetained(kv, 'claim:test', '1', { at: now }, now);
+  const first = kv.entries.get('claim:test');
+  await putRetained(kv, 'claim:test', '1', { at: now + 86400000 }, now + 86400000);
+  assert.equal(kv.entries.get('claim:test').expiration, first.expiration);
+  assert.equal(kv.entries.get('claim:test').metadata.createdAt, now);
+  await putRetained(kv, 'claim:test', '1', {}, now + RETENTION_MS);
+  assert.equal(kv.entries.has('claim:test'), false);
+});
+
+test('undo receipts freeze the negative amount and a retry cannot undo a newer claim', async t => {
+  const now = Date.now();
+  const claims = [{ record_id: 'c1', fields: { 'Agent Name': 'Agent', Program: 'topPnl', Inquiry: 'TOP P&L', Amount: 18 } }];
+  const h = fake(t, { claims });
+  h.env.UNKNOWN_TICKS = memoryKv();
+  const body = { agentName: 'Agent', username: 'player', caRecordId: 'r', accountKey: 'lc1', chatId: 'C', threadId: 'T', eventTime: now, remove: true };
+  assert.deepEqual(await persistClaimHistory(h.env, body), []);
+  assert.equal(writes(h.calls)[0].body.fields.Program, 'undo:topPnl');
+  assert.equal(writes(h.calls)[0].body.fields.Amount, -18);
+  claims.push({ record_id: 'c2', fields: { 'Agent Name': 'Agent', Program: 'topPnl', Amount: 25 } });
+  assert.deepEqual(await persistClaimHistory(h.env, body), []);
+  assert.equal(writes(h.calls).length, 1, 'same undo event does not write again');
+});
+
+test('failed claim persistence leaves a durable retry and an explicit incomplete-history marker', async t => {
+  const h = fake(t); h.env.UNKNOWN_TICKS = memoryKv(); delete h.env.LARK_TABLE_BONUS_CLAIM_LOG;
+  const body = { agentName: 'Agent', username: 'player', caRecordId: 'r', accountKey: 'lc1', chatId: 'C', threadId: 'T', eventTime: Date.now(), claim: { program: 'topPnl', amount: 18, inquiry: 'TOP P&L' } };
+  assert.ok((await persistClaimHistory(h.env, body)).length);
+  assert.ok([...h.env.UNKNOWN_TICKS.entries.keys()].some(k => k.startsWith('qa-claim-pending:')));
+  assert.ok(await h.env.UNKNOWN_TICKS.get('qa-claim-warning:lc1:r'));
+  h.env.LARK_TABLE_BONUS_CLAIM_LOG = 'claims';
+  assert.deepEqual(await persistClaimHistory(h.env, body), []);
+  assert.equal(writes(h.calls).length, 1);
+});
+
+test('training and read-only tick/claim requests cannot write KV or Lark', async t => {
+  const h = fake(t); h.env.UNKNOWN_TICKS = memoryKv();
+  for (const extra of [{ username: 'edwintest' }, { recordId: 'rectraining1' }, { readOnly: true }, { preview: true }]) {
+    const body = { agentName: 'Agent', chatId: 'C', threadId: 'T', ticked: true, ...extra };
+    await tickHandler({ env: h.env, body: JSON.stringify(body) });
+    await claimHandler({ env: h.env, body: JSON.stringify(body) });
+  }
+  assert.equal(h.env.UNKNOWN_TICKS.entries.size, 0); assert.equal(h.calls.length, 0);
+});
+
+test('explicit no-ID records do not receive missing inquiry/status QA issues', () => {
+  const row = { customerGaveId: 'No', inquiry: [], status: '' };
+  assert.ok(!loggedIssues(row).includes('No inquiry'));
+  assert.ok(!loggedIssues(row).includes('No status'));
+  assert.ok(loggedIssues({ ...row, customerGaveId: 'Yes' }).includes('No inquiry'));
+});
+
+test('retention skips training records and rechecks creation metadata before deletion', async t => {
+  const at = Date.now() - RETENTION_MS - 1000;
+  const h = fake(t, { rows: [
+    { record_id: 'rectraining1', created_time: at, fields: {} },
+    { record_id: 'training-name', created_time: at, fields: { Username: 'edwintest' } },
+    { record_id: 'changed', created_time: at, fields: {} },
+  ], records: { changed: { record_id: 'changed', created_time: Date.now(), fields: {} } } });
+  await retention({ env: h.env, httpMethod: 'POST', headers: { 'x-scan-key': 'fake-admin' }, body: JSON.stringify({ apply: true, scopes: ['cases'] }) });
+  assert.equal(writes(h.calls).length, 0);
+  assert.ok(h.calls.find(c => c.url.pathname.endsWith('/changed')).url.searchParams.get('automatic_fields'));
+});
+
+test('image retention only removes expired objects owned by this app', async t => {
+  const h = fake(t); const deleted = [];
+  const key = 'tickets/20260101/12345678-abcd-4321-abcd-123456789012.png';
+  h.env.TICKET_IMAGES = { list: async () => ({ truncated: false, objects: [
+    { key, uploaded: new Date(Date.now() - RETENTION_MS - 1000) },
+    { key: 'unrelated-object', uploaded: new Date(0) },
+  ] }), delete: async key => deleted.push(key) };
+  await retention({ env: h.env, httpMethod: 'POST', headers: { 'x-scan-key': 'fake-admin' }, body: JSON.stringify({ apply: true, scopes: ['images'] }) });
+  assert.deepEqual(deleted, [key]); assert.equal(h.calls.length, 0);
+});
+
+test('a created ticket keeps chat context and returns 201 with a retry receipt when linking fails', async t => {
+  const h = fake(t, { missing: ['Ticket ID'] }); h.env.UNKNOWN_TICKS = memoryKv();
+  Object.assign(h.env, { TICKETS_API_KEY: 'fake-key', TICKETS_API_BASE_URL: 'https://tickets.invalid/api' });
+  const larkFetch = globalThis.fetch; const sent = [];
+  globalThis.fetch = async (url, options) => {
+    if (String(url).startsWith('https://tickets.invalid/')) {
+      sent.push(JSON.parse(options.body)); return json({ ok: true, id: 123, ref: 'FAKE123' });
+    }
+    return larkFetch(url, options);
+  };
+  const response = await result(ticketHandler({ env: h.env, httpMethod: 'POST', body: JSON.stringify({ fields: { toDepartment: 'CS', remarks: 'Existing remarks' }, caseContext: { caRecordId: 'r', agentName: 'Agent', username: 'player', accountKey: 'lc1', chatLink: '/chats/C/T' } }) }));
+  assert.equal(response.status, 201); assert.equal(sent.length, 1);
+  assert.match(sent[0].fields.remarks, /Existing remarks[\s\S]*Chat: \/chats\/C\/T[\s\S]*CA record: r/);
+  assert.match(response.body.warning, /Don't create it again/);
+  const receipt = [...h.env.UNKNOWN_TICKS.entries].find(([key]) => key.startsWith('qa-ticket-link:'));
+  assert.ok(receipt); assert.equal(JSON.parse(receipt[1].value).ticketLine, 'FAKE123 | 123');
+  assert.ok(!receipt[1].value.includes('fake-key'));
+});
+
+test('account=all includes historical missing-account rows while scoped exports exclude them', async t => {
+  const now = Date.now(); const today = new Date(now + 8*3600000).toISOString().slice(0,10);
+  const h = fake(t, { rows: [{ record_id: 'r', created_time: now, fields: {} }] });
+  const event = { env: h.env, httpMethod: 'GET', headers: { 'x-export-key': 'fake-export' }, queryStringParameters: { from: today, to: today, account: 'all' } };
+  const all = await result(exportHandler(event));
+  assert.equal(all.body.rows.length, 1); assert.equal(all.body.rows[0].account, null);
+  assert.equal(all.body.rows[0].claimsComplete, false);
+  const scoped = await result(exportHandler({ ...event, queryStringParameters: { ...event.queryStringParameters, account: 'lc2' } }));
+  assert.equal(scoped.body.rows.length, 0);
+});
