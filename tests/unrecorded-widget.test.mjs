@@ -224,10 +224,10 @@ test('reading the list re-checks the open archived chat, and the log says why a 
   assert.match(app, /your unrecorded list is still loading/);
 });
 
-test('ticking Unknown on a chat that is on the list writes it off in Lark at once', () => {
+test('ticking Unknown preserves the recorded case for retention', () => {
   const setUnknownCode = app.slice(app.indexOf('function setUnknown'), app.indexOf('function setUnknown') + 900);
-  assert.match(setUnknownCode, /if \(value && unrecordedChats\.some\(\(chat\) => chat\.threadId === chatId\)\) resolveUnrecorded\(chatId, "Ignored"\);/);
-  assert.ok(setUnknownCode.indexOf('resolveUnrecorded') < setUnknownCode.indexOf('if (!s.isUnknown || !s.caRecordId) return;'), 'before the early return, so it also works when no row exists');
+  assert.doesNotMatch(setUnknownCode, /resolveUnrecorded|lark-delete-record/);
+  assert.match(setUnknownCode, /saveState\(\)/);
 });
 
 test('a fresh archived card ticked Unknown never shows in Needs Attention: the local list skips Unknown cards', () => {

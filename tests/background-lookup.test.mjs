@@ -136,8 +136,8 @@ test("Not VVIP result for a chat that is not in front: stored on its card as an 
   assert.deepEqual(w.calls.status, []);
   assert.equal(w.state.A.generalSupportIdentity.username, "alice");
   assert.equal(w.state.A.generalSupportIdentity.brand, "PP");
-  assert.match(w.state.A.lookupMessage.text, /^Not VVIP — marked Unknown player\./); assert.equal(w.state.A.lookupMessage.kind, 'error'); assert.equal(w.state.A.lookupMessage.attention, false);
-  assert.equal(w.state.A.isUnknown, true); assert.equal(w.state.B.isUnknown, undefined);
+  assert.match(w.state.A.lookupMessage.text, /^Not VVIP — customer ID recorded\./); assert.equal(w.state.A.lookupMessage.kind, 'error'); assert.equal(w.state.A.lookupMessage.attention, false);
+  assert.equal(w.state.A.isUnknown, false); assert.equal(w.state.B.isUnknown, undefined);
   assert.deepEqual(w.calls.toast.map((t) => [t.kind, t.text]), [['info', 'Lookup for alice finished (other chat)']]);
 });
 

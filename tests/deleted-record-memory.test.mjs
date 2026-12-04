@@ -82,13 +82,12 @@ test('with nothing deleted a restore works exactly as before', async () => {
 
 test('every place the widget deletes a record remembers it, and the stale list skips remembered rows', () => {
   const unknown = app.slice(app.indexOf('function setUnknown'), app.indexOf('const MERGED_SEARCH_BOXES'));
-  assert.match(unknown, /rememberDeletedRecord\(staleRecordId\);\s*\n\s*fetch\("\/lark-delete-record"/);
-  assert.match(unknown, /forgetDeletedRecord\(staleRecordId\)/, 'a failed delete is taken back');
+  assert.doesNotMatch(unknown, /rememberDeletedRecord\(staleRecordId\)/, 'Unknown retains its incomplete case');
   const editCase = app.slice(app.indexOf('async function editCaseFlow'), app.indexOf('function renderTickets'));
-  assert.match(editCase, /rememberDeletedRecord\(s\.caRecordId\);\s*\n\s*fetch\("\/lark-delete-record"/);
+  assert.doesNotMatch(editCase, /fetch\("\/lark-delete-record"/, 'switching cases retains the incomplete case');
   const remove = app.slice(app.indexOf('async function removeStaleRecord'), app.indexOf('function ignoreAttention'));
   assert.match(remove, /rememberDeletedRecord\(recordId\)/);
-  assert.match(app, /rememberDeletedRecord\(previousRecordId\)/, 'a repeat Look up replaces the previous row');
+  assert.doesNotMatch(app, /rememberDeletedRecord\(previousRecordId\)/, 'a repeat lookup retains the previous incomplete case');
   const stale = app.slice(app.indexOf('function getStaleLarkRecords'), app.indexOf('async function removeStaleRecord'));
   assert.match(stale, /deletedRecordAgeMs\(r\.recordId\) < DELETED_RECORD_HIDE_MS/);
 });

@@ -9,7 +9,7 @@ const fn = (name) => app.match(new RegExp(`function ${name}\\([^)]*\\) \\{[\\s\\
 function widget({ previewMode = false, selectedAgent = '96 Alice', state = {}, failing = false } = {}) {
   const posts = [];
   const context = vm.createContext({
-    previewMode, selectedAgent, state, String, JSON,
+    previewMode, selectedAgent, state, String, JSON, currentLiveChatAccount: 'lc1',
     fetch: (url, options) => { posts.push({ url, body: JSON.parse(options.body) }); return failing ? Promise.reject(new Error('offline')) : Promise.resolve({}); },
   });
   vm.runInContext(fn('reportUnknownTick'), context);
@@ -22,7 +22,7 @@ test('ticking Unknown tells the server the thread and chat from the card\'s link
   w.report('CHAT1', false, false);
   w.report('CHAT1', true, true);
   assert.deepEqual(w.posts.map((p) => p.url), ['/unknown-tick', '/unknown-tick', '/unknown-tick']);
-  assert.deepEqual(w.posts[0].body, { agentName: '96 Alice', ticked: true, source: 'manual', threadId: 'THREAD1', chatId: 'CHAT1' });
+  assert.deepEqual(w.posts[0].body, { caseChatId: 'CHAT1', accountKey: 'lc1', agentName: '96 Alice', ticked: true, source: 'manual', threadId: 'THREAD1', chatId: 'CHAT1' });
   assert.equal(w.posts[1].body.ticked, false);
   assert.equal(w.posts[2].body.source, 'auto');
 });
@@ -52,12 +52,12 @@ test('every way a chat becomes Unknown or stops being Unknown reports it: the ti
   const setUnknown = app.slice(app.indexOf('function setUnknown'), app.indexOf('function setUnknown') + 400);
   assert.match(setUnknown, /s\.isUnknown = value;\s*\n\s*reportUnknownTick\(chatId, value, silent\);/);
   assert.match(app, /if \(forcing\) \{ s\.isUnknown = false; reportUnknownTick\(chatId, false, true\); \}/);
-  assert.match(app, /if \(forcing\) \{ s\.isUnknown = true; reportUnknownTick\(chatId, true, true\); \}/);
+  assert.doesNotMatch(app, /if \(forcing\) \{ s\.isUnknown = true; reportUnknownTick\(chatId, true, true\); \}/);
 });
 
 function claimWidget({ previewMode = false, selectedAgent = '96 Alice', state = {} } = {}) {
   const posts = [];
-  const context = vm.createContext({ previewMode, selectedAgent, state, String, JSON, fetch: (url, options) => { posts.push({ url, body: JSON.parse(options.body) }); return Promise.resolve({}); } });
+  const context = vm.createContext({ previewMode, selectedAgent, state, String, JSON, currentLiveChatAccount: 'lc1', setStatus() {}, fetch: (url, options) => { posts.push({ url, body: JSON.parse(options.body) }); return Promise.resolve({ json: async () => ({ ok: true }) }); } });
   vm.runInContext(fn('reportClaim'), context);
   return { posts, report: (...args) => vm.runInContext('reportClaim(' + args.map((a) => JSON.stringify(a)).join(',') + ')', context) };
 }
@@ -68,8 +68,10 @@ test('a claim tells the server the agent, the thread and chat ids, and the bonus
   w.report('CHAT1', claim);
   w.report('CHAT1', null);
   assert.deepEqual(w.posts.map((p) => p.url), ['/claim-log', '/claim-log']);
-  assert.deepEqual(w.posts[0].body, { agentName: '96 Alice', threadId: 'THREAD1', chatId: 'CHAT1', claim });
-  assert.deepEqual(w.posts[1].body, { agentName: '96 Alice', threadId: 'THREAD1', chatId: 'CHAT1', remove: true });
+  assert.ok(w.posts[0].body.eventTime > 0);
+  assert.deepEqual(w.posts[0].body, { caseChatId: 'CHAT1', accountKey: 'lc1', eventTime: w.posts[0].body.eventTime, agentName: '96 Alice', threadId: 'THREAD1', chatId: 'CHAT1', claim });
+  assert.ok(w.posts[1].body.eventTime > w.posts[0].body.eventTime);
+  assert.deepEqual(w.posts[1].body, { caseChatId: 'CHAT1', accountKey: 'lc1', eventTime: w.posts[1].body.eventTime, agentName: '96 Alice', threadId: 'THREAD1', chatId: 'CHAT1', remove: true });
 });
 
 test('claims are never sent from the admin preview, without an agent name, or for a chat the widget does not know', () => {
@@ -135,6 +137,6 @@ test('nothing is removed when a bonus is claimed, in the preview, with no agent,
   assert.equal(vm.runInContext('staleRecords.length', refused.context), 1, 'and the row stays listed');
 });
 
-test('setUnknown calls it for every tick', () => {
-  assert.match(app, /if \(value\) removeStaleRecordsForChat\(chatId, silent\);/);
+test('setUnknown preserves incomplete lookup records', () => {
+  assert.doesNotMatch(fn("setUnknown"), /removeStaleRecordsForChat|lark-delete-record/);
 });

@@ -32,7 +32,7 @@ test('only a positive amount counts as entered', () => {
 });
 
 test('free bonus daily limit: a free bonus already given today (Malaysia time) greys out the others', () => {
-  const ctx = vm.createContext({ BONUS_INQUIRY_MAP: { topPnl: 'TOP P&L', ltvTest: 'TOP LTV', mooncake: 'Moon Bonus', vs96Feedback: 'VS96 Feedback bonus', telegram28: 'Telegram RM28', vipBooster: '12hour VIP Deposit Boost' } });
+  const ctx = vm.createContext({ BONUS_INQUIRY_MAP: { topPnl: 'TOP P&L', ltvTest: 'TOP LTV', mooncake: 'Moon Bonus', vs96Feedback: 'VS96 Feedback bonus', telegram28: 'Telegram RM28', vipBooster: '12hour VIP Deposit Booster' } });
   vm.runInContext([
     app.match(/const FREE_BONUS_PROGRAMS = new Set\([^)]*\);/)[0].replace('const ', 'var '),
     grab('malaysiaDay'), grab('freeBonusGivenToday'),
@@ -40,7 +40,7 @@ test('free bonus daily limit: a free bonus already given today (Malaysia time) g
   const today = ctx.malaysiaDay();
   const s = (claimsToday, claimsDay = today, caRecordId = 'recNow') => ({ caRecordId, matchedRow: { claimsToday, claimsDay } });
   assert.equal(ctx.freeBonusGivenToday(s([{ recordId: 'recA', inquiry: ['TOP P&L'] }])), 'TOP P&L');
-  assert.equal(ctx.freeBonusGivenToday(s([{ recordId: 'recA', inquiry: ['12hour VIP Deposit Boost'] }])), '', 'a reload bonus does not count');
+  assert.equal(ctx.freeBonusGivenToday(s([{ recordId: 'recA', inquiry: ['12hour VIP Deposit Booster'] }])), '', 'a reload bonus does not count');
   assert.equal(ctx.freeBonusGivenToday(s([{ recordId: 'recA', inquiry: ['TOP P&L'] }], '2000-01-01')), '', 'read on another day: wiped');
   assert.equal(ctx.freeBonusGivenToday(s([{ recordId: 'recNow', inquiry: ['TOP P&L'] }])), '', 'this case itself does not count');
   assert.equal(ctx.freeBonusGivenToday(s(null)), '', 'lookup could not read today\'s claims');

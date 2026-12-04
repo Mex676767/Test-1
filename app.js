@@ -1227,7 +1227,7 @@ async function fetchBootstrapOptions({ fresh = false } = {}) {
     if (!res.ok || !data.ok) return false;
     if (Array.isArray(data.agents)) setAgentOptions(data.agents);
     if (Array.isArray(data.brands)) setBrandOptions(data.brands);
-    if (Array.isArray(data.inquiries) && data.inquiries.length) inquiryOptions = data.inquiries;
+    if (Array.isArray(data.inquiries) && data.inquiries.length) inquiryOptions = normalizeInquiryOptions(data.inquiries);
     if (Array.isArray(data.statuses) && data.statuses.length) statusOptions = data.statuses;
     if (Array.isArray(data.bonuses)) configuredBonusPrograms = data.bonuses;
     return true;
@@ -1767,7 +1767,6 @@ async function runLookup(chatId, { username, brand, telegramNow = false, link = 
     s.otherBrandMatches = otherBrands;
     if (!readOnly) s.caRecordId = caRecordId;
     s.caseTableFull = !!caseTableFull;
-    if (!readOnly && previousRecordId && caRecordId !== previousRecordId) rememberDeletedRecord(previousRecordId);
     if (!readOnly) s.caOwner = selectedAgent;
     s.claimedPrograms = {};
     s.vs96FeedbackQuery1 = "";
@@ -1787,9 +1786,9 @@ async function runLookup(chatId, { username, brand, telegramNow = false, link = 
     if (notVip && !forcing && !sameForced) {
       s.notVipResult = true;
       s.forcedVipFor = "";
-      setUnknown(chatId, true, { silent: true });
+      s.isUnknown = false;
       needFullRender = true;
-      lookupSay(chatId, 'Not VVIP — marked Unknown player. Share the general-support link below. Use "Force lookup" if they are VIP but not on the list yet.', "error");
+      lookupSay(chatId, 'Not VVIP — customer ID recorded. Share the general-support link below. Use "Force lookup" if they are VIP but not on the list yet.', "error");
     } else if (notVip) {
       s.notVipResult = false;
       s.forcedVipFor = username;
@@ -1810,7 +1809,7 @@ async function runLookup(chatId, { username, brand, telegramNow = false, link = 
   } catch (err) {
     s.lookupReadOnlyReason = "Lookup did not finish. Look up again before making changes.";
     needFullRender = true;
-    if (forcing) { s.isUnknown = true; reportUnknownTick(chatId, true, true); }
+    // A failed lookup does not mean the customer withheld their ID.
     if (controller.signal.aborted) {
       lookupSay(chatId, timedOut ? "Lookup timed out after 45 seconds. Try again." : "Lookup canceled.", timedOut ? "error" : "info", timedOut);
     } else {
@@ -2279,31 +2278,99 @@ function deriveFullBrandCode(groupName) {
     .trim();
 }
 
+// Canonical Inquiry labels; eligibility statuses and bonus display names are separate.
+function normalizeInquiryOptions(options) {
+  const aliases = {
+    "Deposit Challange": "Deposit Challenge",
+    "Pg Maintenance": "PG Maintenance",
+    "Angpao request": "Reload - Ang Pao",
+    "Ang Pao": "Reload - Ang Pao",
+    "Others": "Unknown",
+    "Unclear Inquiries": "Unknown",
+    "Unrelated": "Unknown",
+    "System problem": "Technical Issue",
+    "Sms Promo": "VIP SMS",
+    "VIP Upgrade SMS": "VIP SMS",
+    "Transition": "Telegram Transition Message",
+    "Telegram": "Telegram Transition Message",
+    "VVIP COMPLAINT": "Complain",
+    "12hour VIP Deposit Boost": "12hour VIP Deposit Booster",
+    "12hour VIP Deposit Booster ": "12hour VIP Deposit Booster"
+  };
+  return [...new Set(options.map(name => Object.hasOwn(aliases, name) ? aliases[name] : name))];
+}
+
 let inquiryOptions = [
-  "Free Spin", "Ang Pao", "Deposit Challenge", "Feedback", "TOP P&L",
-  "TOP LTV", "Grace Period", "1D", "3D", "7D", "14D", "19D", "21D",
-  "24D", "30D", "Complain", "Ask free credit", "WD/DP problem",
-  "Angpao request", "Game Tips", "Transition", "System problem",
-  "Promotion", "Referral Bonus", "Bank problem", "Technical Issue",
-  "Betting inquiries", "Others", "Unknown", "Account Inquiries",
-  "Rebate", "Game Bonus", "Pg Maintenance", "VIP Salary",
-  "Unable to Access Game", "Bonus Checking", "Unrelated", "Unable Log In",
-  "RAYA PROMOTION", "No Inquiry", "Sportsbook", "Unable To Access Website",
-  "Reload - Free Spin", "Reload - Ang Pao", "Free Spin Request",
-  "Website Inquiries", "Lucky Wheel", "Plinko", "VIP Upgrade SMS",
-  "Apps Download", "Cashback", "VIP SMS", "Redeem Code",
-  "12hour VIP Deposit Boost", "Telegram RM28", "VVIP COMPLAINT",
-  "KYC", "OTP Failure", "Forgot Username", "Forgot Password",
-  "Missing Fund", "Sms Promo", "Telegram", "Birthday", "LuckyDraw",
-  "Goal321", "TO NOT UPDATED", "Rescue Bonus", "TOP Deposit",
-  "Maintenance", "Telegram Transition Message", "Unclear Inquiries",
-  "Halloween Day 1", "Halloween Day 2", "Halloween Day 3",
+  "Free Spin",
+  "Deposit Challenge",
+  "Feedback",
+  "TOP P&L",
+  "TOP LTV",
+  "Grace Period",
+  "1D",
+  "3D",
+  "7D",
+  "14D",
+  "19D",
+  "21D",
+  "24D",
+  "30D",
+  "Complain",
+  "Ask free credit",
+  "WD/DP problem",
+  "Game Tips",
+  "Telegram Transition Message",
+  "Technical Issue",
+  "Promotion",
+  "Referral Bonus",
+  "Bank problem",
+  "Betting inquiries",
+  "Unknown",
+  "Account Inquiries",
+  "Rebate",
+  "Game Bonus",
+  "PG Maintenance",
+  "VIP Salary",
+  "Unable to Access Game",
+  "Bonus Checking",
+  "Unable Log In",
+  "RAYA PROMOTION",
+  "No Inquiry",
+  "Sportsbook",
+  "Unable To Access Website",
+  "Reload - Free Spin",
+  "Reload - Ang Pao",
+  "Free Spin Request",
+  "Website Inquiries",
+  "Lucky Wheel",
+  "Plinko",
+  "VIP SMS",
+  "Apps Download",
+  "Cashback",
+  "Redeem Code",
+  "12hour VIP Deposit Booster",
+  "Telegram RM28",
+  "KYC",
+  "OTP Failure",
+  "Forgot Username",
+  "Forgot Password",
+  "Missing Fund",
+  "Birthday",
+  "LuckyDraw",
+  "Goal321",
+  "TO NOT UPDATED",
+  "Rescue Bonus",
+  "TOP Deposit",
+  "Maintenance",
+  "Halloween Day 1",
+  "Halloween Day 2",
+  "Halloween Day 3"
 ];
 async function fetchInquiryOptions({ fresh = false } = {}) {
   try {
     const res = await fetch("/lark-inquiry-list", fresh ? { cache: "no-store" } : undefined);
     const data = await res.json();
-    if (data.ok && data.options && data.options.length) inquiryOptions = data.options;
+    if (data.ok && data.options && data.options.length) inquiryOptions = normalizeInquiryOptions(data.options);
   } catch (_) { }
 }
 
@@ -2312,7 +2379,7 @@ const BONUS_INQUIRY_MAP = {
   topPnl: "TOP P&L",
   gracePeriod: "Grace Period",
   ltvTest: "TOP LTV",
-  vipBooster: "12hour VIP Deposit Boost",
+  vipBooster: "12hour VIP Deposit Booster",
   telegram28: "Telegram RM28",
   redeemCode: "Redeem Code",
   specialReload: "Reload - Ang Pao",
@@ -2423,6 +2490,12 @@ function saveState() {
     let dirty = false;
     let adopted = false;
     for (const [chatId, s] of Object.entries(state)) {
+      s.retentionStartedAt ||= raw[chatId]?.retentionStartedAt || raw[chatId]?._savedAt || now;
+      if (now - s.retentionStartedAt >= 45 * 86400000) {
+        delete raw[chatId]; delete state[chatId]; lastSyncedJson.delete(chatId); knownBrandFor.delete(chatId);
+        dirty = true;
+        continue;
+      }
       if (s && s.brand) knownBrandFor.set(chatId, s.brand);
       const cur = stateSnapshot(s);
       const synced = lastSyncedJson.get(chatId);
@@ -2472,7 +2545,7 @@ function saveState() {
     }
     if (dirty) {
       for (const [chatId, entry] of Object.entries(raw)) {
-        if (!entry || now - (entry._savedAt || 0) >= STATE_MAX_AGE_MS) delete raw[chatId];
+        if (!entry || now - (entry._savedAt || 0) >= STATE_MAX_AGE_MS || now - (entry.retentionStartedAt || entry._savedAt || 0) >= 45 * 86400000) delete raw[chatId];
       }
       localStorage.setItem(STATE_STORAGE_KEY, JSON.stringify(raw));
     }
@@ -2485,14 +2558,18 @@ function loadPersistedState() {
     const raw = JSON.parse(localStorage.getItem(STATE_STORAGE_KEY) || "{}");
     const now = Date.now();
     const fresh = {};
-    for (const [chatId, s] of Object.entries(raw)) {
-      if (s && now - (s._savedAt || 0) < STATE_MAX_AGE_MS) {
+    let expired = false;
+    for (const [chatId, stored] of Object.entries(raw)) {
+      const s = stored ? { ...stored } : null;
+      if (s && now - (s._savedAt || 0) < STATE_MAX_AGE_MS && now - (s.retentionStartedAt || s._savedAt || 0) < 45 * 86400000) {
+        s.retentionStartedAt ||= s._savedAt;
         delete s._savedAt;
         delete s.lookupInFlight;
         delete s.unclaimInFlight;
         fresh[chatId] = s;
-      }
+      } else { delete raw[chatId]; expired = true; }
     }
+    if (expired) localStorage.setItem(STATE_STORAGE_KEY, JSON.stringify(raw));
     return fresh;
   } catch (_) {
     return {};
@@ -3026,16 +3103,7 @@ async function editCaseFlow(chatId, caseNo) {
   addingCaseFor.add(chatId);
   renderChats(activeChats);
   try {
-    if (isCaseEmpty(s)) {
-      if (s.caRecordId) {
-        rememberDeletedRecord(s.caRecordId);
-        fetch("/lark-delete-record", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ recordId: s.caRecordId, agentName: selectedAgent }),
-        }).catch(() => { });
-      }
-    } else {
+    if (!isCaseEmpty(s)) {
       if (!(await ensureActiveCaseSaved(chatId))) return;
       s.logs.push(snapshotCase(s));
     }
@@ -7192,18 +7260,19 @@ chatListEl.addEventListener("click", async (e) => {
       const files = ticketAttachmentsByChat.get(chatId) || [];
       const agentToken = liveChatAgentTokens()[currentLiveChatAccount];
       const author = agentToken && currentLiveChatAccount ? { accountKey: currentLiveChatAccount, agentToken, ticketEmail: s.escalation.ticketEmail || storedTicketEmail(currentLiveChatAccount) } : undefined;
+      const caseContext = s.caRecordId && !s.lookupReadOnly ? { caRecordId: s.caRecordId, username: s.username, brand: s.brand, agentName: selectedAgent, accountKey: currentLiveChatAccount, chatLink: s.chatUrl, training: !!s.training } : undefined;
       let requestBody;
       let headers;
       if (files.length) {
         const form = new FormData();
-        form.append("ticket", JSON.stringify({ fields, author }));
+        form.append("ticket", JSON.stringify({ fields, author, caseContext }));
         const attachmentField = ticketAttachmentField();
         const partName = attachmentField?.key || attachmentField?.label || "Attachment";
         for (const file of files) form.append(partName, file, file.name);
         requestBody = form;
       } else {
         headers = { "Content-Type": "application/json" };
-        requestBody = JSON.stringify({ fields, author });
+        requestBody = JSON.stringify({ fields, author, caseContext });
       }
       const res = await fetch("/ticket-create", { method: "POST", headers, body: requestBody });
       const data = await res.json();
@@ -7221,7 +7290,7 @@ chatListEl.addEventListener("click", async (e) => {
       ticketAttachmentsByChat.delete(chatId);
       ticketSearchResultsByChat.delete(chatId);
       try { await loadTicketStatus(chatId, data.ref); } catch (_) { }
-      setStatus(`Ticket ${data.ref} created.`, "success");
+      setStatus(data.warning || `Ticket ${data.ref} created.`, data.warning ? "error" : "success");
     } catch (err) {
       s.escalationError = "Ticket creation failed: " + err.message;
       if (failure) showTicketProblem(chatId, failure, () => resubmitTicket(chatId));
@@ -7698,7 +7767,7 @@ function reportUnknownTick(chatId, ticked, auto) {
   const live = String(s.chatUrl || "").match(/\/chats\/([^/?#]+)\/([^/?#]+)/);
   const archived = String(s.chatUrl || "").match(/\/archives\/([^/?#]+)/);
   const threadId = live ? live[2] : archived ? archived[1] : "";
-  const body = { agentName: selectedAgent, ticked, source: auto ? "auto" : "manual", threadId, chatId: live ? live[1] : String(chatId) };
+  const body = { caseChatId: live ? live[1] : "", recordId: s.caRecordId, username: s.username, accountKey: s.liveChatAccount || currentLiveChatAccount, agentName: selectedAgent, ticked, source: auto ? "auto" : "manual", threadId, chatId: live ? live[1] : String(chatId) };
   fetch("/unknown-tick", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(() => {});
 }
 
@@ -7709,8 +7778,16 @@ function reportClaim(chatId, claim) {
   const live = String(s.chatUrl || "").match(/\/chats\/([^/?#]+)\/([^/?#]+)/);
   const archived = String(s.chatUrl || "").match(/\/archives\/([^/?#]+)/);
   const threadId = live ? live[2] : archived ? archived[1] : "";
-  const body = { agentName: selectedAgent, threadId, chatId: live ? live[1] : String(chatId), ...(claim ? { claim } : { remove: true }) };
-  fetch("/claim-log", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(() => {});
+  const eventTime = Math.max(Date.now(), (s.lastClaimEventTime || 0) + 1);
+  s.lastClaimEventTime = eventTime;
+  const body = { caseChatId: live ? live[1] : "", agentName: selectedAgent, username: s.username, brand: s.brand, caRecordId: s.caRecordId, accountKey: s.liveChatAccount || currentLiveChatAccount, eventTime, threadId, chatId: live ? live[1] : String(chatId), ...(claim ? { claim } : { remove: true }) };
+  const send = (attempt = 0) => fetch("/claim-log", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+    .then(response => response.json()).then(data => { if (data.warnings?.length || !data.ok) setStatus("Bonus action completed, but claim logging needs attention. Do not claim again.", "error"); })
+    .catch(() => {
+      if (attempt < 2) setTimeout(() => send(attempt + 1), 1000 * (attempt + 1));
+      else setStatus("Claim logging response was lost. Do not claim again.", "error");
+    });
+  send();
 }
 
 function setUnknown(chatId, value, { silent = false } = {}) {
@@ -7724,53 +7801,8 @@ function setUnknown(chatId, value, { silent = false } = {}) {
     if (value) { s.caRecordId = null; s.logged = false; s.loggedSnapshot = ""; s.autoRecordError = ""; }
     return;
   }
-  if (value && unrecordedChats.some((chat) => chat.threadId === chatId)) resolveUnrecorded(chatId, "Ignored");
-  if (value) removeStaleRecordsForChat(chatId, silent);
-  if (!s.isUnknown || !s.caRecordId) return;
-
-  if (previewMode) {
-    s.caRecordId = null;
-    s.logged = false;
-    s.loggedSnapshot = "";
-    s.autoRecordError = "";
-    return;
-  }
-
-  const hasClaim = Object.values(s.claimedPrograms || {}).some(Boolean);
-  if (hasClaim) {
-    if (!silent) setStatus("Marked Unknown, but its Lark record was kept because a bonus is claimed on it. Unclaim the bonus first if the record should be removed.", "error");
-    return;
-  }
-
-  const staleRecordId = s.caRecordId;
-  if (!ownsCaseRecord(s)) {
-    s.caRecordId = null;
-    s.logged = false;
-    s.loggedSnapshot = "";
-    return;
-  }
-  s.caRecordId = null;
-  s.logged = false;
-  s.loggedSnapshot = "";
-  s.autoRecordError = "";
-  const restore = () => { forgetDeletedRecord(staleRecordId); if (!s.caRecordId) s.caRecordId = staleRecordId; };
-  rememberDeletedRecord(staleRecordId);
-  fetch("/lark-delete-record", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ recordId: staleRecordId, agentName: selectedAgent }),
-  }).then((res) => res.json()).then((data) => {
-    if (!data.ok) {
-      restore();
-      logDiagnostic(`Failed to remove the record for this Unknown-marked chat: ${data.error}`, "warn");
-      if (!silent) setStatus("Couldn't remove the record from Lark Base: " + data.error, "error");
-    } else if (!silent) {
-      setStatus("Unknown player — the record was removed from Lark Base.", "success");
-    }
-  }).catch(() => {
-    restore();
-    if (!silent) setStatus("Couldn't reach Lark to remove the record.", "error");
-  });
+  // Keep successful lookup records, even when incomplete. No lookup means no new CA row.
+  saveState();
 }
 
 function removeStaleRecordsForChat(chatId, silent) {
@@ -7919,6 +7951,8 @@ function closeKeyboardDropdown(target, { restoreFocus = true } = {}) {
 }
 
 async function writeLarkRecord(payload) {
+  payload = { accountKey: currentLiveChatAccount, ...payload };
+  if (Array.isArray(payload.inquiry)) payload = { ...payload, inquiry: normalizeInquiryOptions(payload.inquiry) };
   let lastError;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
@@ -8494,7 +8528,7 @@ async function saveLinkToRecord(chatId) {
     const res = await fetch("/lark-record", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ recordId, linkOnly: true, chatLink: s.chatUrl, agentName: selectedAgent, username: s.username }),
+      body: JSON.stringify({ recordId, accountKey: currentLiveChatAccount, linkOnly: true, chatLink: s.chatUrl, agentName: selectedAgent, username: s.username }),
     });
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || "link save failed");
@@ -8638,6 +8672,8 @@ async function restoreCardFromLark(threadId, { archived = false, customerName = 
   if (s.caRecordId || (s.logs && s.logs.length) || s.lookupInFlight) return false;
 
   const latest = records[records.length - 1];
+  const oldestCreated = Math.min(...records.map(r => Number(r.createdAt)).filter(at => at > 0));
+  if (Number.isFinite(oldestCreated)) s.retentionStartedAt = Math.min(s.retentionStartedAt || Date.now(), oldestCreated);
   const earlier = records.slice(0, -1).filter((r) => (r.inquiry || []).length && r.status);
   s.logs = earlier.map((r, i) => ({ ...caseFromLarkRow(r), caseNo: i + 1, matchedRow: undefined, otherBrandMatches: [] }));
   Object.assign(s, caseFromLarkRow(latest));

@@ -164,7 +164,7 @@ function linkSaveHarness({ fail }) {
   const calls = [], logs = [];
   const context = vm.createContext({
     PENDING_SWEEP_MS: 8000, SWEEP_BACKOFF_CAP_MS: 300000, Date: { now: () => clock.now }, JSON, AGENT_LOGIN_LIVE: false, Math, Set,
-    state: { c1: s }, linkSaveInFlight: new Set(), selectedAgent: 'Agent A', ownsCaseRecord: () => true,
+    state: { c1: s }, linkSaveInFlight: new Set(), selectedAgent: 'Agent A', currentLiveChatAccount: 'lc1', ownsCaseRecord: () => true,
     logDiagnostic: (m) => logs.push(m),
     fetch: async () => { calls.push(clock.now); return { json: async () => (fail() ? { ok: false, error: 'throttled' } : { ok: true }) }; },
   });
@@ -271,6 +271,27 @@ test('the 60 s safety net still reads storage even if no storage event arrived',
 
 test('the storage listener marks storage dirty before saving', () => {
   assert.match(app, /if \(e\.key !== STATE_STORAGE_KEY\) return;\s*storageDirty = true;[^\n]*\s*saveState\(\);/);
+});
+
+test('active local case changes cannot extend its absolute 45-day retention', () => {
+  const h = saveHarness();
+  h.save();
+  h.clock.now += 45 * 86400000;
+  h.state.c1.inquiry = ['Unknown'];
+  h.save();
+  assert.equal(h.state.c1, undefined);
+  assert.equal(JSON.parse(h.store.get('rc-chat-state')).c1, undefined);
+});
+
+test('loading removes expired local entries without removing fresh entries savedAt', () => {
+  const h = saveHarness();
+  const fresh = { username: 'fake', _savedAt: h.clock.now };
+  h.store.set('rc-chat-state', JSON.stringify({ fresh, old: { _savedAt: 1 } }));
+  h.clock.now += 7 * 86400000 - 1;
+  vm.runInContext(fn('loadPersistedState'), h.context);
+  const loaded = vm.runInContext('loadPersistedState()', h.context);
+  assert.ok(loaded.fresh); assert.equal(loaded.old, undefined);
+  assert.equal(JSON.parse(h.store.get('rc-chat-state')).fresh._savedAt, fresh._savedAt);
 });
 
 function refreshGuard(over = {}) {
