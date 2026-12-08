@@ -95,7 +95,6 @@ themeToggle.addEventListener("click", () => {
 });
 
 const AGENT_KEY = "rc-agent-name";
-const BLAST_SYNC_STORAGE_KEY = "ca-livechat-engagement:sync";
 const BLAST_LOCAL_STORAGE_KEY = "ca-livechat-engagement:local";
 const CONFIGURED_LIVECHAT_ACCOUNT = /^lc[12]$/.test(new URLSearchParams(location.search).get("account") || "")
   ? new URLSearchParams(location.search).get("account")
@@ -115,16 +114,6 @@ function setAgentOptions(list) {
 function readBlastStorage(key) {
   try { return JSON.parse(localStorage.getItem(key) || "{}"); }
   catch (_) { return {}; }
-}
-
-function saveBlastMessages(messages) {
-  const current = readBlastStorage(BLAST_SYNC_STORAGE_KEY);
-  const cannedMessages = messages.map((message) => message.trim()).filter(Boolean).slice(0, 6);
-  localStorage.setItem(BLAST_SYNC_STORAGE_KEY, JSON.stringify({ ...current, cannedMessages }));
-  document.querySelector("#blastView iframe")?.contentWindow?.postMessage({
-    type: "blast-settings-updated",
-    cannedMessages,
-  }, window.location.origin);
 }
 
 const LOGGING_TABS = new Set(["customer"]);
@@ -230,7 +219,6 @@ async function fetchTicketConfig({ fresh = false } = {}) {
     ticketConfigError = err.message;
   }
 }
-
 
 function saveAgent(name) {
   selectedAgent = name.trim();
@@ -3746,10 +3734,6 @@ const AMOUNT_PATTERN = /\bRM\s?-?\d+(?:\.\d+)?\b|\bBonus\s+-?\d+(?:\.\d+)?\b/gi;
 const PASS_VALUE_PATTERN = /\bPass\b(?:\s+\d+(?:\.\d+)?)?/gi;
 const ELIGIBLE_PATTERN = /\bEligible\b/gi;
 
-function highlightDates(text) {
-  return escapeHtml(text).replace(DATE_PATTERN, (m) => `<span class="ticket-date">${m}</span>`);
-}
-
 // Grace Period before activation ("Pass Deposit 100 - Bonus 18"): only the deposit needed and the bonus, without "Pass".
 // A text that states no deposit keeps the usual formatting.
 function graceMetaHtml(display) {
@@ -5136,10 +5120,6 @@ function ticketValueDisplay(key, value) {
   if (!isChoice) return ticketFieldDisplay(value);
   const label = (item) => (typeof item === "string" && item.trim() ? ticketChoiceDisplayLabel(choiceKey, item) : ticketFieldDisplay(item));
   return Array.isArray(value) ? (value.length ? value.map(label).join(", ") : "—") : label(value);
-}
-
-function renderTicketSearchResults(chatId) {
-  return renderTicketExplorer(chatId);
 }
 
 function ticketPeople(ticket) {
@@ -7934,34 +7914,6 @@ function setUnknown(chatId, value, { silent = false } = {}) {
   saveState();
 }
 
-function removeStaleRecordsForChat(chatId, silent) {
-  const s = state[chatId];
-  if (s?.lookupReadOnly) return;
-  if (previewMode || !selectedAgent || !s || s.training) return;
-  if (Object.values(s.claimedPrograms || {}).some(Boolean)) return;
-  const link = String(s.chatUrl || "").match(/\/(?:chats\/[^/?#]+\/|archives\/)([^/?#]+)/);
-  const threads = new Set([String(chatId), link ? link[1] : ""].filter(Boolean));
-  const rows = staleRecords.filter((r) => r.threadId && threads.has(String(r.threadId)) && r.recordId !== s.caRecordId);
-  for (const row of rows) {
-    rememberDeletedRecord(row.recordId);
-    fetch("/lark-stale-records", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ agentName: selectedAgent, deleteRecordId: row.recordId }),
-    }).then((res) => res.json()).then((data) => {
-      if (!data.ok) throw new Error(data.error || "Remove failed");
-      staleRecords = staleRecords.filter((r) => r.recordId !== row.recordId);
-      renderNeedsAttentionPanel();
-      if (!silent) setStatus("Unknown player — the leftover record was removed from Lark Base.", "success");
-    }).catch((err) => {
-      forgetDeletedRecord(row.recordId);
-      logDiagnostic(`Failed to remove the leftover record for this Unknown-marked chat: ${err.message}`, "warn");
-      if (!silent) setStatus("Couldn't remove the leftover record from Lark Base: " + err.message, "error");
-    });
-  }
-  if (rows.length) renderNeedsAttentionPanel();
-}
-
 const MERGED_SEARCH_BOXES = [
   { search: ".inquiry-search", box: ".inquiry-box", wrapper: ".inquiry-select", dropdown: ".inquiry-dropdown", stateKey: "inquiryDropdownOpen" },
   { search: ".status-search", box: ".status-box", wrapper: ".status-picker", dropdown: ".status-dropdown", stateKey: "statusDropdownOpen" },
@@ -8719,13 +8671,6 @@ function rememberDeletedRecord(recordId) {
   try {
     const all = readDeletedRecords();
     all[recordId] = Date.now();
-    localStorage.setItem(DELETED_RECORDS_KEY, JSON.stringify(all));
-  } catch (_) { }
-}
-function forgetDeletedRecord(recordId) {
-  try {
-    const all = readDeletedRecords();
-    delete all[recordId];
     localStorage.setItem(DELETED_RECORDS_KEY, JSON.stringify(all));
   } catch (_) { }
 }

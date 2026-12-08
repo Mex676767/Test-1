@@ -28,7 +28,6 @@ export const TRACK_LOW = "Below RM300";
 export const TRACK_HIGH = "RM300+";
 export const METHOD_POST = "Social post";
 export const METHOD_FRIENDS = "5 friends";
-export const INQUIRY_PREFIX = "Halloween Day ";
 
 // Brand as stored in the Brand dropdown (digits stripped) -> full name used on tickets and the day it opens.
 export const CAMPAIGN = {

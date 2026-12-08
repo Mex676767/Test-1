@@ -14,20 +14,17 @@ function storageFake() {
 function helpers(clock = { now: 1_000_000 }) {
   const context = vm.createContext({ JSON, Object, Number, localStorage: storageFake(), Date: { now: () => clock.now } });
   vm.runInContext([constLine('DELETED_RECORDS_KEY'), constLine('DELETED_RECORDS_TTL_MS'),
-    fn('readDeletedRecords'), fn('rememberDeletedRecord'), fn('forgetDeletedRecord'), fn('isDeletedRecord')].join('\n'), context);
+    fn('readDeletedRecords'), fn('rememberDeletedRecord'), fn('isDeletedRecord')].join('\n'), context);
   const run = (code) => vm.runInContext(code, context);
   return { clock, run, context };
 }
 
-test('a record this browser deleted is remembered, can be forgotten, and expires after an hour', () => {
+test('a record this browser deleted is remembered and expires after an hour', () => {
   const h = helpers();
   assert.equal(h.run("isDeletedRecord('rec1')"), false);
   h.run("rememberDeletedRecord('rec1')");
   assert.equal(h.run("isDeletedRecord('rec1')"), true);
   assert.equal(h.run("isDeletedRecord('rec2')"), false);
-  h.run("forgetDeletedRecord('rec1')");
-  assert.equal(h.run("isDeletedRecord('rec1')"), false, 'a failed delete is taken back');
-  h.run("rememberDeletedRecord('rec1')");
   h.clock.now += 59 * 60_000;
   assert.equal(h.run("isDeletedRecord('rec1')"), true);
   h.clock.now += 2 * 60_000;
@@ -38,8 +35,8 @@ test('a record this browser deleted is remembered, can be forgotten, and expires
 
 test('unreadable or blocked storage never breaks anything', () => {
   const context = vm.createContext({ JSON, Object, Number, Date, localStorage: { getItem() { throw new Error('blocked'); }, setItem() { throw new Error('blocked'); } } });
-  vm.runInContext([constLine('DELETED_RECORDS_KEY'), constLine('DELETED_RECORDS_TTL_MS'), fn('readDeletedRecords'), fn('rememberDeletedRecord'), fn('forgetDeletedRecord'), fn('isDeletedRecord')].join('\n'), context);
-  assert.equal(vm.runInContext("rememberDeletedRecord('r'); forgetDeletedRecord('r'); isDeletedRecord('r')", context), false);
+  vm.runInContext([constLine('DELETED_RECORDS_KEY'), constLine('DELETED_RECORDS_TTL_MS'), fn('readDeletedRecords'), fn('rememberDeletedRecord'), fn('isDeletedRecord')].join('\n'), context);
+  assert.equal(vm.runInContext("rememberDeletedRecord('r'); isDeletedRecord('r')", context), false);
 });
 
 function restoreHarness(records, deleted) {

@@ -8,9 +8,9 @@ const fn = name => app.match(new RegExp(`(?:async )?function ${name}\\([^\\n]*\\
 test('a supervised card cannot write via automatic recording, link saves, Unknown, claims, name edits, notes or birthdays', async () => {
   const s = { lookupReadOnly: true, caRecordId: 'recPrevious', chatUrl: 'https://my.livechatinc.com/chats/C/T', username: 'player', brand: 'JOM', agentWrote: true };
   const c = vm.createContext({ state: { c1: s }, fetch: () => { throw new Error('Unexpected write'); } });
-  const names = ['submitRecordOnce', 'resyncLoggedRecord', 'saveLinkToRecord', 'reportUnknownTick', 'reportClaim', 'setUnknown', 'removeStaleRecordsForChat', 'savePlayerName', 'checkBirthdayAmount', 'removeBirthdayPicture', 'addCaseFlow', 'agentActed', 'agentTouchedChat', 'consoleNoteBlocker'];
+  const names = ['submitRecordOnce', 'resyncLoggedRecord', 'saveLinkToRecord', 'reportUnknownTick', 'reportClaim', 'setUnknown', 'savePlayerName', 'checkBirthdayAmount', 'removeBirthdayPicture', 'addCaseFlow', 'agentActed', 'agentTouchedChat', 'consoleNoteBlocker'];
   vm.runInContext(names.map(fn).join('\n'), c);
-  for (const name of names.slice(0, 11)) await c[name]('c1');
+  for (const name of names.slice(0, 10)) await c[name]('c1');
   assert.equal(s.caRecordId, 'recPrevious');
   assert.equal(c.agentActed(s), false);
   assert.equal(c.agentTouchedChat(s), false);
