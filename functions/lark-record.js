@@ -6,12 +6,14 @@ import { updateRecord, TABLE_CUSTOMER_APPROACHING } from "./_lib/lark.js";
 import { readOwnershipMerged, ownedBy } from "./_lib/ca-row.js";
 import { runWithRequestStart } from "./_lib/lark.js";
 
+// Released amount is always whole ringgit, rounded down (RM49.77 -> 49), matching what the widget shows and claims.
 function extractAmount(str) {
   const s = String(str || "");
   const rmMatch = s.match(/RM\s*(-?\d+(?:\.\d+)?)/i);
-  if (rmMatch) return Number(rmMatch[1]);
-  const match = s.match(/-?\d+(?:\.\d+)?/);
-  return match ? Number(match[0]) : null;
+  const match = rmMatch ? rmMatch[1] : (s.match(/-?\d+(?:\.\d+)?/) || [])[0];
+  if (match === undefined) return null;
+  const n = Number(match);
+  return Number.isFinite(n) ? Math.floor(n + 1e-9) : null;
 }
 
 function toEpochMs(dateStr) {

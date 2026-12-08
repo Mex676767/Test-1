@@ -12,12 +12,12 @@ const grab = (name) => {
 const consts = [
   app.match(/const GRACE_DEPOSIT_RULE = "[a-zA-Z]+";/)[0],
 ].join('\n');
-const functions = ['graceClaimAmount', 'graceTerms', 'graceDepositCheck', 'graceInstantState', 'renderGraceInstant'].map(grab).join('\n');
+const functions = ['floorBonusAmount', 'graceClaimAmount', 'graceTerms', 'graceDepositCheck', 'graceInstantState', 'renderGraceInstant'].map(grab).join('\n');
 const escapeHtml = (v) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const load = (rule) => {
   const source = rule ? consts.replace(/"atLeast"/, `"${rule}"`) : consts;
   return vm.runInContext(`${source}\n${functions}\n({ graceTerms, graceDepositCheck, graceInstantState, renderGraceInstant })`,
-    vm.createContext({ String, Number, escapeHtml }));
+    vm.createContext({ String, Number, Math, escapeHtml }));
 };
 const g = load();
 

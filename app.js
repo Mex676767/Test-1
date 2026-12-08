@@ -553,7 +553,7 @@ function renderBirthdayPanel(chatId, claimed) {
     : check.error ? check.error
       : check.recordId
         ? (check.amount > 0
-          ? `Bonus amount RM${check.amount}${check.bonusType ? ` · ${birthdayBonusTypeLabel(check.bonusType)}` : ""}${check.amount > BIRTHDAY_ATL_LIMIT ? " · over RM300: check with an ATL before claiming" : ""}`
+          ? `Bonus amount RM${floorBonusAmount(check.amount)}${check.bonusType ? ` · ${birthdayBonusTypeLabel(check.bonusType)}` : ""}${check.amount > BIRTHDAY_ATL_LIMIT ? " · over RM300: check with an ATL before claiming" : ""}`
           : "SW - Bonus Amount is empty or 0 for this player. Press Check amount again in a moment, or check the Birthday Bonus table.")
         : "Attach the customer's ID picture, then press Check amount.";
   const fileLine = file
@@ -1243,20 +1243,29 @@ const NO_BONUS_PATTERN = /^\s*\d+D\s*No Bonus\s*$/i;
 
 const AMOUNT_ELIGIBLE_PROGRAMS = new Set(["topPnl", "ltvTest", "gracePeriod", "telegram28", "birthday"]);
 
+// Every bonus is shown and claimed in whole ringgit, rounded down: RM49.77 -> RM49 (the tiny epsilon keeps 99.9999999 from
+// floating-point maths at 100 when it really is 100). Empty or non-numbers give "".
+function floorBonusAmount(value) {
+  const text = String(value ?? "").replace(/,/g, "").trim();
+  if (!text) return "";
+  const n = Number(text);
+  return Number.isFinite(n) ? String(Math.floor(n + 1e-9)) : "";
+}
+
 function extractAmountNumber(str) {
   const s = String(str || "");
   const rmMatch = s.match(/RM\s*(-?\d+(?:\.\d+)?)/i);
-  if (rmMatch) return rmMatch[1];
+  if (rmMatch) return floorBonusAmount(rmMatch[1]);
   const match = s.match(/-?\d+(?:\.\d+)?/);
-  return match ? match[0] : "";
+  return match ? floorBonusAmount(match[0]) : "";
 }
 
 function graceClaimAmount(display) {
   const text = String(display || "");
   const bonus = text.match(/Bonus\s*[:\-]?\s*(-?\d+(?:\.\d+)?)/i);
-  if (bonus) return bonus[1];
+  if (bonus) return floorBonusAmount(bonus[1]);
   const afterPass = text.match(/Pass\s*-\s*(-?\d+(?:\.\d+)?)\s*$/i);
-  return afterPass ? afterPass[1] : "";
+  return afterPass ? floorBonusAmount(afterPass[1]) : "";
 }
 
 // Grace Period instant claim: right after Activate the agent types the deposit the customer made in this chat.
@@ -1269,7 +1278,7 @@ function graceTerms(display) {
   let bonus = graceClaimAmount(text);
   if (!bonus) {
     const afterPass = text.match(/\bPass\b\s*[:\-]?\s*(?:RM\s*)?(\d+(?:\.\d+)?)\s*$/i);
-    bonus = afterPass ? afterPass[1] : "";
+    bonus = afterPass ? floorBonusAmount(afterPass[1]) : "";
   }
   const stated = text.match(/Deposit\s*[:\-]?\s*(?:RM\s*)?(\d[\d,]*(?:\.\d+)?)/i);
   const required = stated ? Number(stated[1].replace(/,/g, "")) : 0;
@@ -1329,15 +1338,15 @@ function riskPlayerCalculation(display, reloadAmount) {
   if (!percentage || !Number.isFinite(reload) || reload <= 0) {
     return { valid: false, percentage, cap, reload: 0, claim: 0, formattedClaim: "" };
   }
-  const claim = Math.min(reload * percentage / 100, cap);
-  const rounded = Math.round((claim + Number.EPSILON) * 100) / 100;
+  const claim = Number(floorBonusAmount(Math.min(reload * percentage / 100, cap)));
+  if (!(claim > 0)) return { valid: false, percentage, cap, reload, claim: 0, formattedClaim: "" };
   return {
     valid: true,
     percentage,
     cap,
     reload,
-    claim: rounded,
-    formattedClaim: Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2).replace(/0+$/, "").replace(/\.$/, ""),
+    claim,
+    formattedClaim: String(claim),
   };
 }
 
@@ -3643,7 +3652,7 @@ function renderTickets(chatId) {
 
   if (r.birthdayEnabled && birthdayInWindow(s) && !usedElsewhere.has("birthday")) {
     const check = s.birthdayCheck || {};
-    defs.push({ key: "birthday", kind: "special", label: "Birthday Bonus", display: birthdayGivenThisYear(s) ? "Already given this year" : check.picture && check.amount > 0 ? `${birthdayLabel(s)} · RM${check.amount}` : birthdayLabel(s) });
+    defs.push({ key: "birthday", kind: "special", label: "Birthday Bonus", display: birthdayGivenThisYear(s) ? "Already given this year" : check.picture && check.amount > 0 ? `${birthdayLabel(s)} · RM${floorBonusAmount(check.amount)}` : birthdayLabel(s) });
   }
 
   if (!defs.length && !r.halloween) {
@@ -3750,7 +3759,9 @@ function graceMetaHtml(display) {
 }
 
 function formatTicketMeta(text) {
-  let html = escapeHtml(text);
+  // Round bonus amounts down first (RM49.77 -> RM49), so "Bonus 58.8" is not mistaken for a date below.
+  const floored = String(text ?? "").replace(AMOUNT_PATTERN, (m) => m.replace(/-?\d+(?:\.\d+)?/, (n) => floorBonusAmount(n)));
+  let html = escapeHtml(floored);
   html = html.replace(ELIGIBLE_PATTERN, (m) => `<span class="eligible-value">${m}</span>`);
   html = html.replace(PASS_VALUE_PATTERN, (m) => `<span class="pass-value">${m}</span>`);
   html = html.replace(DATE_PATTERN, (m) => `📅 <span class="ticket-date">${m}</span>`);
@@ -7045,7 +7056,7 @@ chatListEl.addEventListener("click", async (e) => {
       }
       const check = s.birthdayCheck;
       if (check.amount > BIRTHDAY_ATL_LIMIT) {
-        const atl = await askAtlName(check.amount);
+        const atl = await askAtlName(floorBonusAmount(check.amount));
         if (!atl) {
           s.doubleBonusAck = "";
           setStatus("Not claimed: confirm the amount with an ATL first.", "info");
