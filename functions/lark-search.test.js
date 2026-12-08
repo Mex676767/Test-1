@@ -15,7 +15,6 @@ test("preview lookup reads bonus tables without creating a Customer Approaching 
     LARK_TABLE_TOP_PNL_NIGHT: "top-pnl-table",
     LARK_TABLE_LTV_DAY: "ltv-table",
     LARK_TABLE_RISK_PLAYER: "risk-table",
-    LARK_TABLE_SPECIAL_RELOAD: "reload-table",
     LARK_TABLE_VIP_BOOSTER: "vip-table",
     LARK_TABLE_TELEGRAM28: "telegram-table",
     LARK_TABLE_MOONCAKE: "mooncake-table",
@@ -198,6 +197,7 @@ test("lookup returns eligible results for every configured bonus source", async 
     LARK_TABLE_RISK_PLAYER: "risk-table", LARK_TABLE_SPECIAL_RELOAD: "reload-table",
     LARK_TABLE_VIP_BOOSTER: "vip-table", LARK_TABLE_TELEGRAM28: "telegram-table",
     LARK_TABLE_MOONCAKE: "mooncake-table", LARK_TABLE_VS96_FEEDBACK: "vs96-table",
+    LARK_TABLE_SPECIAL_RELOAD: "reload-table",
   });
   const now = Date.now();
   const fixtures = {
@@ -361,8 +361,9 @@ test("lookup completes the first pass for every bonus table, then retries only f
   }
 });
 
-test("daily promotions expire by inspection day except persistent Telegram eligibility", async () => {
+test("eligible promotions ignore inspection and expiry dates and select the oldest eligible row", async () => {
   initEnv({
+    LARK_TABLE_SPECIAL_RELOAD: "reload-table", LARK_TABLE_BONUS_CONFIG: "config-table",
     LARK_APP_ID: "app-id", LARK_APP_SECRET: "app-secret", LARK_BASE_APP_TOKEN: "base-token",
     LARK_TABLE_CUSTOMER_APPROACHING: "customer-table", LARK_TABLE_REDEEM_CODE: "redeem-table",
     LARK_TABLE_TOP_PNL_NIGHT: "top-pnl-table", LARK_TABLE_LTV_DAY: "ltv-table",
@@ -374,12 +375,15 @@ test("daily promotions expire by inspection day except persistent Telegram eligi
   const yesterday = midnight - 60_000;
   const tomorrow = midnight + 86_400_000;
   const fixtures = {
-    "top-pnl-table": [{ "SW Check": "Pass RM58", "Time of Inspection": yesterday }],
+    "config-table": [{ Key: "custom-pass", Label: "Custom Pass", Active: true, "Source Table ID": "custom-table", "Display Field": "Status", "Eligibility Rule": "equals", "Rule Value": "Eligible", Inquiry: "Custom Pass" }],
+    "custom-table": [{ Status: "Pass RM10", "Time of Inspection": yesterday - 86400000, Expired: 1 }, { Status: "Eligible", "Time of Inspection": midnight }],
+    "top-pnl-table": [{ "SW Check": "Pass RM999", "Claimed Copy": true, "Time of Inspection": yesterday - 1000 }, { "SW Check": "Claimed", "Time of Inspection": yesterday - 500 }, { "SW Check": "Pass RM58", "Time of Inspection": yesterday }],
     "ltv-table": [{ "SW Checker": "Pass RM18", "Time of Inspection": yesterday }, { "SW Checker": "Pass RM28", "Time of Inspection": midnight }],
-    "grace-table": [{ "SW Check": "Pass - 58", "Time of Inspection": yesterday, Expired: midnight - 1 }, { "SW Check": "Pass - 88", "Time of Inspection": yesterday, Expired: tomorrow }],
+    "grace-table": [{ "SW Check": "Pass - 0", "Time of Inspection": yesterday - 1000 }, { "SW Check": "Pass - 58", "Time of Inspection": yesterday, Expired: midnight - 1 }, { "SW Check": "Pass - 88", "Time of Inspection": yesterday, Expired: tomorrow }],
     "risk-table": [{ Status: "7D 20% Reload", Date: yesterday }],
-    "vip-table": [{ Status: "Eligible", "Time of Inspection": tomorrow }],
-    "telegram-table": [{ Status: "Eligible", "Time of Inspection": yesterday }],
+    "vip-table": [{ Status: "Pass RM18", "Time of Inspection": tomorrow }],
+    "reload-table": [{ Status: "Pass RM28", "Time of Inspection": yesterday }],
+    "telegram-table": [{ Status: "Pass RM28", "Time of Inspection": yesterday }],
     "redeem-table": [{ Status: "Pass", "Time of Inspection": yesterday }],
     "mooncake-table": [{ Status: "Pass RM20", "Time of Inspection": [yesterday] }],
     "vs96-table": [{ Status: "Feedback required" }],
@@ -389,21 +393,23 @@ test("daily promotions expire by inspection day except persistent Telegram eligi
   globalThis.fetch = async (url) => {
     const urlText = String(url);
     if (urlText.includes("tenant_access_token")) return response({ code: 0, tenant_access_token: "token", expire: 3600 });
-    const tableId = urlText.match(/\/tables\/([^/]+)\/records\/search/)?.[1];
+    const tableId = urlText.match(/\/tables\/([^/]+)\/records/)?.[1];
     const rows = fixtures[tableId] || [];
     return response({ code: 0, data: { items: rows.map((fields, i) => ({ record_id: `${tableId}-${i}`, created_time: 10 + i, fields })) } });
   };
   try {
     const result = await handler({ body: JSON.stringify({ username: "inspect-user", brand: "PP", preview: true }) });
     const row = JSON.parse(result.body).row;
-    assert.equal(row.topPnl, "", "yesterday's Pass is hidden");
-    assert.equal(row.ltvTest, "Pass RM28", "a row inspected at today's 12AM shows");
-    assert.equal(row.gracePeriod, "Pass - 88", "an old inspection whose Expired date has not passed still shows");
-    assert.equal(row.riskPlayer, "7D 20% Reload", "Risk Player has no Time of Inspection; its own expiry applies");
-    assert.equal(row.vipBooster, "", "a future inspection date is hidden");
-    assert.deepEqual(row.telegram28, { recordId: "telegram-table-0", status: "Eligible" }, "Telegram stays available while its Lark status remains Eligible");
-    assert.equal(row.redeemCode, null);
-    assert.equal(row.mooncake, "");
+    assert.equal(row["custom-pass"], "Pass RM10", "custom bonuses use Pass and the oldest eligible record regardless of dates");
+    assert.equal(row.topPnl, "Pass RM58", "an old Pass remains visible");
+    assert.equal(row.ltvTest, "Pass RM18", "oldest eligible row wins");
+    assert.equal(row.gracePeriod, "Pass - 58", "expiry date does not override Pass");
+    assert.equal(row.riskPlayer, "7D 20% Reload", "Risk Player eligibility remains visible");
+    assert.equal(row.vipBooster, "Eligible", "Pass wins even with a future inspection date");
+    assert.equal(row.specialReload.status, "Pass RM28");
+    assert.deepEqual(row.telegram28, { recordId: "telegram-table-0", status: "Pass RM28" }, "Telegram accepts explicit Pass as well as Eligible");
+    assert.deepEqual(row.redeemCode, { recordId: "redeem-table-0", status: "Pass" });
+    assert.equal(row.mooncake, "Pass RM20");
     assert.equal(row.vs96Feedback, "Feedback required", "a row with no inspection time is not hidden");
   } finally {
     globalThis.fetch = originalFetch;

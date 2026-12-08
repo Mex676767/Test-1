@@ -965,7 +965,7 @@ export function inspectedToday(fields, notBefore, dateFieldName, nowMs = Date.no
   return expiry !== null && expiry > nowMs;
 }
 
-export async function findOldestClaimableRow(tableId, username, brand, isClaimable, baseToken, { usernameField, brandField, dateField, newest, fieldNames, timeoutMs, notBefore } = {}) {
+export async function findOldestClaimableRow(tableId, username, brand, isClaimable, baseToken, { usernameField, brandField, dateField, newest, fieldNames, timeoutMs, notBefore, ignoreDates = false } = {}) {
   if (!tableId) return null;
   const defaultUsernameField = !usernameField;
   const usernameFields = usernameField ? [usernameField] : ["Username/UID", "Username"];
@@ -996,7 +996,7 @@ export async function findOldestClaimableRow(tableId, username, brand, isClaimab
     }
   }
   if (!matches) throw lastErr;
-  const claimable = matches.filter((r) => isClaimable(r.fields) && inspectedToday(r.fields, notBefore, dateField));
+  const claimable = matches.filter((r) => isClaimable(r.fields) && (ignoreDates || inspectedToday(r.fields, notBefore, dateField)));
   if (!claimable.length) return null;
   claimable.sort((a, b) => {
     const byInspection = (inspectionEpoch(a.fields, dateField) || Number(a.created_time) || 0)

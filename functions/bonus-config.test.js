@@ -23,3 +23,9 @@ test("generic eligibility rules always reject terminal statuses", () => {
   assert.equal(isConfiguredBonusEligible(config, "Failed"), false);
   assert.equal(isConfiguredBonusEligible(config, ""), false);
 });
+
+test("explicit Pass remains eligible for custom rules while terminal statuses are rejected", () => {
+  const config = normalizeBonusConfig({ ...base, rule: "equals", ruleValue: "Eligible" });
+  assert.equal(isConfiguredBonusEligible(config, "Pass RM38"), true);
+  for (const value of ["Pass - Claimed", "Pass - Failed", "Pass - Expired", "Not eligible"]) assert.equal(isConfiguredBonusEligible(config, value), false);
+});

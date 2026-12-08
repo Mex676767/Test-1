@@ -1,3 +1,4 @@
+import { isPositiveBonusStatus, isUnavailableBonusStatus } from "./bonus-status.js";
 import { listRecords, toDisplay, TABLE_BONUS_CONFIG } from "./lark.js";
 
 export const BONUS_CONFIG_FIELDS = {
@@ -88,11 +89,11 @@ export function configToFields(config) {
   };
 }
 
-const TERMINAL_STATUS = /\b(claimed|expired|failed|not\s+eligible|ineligible)\b/i;
-
 export function isConfiguredBonusEligible(config, display) {
   const value = clean(display);
-  if (!value || TERMINAL_STATUS.test(value)) return false;
+  if (!value || isUnavailableBonusStatus(value)) return false;
+  // Positive statuses are sufficient; custom rules still handle other program-specific wording.
+  if (isPositiveBonusStatus(value)) return true;
   const expected = config.ruleValue.toLowerCase();
   const actual = value.toLowerCase();
   if (config.rule === "starts_with") return actual.startsWith(expected);

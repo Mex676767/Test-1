@@ -2,43 +2,24 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
-
-const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
-const fn = app.match(/function bonusExpiredEarlier\([^)]*\) \{[\s\S]*?\n\}/)[0];
-const { bonusExpiredEarlier } = vm.runInContext(`${fn}\n({ bonusExpiredEarlier })`, vm.createContext({ Number, Date }));
-
-const DAY = 24 * 3600 * 1000;
-const startOfToday = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); };
-
-test('Grace Period that expired on an earlier day is hidden', () => {
-  assert.equal(bonusExpiredEarlier('gracePeriod', { graceExpiryMs: startOfToday() - 1 }, {}), true);
-  assert.equal(bonusExpiredEarlier('gracePeriod', { graceExpiryMs: Date.now() - 7 * DAY }, {}), true);
+const app=readFileSync(new URL('../app.js',import.meta.url),'utf8');
+const fn=name=>app.match(new RegExp(`function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}`))[0];
+function harness(row){
+ const state={c:{matchedRow:row,claimedPrograms:{}}};
+ const context={state,NO_BONUS_PATTERN:/^\s*\d+D\s*No Bonus\s*$/i,FREE_BONUS_PROGRAMS:new Set(),BONUS_CARD_MARKS:{},AUTO_TICKET_PROGRAMS:{},
+ allBonusPrograms:()=>[{key:'topPnl',label:'Top P&L'},{key:'gracePeriod',label:'Grace Period'},{key:'riskPlayer',label:'Risk Player'}],usedProgramsInOtherCases:()=>new Set(),
+ renderFreeBonusPreviewSwitch:()=>'',renderHalloweenCard:()=>'',halloweenActionable:()=>false,graceMetaHtml:()=>'',riskPlayerCalculation:()=>null,isRiskInformed:()=>false,needsReloadDeposit:()=>false,bonusCardTone:()=>'',formatTicketMeta:value=>value,renderExpiryLine:()=>''};
+ return vm.runInNewContext([...['escapeHtml','isHiddenStatus','isClaimableValue','hasAnyBonus','renderTickets'].map(fn),'({ready:()=>hasAnyBonus("c"),html:()=>renderTickets("c")})'].join('\n'),context);
+}
+test('old expiry dates do not hide eligible Grace and Risk cards or their ready summary',()=>{
+ for(const [key,expiry,label,value] of [['gracePeriod','graceExpiryMs','Grace Period','Pass - 58'],['riskPlayer','riskExpiryMs','Risk Player','7D 20% Reload']]){
+  for(const date of [1,Date.now()-86400000,Date.now()+86400000,null]){
+   const h=harness({[key]:value,[expiry]:date});assert.equal(h.ready(),true);assert.match(h.html(),new RegExp(label));assert.match(h.html(),new RegExp(`data-program="${key}"`));
+  }
+ }
 });
-
-test('Risk Player that expired on an earlier day is hidden', () => {
-  assert.equal(bonusExpiredEarlier('riskPlayer', { riskExpiryMs: Date.now() - 3 * DAY }, {}), true);
-});
-
-test('still shown on the expiry day and before it (Reactivate keeps working)', () => {
-  assert.equal(bonusExpiredEarlier('gracePeriod', { graceExpiryMs: startOfToday() }, {}), false);
-  assert.equal(bonusExpiredEarlier('gracePeriod', { graceExpiryMs: Date.now() + DAY }, {}), false);
-  assert.equal(bonusExpiredEarlier('riskPlayer', { riskExpiryMs: Date.now() + DAY }, {}), false);
-});
-
-test('no expiry date, or another bonus, is never hidden by this rule', () => {
-  assert.equal(bonusExpiredEarlier('gracePeriod', { graceExpiryMs: null }, {}), false);
-  assert.equal(bonusExpiredEarlier('gracePeriod', {}, {}), false);
-  assert.equal(bonusExpiredEarlier('topPnl', { graceExpiryMs: 1, riskExpiryMs: 1 }, {}), false);
-});
-
-test('already activated or claimed in this chat stays visible', () => {
-  const old = Date.now() - 7 * DAY;
-  assert.equal(bonusExpiredEarlier('gracePeriod', { graceExpiryMs: old }, { gracePeriodActivated: true }), false);
-  assert.equal(bonusExpiredEarlier('gracePeriod', { graceExpiryMs: old }, { claimedPrograms: { gracePeriod: true } }), false);
-  assert.equal(bonusExpiredEarlier('riskPlayer', { riskExpiryMs: old }, { claimedPrograms: { riskPlayer: true } }), false);
-});
-
-test('both the card list and the "Bonuses ready" status use the rule', () => {
-  assert.match(app, /isClaimableValue\(r\[p\.key\]\) && !bonusExpiredEarlier\(p\.key, r, state\[chatId\]\)/);
-  assert.match(app, /if \(bonusExpiredEarlier\(p\.key, r, s\)\) return;/);
+test('terminal statuses remain hidden regardless of dates',()=>{
+ for(const status of ['Claimed','Expired','Failed','Not eligible','Ineligible','']){
+  const h=harness({topPnl:status,gracePeriod:status,riskPlayer:status,graceExpiryMs:1,riskExpiryMs:1});assert.equal(h.ready(),false);assert.match(h.html(),/No active bonuses/);
+ }
 });
