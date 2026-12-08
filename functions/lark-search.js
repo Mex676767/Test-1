@@ -1,8 +1,8 @@
+import { isPositiveBonusStatus, isUnavailableBonusStatus } from "./_lib/bonus-status.js";
 import { saveCaseContext, vipSnapshot } from "./_lib/case-context.js";
 import { adapt } from "./_lib/adapt.js";
 import {
   searchRecords, createRecord, toDisplay, getFieldOptionMap, findOldestClaimableRow, runWithRequestStart, noteCounter,
-  malaysiaMidnight,
   TABLE_CUSTOMER_APPROACHING, TABLE_REDEEM_CODE, TABLE_PNL,
   TABLE_GRACE_PERIOD, TABLE_TOP_PNL_NIGHT, TABLE_LTV_DAY, TABLE_RISK_PLAYER,
   TABLE_SPECIAL_RELOAD, TABLE_VIP_BOOSTER,
@@ -117,8 +117,7 @@ export const isTableFull = (error) => /RecordExceedLimit|exceed.{0,20}limit|reco
 export const TABLE_FULL_MESSAGE = "The Customer Approaching table is full, so this chat cannot be recorded. Tell your admin to start a new table. (The lookup results below are still valid.)";
 
 function hidden(v) {
-  const t = String(v || "").trim().toLowerCase();
-  return /\b(claimed|expired|failed|not\s+eligible|ineligible)\b/.test(t);
+  return isUnavailableBonusStatus(v);
 }
 
 function toEpochMs(v) {
@@ -185,10 +184,9 @@ async function lookupHandler(event, hardEnd) {
       if (typeof event.waitUntil === "function") event.waitUntil(safe);
     };
     const search = (table, conditions, base, opts = {}) => searchRecords(table, conditions, base, { ...opts, timeoutMs: budget.searchMs });
-    // Promotions only count from today's Malaysia midnight: a row inspected on an earlier day is not shown.
-    const notBefore = malaysiaMidnight(Date.now());
+    // Lark eligibility is authoritative; inspection and expiry dates do not hide a bonus.
     const findRow = (table, name, brandName, isClaimable, base, opts = {}) =>
-      findOldestClaimableRow(table, name, brandName, isClaimable, base, { notBefore, ...opts, timeoutMs: budget.searchMs });
+      findOldestClaimableRow(table, name, brandName, isClaimable, base, { ...opts, ignoreDates: true, timeoutMs: budget.searchMs });
     const guard = (promise, ms, label) => {
       let timer;
       const timeout = new Promise((_, reject) => {
@@ -377,7 +375,7 @@ async function lookupHandler(event, hardEnd) {
         TABLE_LTV_DAY, uname, brandVal,
         (fields) => {
           const display = toDisplay(fields[F.swChecker]).trim();
-          return /^pass\b/i.test(display) && !hidden(display);
+          return isPositiveBonusStatus(display);
         },
         undefined,
         { fieldNames: [F.swChecker, "Time of Inspection"] }
@@ -406,21 +404,21 @@ async function lookupHandler(event, hardEnd) {
 
       optionalLookup("12h VIP Booster", () => findRow(
         TABLE_VIP_BOOSTER, uname, brandVal,
-        (fields) => String(toDisplay(fields[F.status]) || "").trim().toLowerCase() === "eligible",
+        (fields) => isPositiveBonusStatus(toDisplay(fields[F.status])),
         undefined,
         { fieldNames: [F.status, F.inspection] }
       )),
 
       optionalLookup("Special Reload", () => findRow(
         TABLE_SPECIAL_RELOAD, uname, brandVal,
-        (fields) => String(toDisplay(fields[F.status]) || "").trim().toLowerCase() === "eligible angpao",
+        (fields) => isPositiveBonusStatus(toDisplay(fields[F.status])),
         undefined,
         { fieldNames: [F.status, F.inspection] }
       )),
 
       optionalLookup("Telegram RM28", () => findRow(
         TABLE_TELEGRAM28, uname, brandVal,
-        (fields) => String(toDisplay(fields[F.status]) || "").trim().toLowerCase() === "eligible",
+        (fields) => isPositiveBonusStatus(toDisplay(fields[F.status])),
         undefined,
         { notBefore: 0, fieldNames: [F.status, F.bonusAmount, F.inspection] }
       )),
