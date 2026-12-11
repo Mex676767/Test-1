@@ -40,6 +40,14 @@ for (const source of ['telegram28', 'redeemCode', 'specialReload']) {
       assert.equal(response.statusCode, 409, JSON.stringify(invalid));
       assert.deepEqual(calls, ['GET']);
     }
+    for (const [row, reason] of [
+      [{ Status: 'Claimed' }, /already claimed/], [{ Status: 'Fail' }, /status in Lark is now "Fail"/], [{}, /now blank/],
+      [{ Status: 'Pass', Expired: Date.parse('2026-01-02T15:30:00+08:00') }, /expired on 2026-01-02 15:30/],
+      [{ Status: 'Pass', Expired: 'bad-date' }, /date in Lark is not valid/],
+    ]) {
+      fields = row;
+      assert.match(JSON.parse((await call()).body).error, reason);
+    }
     for (const expiry of [undefined, Date.now() + 86400000]) {
       fields = { Status: source === 'redeemCode' ? 'SUNNY-88' : 'Eligible', Expired: expiry };
       calls.length = 0;

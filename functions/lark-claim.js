@@ -1,7 +1,20 @@
 import { adapt } from "./_lib/adapt.js";
 import { isTrainingWrite } from "./_lib/training.js";
-import { updateRecord, getRecord, toDisplay, bonusDatesEligible, TABLE_REDEEM_CODE, TABLE_SPECIAL_RELOAD, TABLE_TELEGRAM28 } from "./_lib/lark.js";
+import { updateRecord, getRecord, toDisplay, bonusDatesEligible, expiryEpoch, TABLE_REDEEM_CODE, TABLE_SPECIAL_RELOAD, TABLE_TELEGRAM28 } from "./_lib/lark.js";
 import { isPositiveBonusStatus, isUnavailableBonusStatus } from "./_lib/bonus-status.js";
+
+// Says why the row cannot be claimed, so the agent knows what to look for in Lark.
+function refusal(fields, statusOk, status) {
+  const tail = " Press Look Up again.";
+  if (!fields) return "This bonus row no longer exists in Lark." + tail;
+  if (!statusOk) return (/^claimed$/i.test(status) ? "This bonus was already claimed."
+    : status ? `This bonus's status in Lark is now "${status.slice(0, 60)}".` : "This bonus's status in Lark is now blank.") + tail;
+  const expiry = expiryEpoch(fields);
+  if (expiry !== null && expiry <= Date.now()) {
+    return `This bonus expired on ${new Date(expiry + 8 * 3600_000).toISOString().slice(0, 16).replace("T", " ")} (Malaysia time).` + tail;
+  }
+  return "This bonus's expiry or inspection date in Lark is not valid. Check the dates on its row in Lark, then press Look Up again.";
+}
 
 export async function handler(event) {
   try {
@@ -21,7 +34,7 @@ export async function handler(event) {
     // An agent who claimed this row, then unclaimed it, may claim it again: unclaiming leaves the source row as Claimed.
     const ownReclaim = reclaim === true && /^claimed$/i.test(status);
     if (!fields || !(eligible || ownReclaim) || !bonusDatesEligible(fields)) {
-      return { statusCode: 409, body: JSON.stringify({ ok: false, error: "This bonus is no longer eligible or has expired. Press Look Up again." }) };
+      return { statusCode: 409, body: JSON.stringify({ ok: false, error: refusal(fields, eligible || ownReclaim, status) }) };
     }
 
     const liveChatLinkField = chatLink ? { link: chatLink, text: chatLink } : null;
