@@ -1552,6 +1552,8 @@ function syncMainTabs() {
   if (retentionTab) retentionTab.hidden = !available.customer;
   const ticketsTab = document.getElementById("ticketsTab");
   if (ticketsTab) ticketsTab.hidden = !ticketsAvailable;
+  const topbarBell = document.getElementById("topbarTicketBell");
+  if (topbarBell) topbarBell.hidden = !ticketsAvailable;
   const blastTab = document.getElementById("blastTab");
   if (blastTab) blastTab.hidden = !blastAvailable;
   const knowledgeTab = document.getElementById("knowledgeTab");
@@ -2422,11 +2424,14 @@ const chatListEl = document.getElementById("chatList");
 document.getElementById("mainTabs")?.addEventListener("click", (event) => {
   const button = event.target.closest("[data-main-tab]");
   if (!button || button.hidden) return;
-  activeMainTab = button.dataset.mainTab;
+  selectMainTab(button.dataset.mainTab);
+});
+function selectMainTab(tab) {
+  activeMainTab = tab;
   syncMainTabs();
   try { sessionStorage.setItem(MAIN_TAB_SESSION_KEY, activeMainTab); } catch (_) {}
   if (activeMainTab !== "knowledge" && activeMainTab !== "blast" && activeMainTab !== "unknownChats") renderChats(activeChats);
-});
+}
 const statusEl = document.getElementById("statusBar");
 const state = {};
 const lookupControllers = new Map();
@@ -4611,6 +4616,7 @@ function rememberTicketSnapshot(ticket) {
 
 const TICKET_NOTE_MAX = 60;
 const TICKET_NOTE_KEEP_SEEN = 300;
+const TICKET_NOTE_TOLD_MAX = 500;
 const TICKET_NOTE_READS_PER_POLL = 3;
 const TICKET_NOTE_POLL_MS = 15_000;
 const TICKET_OPEN_POLL_MS = 8000;
@@ -4623,6 +4629,8 @@ function ticketPollBackoff(problem) {
 }
 let ticketNoteStore = null;
 let ticketNoteStoreKey = "";
+let ticketNoteStoreRaw = null;
+let ticketBellFresh = new Set();
 let ticketNoteTab = "all";
 let ticketBellOpen = false;
 let ticketNotePolling = false;
@@ -4632,7 +4640,7 @@ function ticketNoteLoad() {
   const key = `rc-ticket-notes:${currentLiveChatAccount || ""}`;
   if (ticketNoteStore && ticketNoteStoreKey === key) return ticketNoteStore;
   let saved = null;
-  try { saved = JSON.parse(localStorage.getItem(key) || "null"); } catch (_) { saved = null; }
+  try { ticketNoteStoreRaw = localStorage.getItem(key); saved = JSON.parse(ticketNoteStoreRaw || "null"); } catch (_) { saved = null; }
   ticketNoteStore = { me: { email: "", id: null }, seen: {}, mine: [], items: [], sound: true, startedAt: 0, ...(saved && typeof saved === "object" ? saved : {}) };
   ticketNoteStoreKey = key;
   return ticketNoteStore;
@@ -4640,7 +4648,19 @@ function ticketNoteLoad() {
 
 function ticketNoteSave() {
   if (!ticketNoteStore) return;
-  try { localStorage.setItem(ticketNoteStoreKey, JSON.stringify(ticketNoteStore)); } catch (_) { }
+  try {
+    const raw = JSON.stringify(ticketNoteStore);
+    localStorage.setItem(ticketNoteStoreKey, raw);
+    ticketNoteStoreRaw = raw;
+  } catch (_) { }
+}
+
+// Another open widget (a second LiveChat tab) may have read or received notifications since this one last looked.
+function ticketNoteFresh() {
+  const store = ticketNoteLoad();
+  try { if (localStorage.getItem(ticketNoteStoreKey) === ticketNoteStoreRaw) return store; } catch (_) { return store; }
+  ticketNoteStore = null;
+  return ticketNoteLoad();
 }
 
 // Pinned tickets: kept per agent in this browser only (no server copy). Each pin keeps a
@@ -4781,7 +4801,10 @@ function ticketNoteSnapshot(ticket, at) {
 }
 
 function ticketNoteAdd(store, item) {
-  if (store.items.some((existing) => existing.id === item.id)) return 0;
+  // "told" outlives the 60 items kept on screen: something announced once is never announced again.
+  store.told = Array.isArray(store.told) ? store.told : store.items.map((existing) => existing.id);
+  if (store.told.includes(item.id) || store.items.some((existing) => existing.id === item.id)) return 0;
+  store.told = [item.id, ...store.told].slice(0, TICKET_NOTE_TOLD_MAX);
   store.items = [{ ...item, read: false }, ...store.items].slice(0, TICKET_NOTE_MAX);
   return 1;
 }
@@ -4825,7 +4848,7 @@ function ticketNoteDue(store, tickets, now) {
     store.seen[ticket.ref] = next;
   }
   const keep = Object.keys(store.seen);
-  if (keep.length > TICKET_NOTE_KEEP_SEEN) {
+  if (keep.length > TICKET_NOTE_KEEP_SEEN * 3) {
     const listed = new Set(tickets.map((ticket) => ticket.ref));
     for (const ref of keep) if (!listed.has(ref)) delete store.seen[ref];
   }
@@ -4844,6 +4867,7 @@ function ticketNoteApplyThread(store, ticket, now) {
     latest = Math.max(latest, when);
     if (comment.deleted || when <= cutoff) continue;
     if (store.me.id != null && String(comment.author?.id) === String(store.me.id)) continue;
+    if (store.me.email && String(comment.author?.email || "").trim().toLowerCase() === store.me.email) continue;
     const mentioned = store.me.id != null && (comment.mentions || []).some((mention) => String(mention.userId) === String(store.me.id));
     if (!mentioned && !mine) continue;
     added += ticketNoteAdd(store, {
@@ -4858,7 +4882,7 @@ function ticketNoteApplyThread(store, ticket, now) {
 }
 
 function ticketNoteMarkRead(ref) {
-  const store = ticketNoteLoad();
+  const store = ticketNoteFresh();
   let changed = false;
   for (const item of store.items) {
     if (!item.read && (!ref || item.ref === ref)) { item.read = true; changed = true; }
@@ -4885,37 +4909,110 @@ function ticketNoteAudioReady() {
   } catch (_) { return null; }
 }
 
+// Ting ting ting. A sound the browser is still blocking is dropped: queued, it would play at the agent's next click.
 function ticketNoteChime() {
   const ctx = ticketNoteAudioReady();
-  if (!ctx) return;
+  if (!ctx || ctx.state !== "running") return false;
   try {
-    for (const [frequency, delay] of [[880, 0], [1318.5, 0.16]]) {
+    for (const [frequency, delay, volume] of [0, 0.3, 0.6].flatMap((at) => [[1760, at, 0.2], [4400, at, 0.05]])) {
       const start = ctx.currentTime + delay;
       const oscillator = ctx.createOscillator();
       const gain = ctx.createGain();
       oscillator.type = "sine";
       oscillator.frequency.value = frequency;
       gain.gain.setValueAtTime(0.0001, start);
-      gain.gain.exponentialRampToValueAtTime(0.18, start + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.5);
+      gain.gain.exponentialRampToValueAtTime(volume, start + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.4);
       oscillator.connect(gain);
       gain.connect(ctx.destination);
       oscillator.start(start);
-      oscillator.stop(start + 0.55);
+      oscillator.stop(start + 0.45);
     }
-  } catch (_) { }
+    return true;
+  } catch (_) { return false; }
 }
-document.addEventListener("pointerdown", () => { ticketNoteAudioReady(); }, { once: true });
+
+// One reminder clock for every open widget, so two LiveChat tabs never ring over each other.
+const ALERT_REPEAT_MS = 3 * 60_000;
+const ALERT_QUIET_MS = 5000;
+const ALERT_RANG_KEY = "rc-alert-rang-at";
+const ATTENTION_KNOWN_KEY = "rc-attention-known";
+let attentionShown = 0;
+
+function alertRangAt(now) {
+  try {
+    const at = Number(localStorage.getItem(ALERT_RANG_KEY)) || 0;
+    return at > now ? 0 : at;
+  } catch (_) { return 0; }
+}
+
+function ringAlert({ after = ALERT_QUIET_MS } = {}) {
+  const now = Date.now();
+  if (now - alertRangAt(now) < after) return false;
+  if (ticketNoteLoad().sound !== false && !ticketNoteChime()) return false;
+  try { localStorage.setItem(ALERT_RANG_KEY, String(now)); } catch (_) { }
+  return true;
+}
+
+function buzzElements(selector) {
+  document.querySelectorAll(selector).forEach((element) => {
+    element.classList.remove("buzz");
+    void element.offsetWidth;
+    element.classList.add("buzz");
+    setTimeout(() => element.classList.remove("buzz"), 1000);
+  });
+}
+
+function buzzAttention() { buzzElements("#needsAttentionPanel, .chat-card.needs-attention"); }
+function buzzTicketBell() { buzzElements("#topbarTicketBell"); }
+
+// The list is only on screen on the Retention tab, so only there does it ring.
+function attentionVisible() { return attentionShown > 0 && activeMainTab === "customer" && !document.hidden; }
+
+function remindAlerts() {
+  if (!document.hidden) repaintTicketBell();
+  const unread = ticketNoteUnread(ticketNoteFresh());
+  const attention = attentionVisible();
+  if (!unread && !attention) return;
+  if (!ringAlert({ after: ALERT_REPEAT_MS })) return;
+  if (unread) buzzTicketBell();
+  if (attention) buzzAttention();
+}
+
+// Rings once when a chat joins the list. What the list already held is remembered across reloads.
+function noticeAttention(keys) {
+  attentionShown = keys.length;
+  let known = null;
+  try { known = JSON.parse(localStorage.getItem(ATTENTION_KNOWN_KEY) || "null"); } catch (_) { known = null; }
+  const first = !Array.isArray(known);
+  const seen = new Set(first ? [] : known);
+  const news = keys.filter((key) => !seen.has(key));
+  if (!news.length && !first) return;
+  try { localStorage.setItem(ATTENTION_KNOWN_KEY, JSON.stringify([...news, ...seen].slice(0, 500))); } catch (_) { }
+  if (first || !attentionVisible()) return;
+  ringAlert();
+  buzzAttention();
+}
+
+function setTicketBell(open) {
+  ticketBellOpen = open;
+  ticketBellFresh = new Set();
+  // Opening the bell reads everything in it; what was new keeps its dot until the bell closes.
+  if (open) {
+    ticketBellFresh = new Set(ticketNoteFresh().items.filter((item) => !item.read).map((item) => item.id));
+    ticketNoteMarkRead("");
+  }
+}
 
 function renderTicketBell(chatId) {
   const store = ticketNoteLoad();
   const unread = ticketNoteUnread(store);
   const count = unread > 99 ? "99+" : String(unread);
-  const button = `<button type="button" class="ticket-inbox-notifications" data-action="toggleTicketBell" data-chat="${escapeHtml(chatId)}" aria-label="Ticket notifications, ${unread} unread" aria-expanded="${ticketBellOpen}">${ticketUiIcon("bell")}${unread ? `<span class="ticket-bell-count">${count}</span>` : ""}</button>`;
+  const button = `<button type="button" class="ticket-inbox-notifications${unread ? " has-unread" : ""}" data-action="toggleTicketBell" data-chat="${escapeHtml(chatId)}" title="Ticket notifications" aria-label="Ticket notifications, ${unread} unread" aria-expanded="${ticketBellOpen}">${ticketUiIcon("bell")}${unread ? `<span class="ticket-bell-count">${count}</span>` : ""}</button>`;
   if (!ticketBellOpen) return button;
   const items = ticketNoteVisible(store, ticketNoteTab);
   const tabs = [["all", "All"], ["mentions", "@ Mentions"], ["comments", "Comments"]];
-  const row = (item) => `<button type="button" class="ticket-bell-row ${item.read ? "" : "unread"}" data-action="openTicketResult" data-chat="${escapeHtml(chatId)}" data-ref="${escapeHtml(item.ref)}">
+  const row = (item) => `<button type="button" class="ticket-bell-row ${item.read && !ticketBellFresh.has(item.id) ? "" : "unread"}" data-action="openTicketResult" data-chat="${escapeHtml(chatId)}" data-ref="${escapeHtml(item.ref)}">
       <span class="ticket-bell-top"><span class="ticket-inbox-ref">${escapeHtml(item.ref)}</span><small>${escapeHtml(ticketUpdatedLabel({ updatedAt: new Date(item.at).toISOString() }))}</small></span>
       <strong>${escapeHtml(item.title)}</strong>
       <span class="ticket-bell-text">${item.by ? `${escapeHtml(item.by)}: ` : ""}${item.kind === "mention" ? "mentioned you · " : ""}${escapeHtml(item.text)}</span>
@@ -4923,7 +5020,7 @@ function renderTicketBell(chatId) {
   return `${button}<div class="ticket-bell-panel" role="dialog" aria-label="Ticket notifications">
     <div class="ticket-bell-tabs">${tabs.map(([value, label]) => `<button type="button" class="ticket-inbox-filter ${ticketNoteTab === value ? "selected" : ""}" aria-pressed="${ticketNoteTab === value}" data-action="ticketNoteTab" data-chat="${escapeHtml(chatId)}" data-value="${value}">${label}</button>`).join("")}</div>
     <div class="ticket-bell-list">${items.length ? items.map(row).join("") : '<p class="ticket-inbox-empty">No notifications yet. You will see comments on your tickets and anywhere you are mentioned.</p>'}</div>
-    <div class="ticket-bell-foot"><button type="button" class="ticket-inbox-text-button" data-action="ticketNoteReadAll" data-chat="${escapeHtml(chatId)}" ${unread ? "" : "disabled"}>Mark all read</button><button type="button" class="ticket-inbox-text-button" data-action="ticketNoteSound" data-chat="${escapeHtml(chatId)}" aria-pressed="${store.sound !== false}">Sound: ${store.sound !== false ? "on" : "off"}</button></div>
+    <div class="ticket-bell-foot"><small>Opening this marks all as read</small><button type="button" class="ticket-inbox-text-button" data-action="ticketNoteSound" data-chat="${escapeHtml(chatId)}" aria-pressed="${store.sound !== false}">Sound: ${store.sound !== false ? "on" : "off"}</button></div>
   </div>`;
 }
 
@@ -4938,7 +5035,12 @@ function paintTicketsTabBadge() {
 }
 
 function repaintTicketBell() {
-  document.querySelectorAll(".ticket-bell").forEach((element) => { element.innerHTML = renderTicketBell(element.dataset.chat); });
+  document.querySelectorAll(".ticket-bell").forEach((element) => {
+    const html = renderTicketBell(element.dataset.chat);
+    if (element.ticketBellHtml === html) return;
+    element.ticketBellHtml = html;
+    element.innerHTML = html;
+  });
   paintTicketsTabBadge();
 }
 
@@ -4968,8 +5070,6 @@ async function pollTicketNotifications() {
       if (chatId) await checkTicketAccount(chatId, { quiet: true });
     }
     if (ticketAccount.status !== "found" || !ticketAccount.email) { ticketNotePollInfo = { at: Date.now(), watching: 0, error: ticketAccount.status === "unknown" ? "The ticket account has not been checked yet." : "The ticket account is not available, so tickets cannot be watched." }; return; }
-    const store = ticketNoteLoad();
-    store.me.email = String(ticketAccount.email).trim().toLowerCase();
     const readList = async (extra) => (await fetch("/ticket-list", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ q: "", fresh: false, author, ...extra }) })).json();
     const everyone = ticketNotePollRound % 4 === 0;
     ticketNotePollRound += 1;
@@ -4981,18 +5081,28 @@ async function pollTicketNotifications() {
     for (const ticket of [...(allList?.ok ? allList.tickets || [] : []), ...(mineList.ok ? mineList.tickets || [] : [])]) if (!byRef.has(ticket.ref)) byRef.set(ticket.ref, ticket);
     const tickets = [...byRef.values()];
     ticketNotePollInfo = { at: Date.now(), watching: tickets.length, error: failure ? `Part of the list could not be read: ${failure}` : "" };
+    let store = ticketNoteFresh();
+    store.me.email = String(ticketAccount.email).trim().toLowerCase();
     const { due, added: fromList } = ticketNoteDue(store, tickets, Date.now());
+    ticketNoteSave();
     let added = fromList;
     for (const ref of due.slice(0, TICKET_NOTE_READS_PER_POLL)) {
       const thread = await (await fetch("/ticket-status", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref, fresh: false, author }) })).json();
+      store = ticketNoteFresh();
       if (thread.ok) added += ticketNoteApplyThread(store, thread.ticket, Date.now());
+      ticketNoteSave();
     }
-    ticketNoteSave();
+    const watching = ticketBellOpen && !document.hidden;
+    if (added && watching) {
+      for (const item of store.items) if (!item.read) ticketBellFresh.add(item.id);
+      ticketNoteMarkRead("");
+    }
     repaintTicketBell();
-    if (added) {
+    if (added && !watching) {
       const newest = store.items[0];
       showChatToast(`${added > 1 ? `${added} new ticket notifications · ` : ""}${newest.ref} · ${newest.by ? `${newest.by}: ` : ""}${newest.kind === "mention" ? "mentioned you · " : ""}${newest.text}`, "info");
-      if (store.sound !== false) ticketNoteChime();
+      ringAlert();
+      buzzTicketBell();
     }
   } catch (err) { ticketPollBackoff(err); ticketNotePollInfo = { at: Date.now(), watching: 0, error: err.message || "The poll failed." }; }
   finally { ticketNotePolling = false; }
@@ -5003,9 +5113,65 @@ for (const type of ["pointerdown", "keydown"]) document.addEventListener(type, (
 document.addEventListener("visibilitychange", () => { if (!document.hidden) void pollTicketNotifications(); });
 document.addEventListener("click", (event) => {
   if (!ticketBellOpen || event.composedPath().some((element) => element.classList?.contains("ticket-bell"))) return;
-  ticketBellOpen = false;
+  setTicketBell(false);
   repaintTicketBell();
 });
+document.getElementById("topbarTicketBell")?.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-action]");
+  if (!button) return;
+  if (button.dataset.action === "openTicketResult") { void openTicketFromBell(button.dataset.ref); return; }
+  ticketBellAction(button);
+});
+window.addEventListener("storage", (event) => {
+  if (!event.key || !event.key.startsWith("rc-ticket-notes:")) return;
+  ticketNoteFresh();
+  repaintTicketBell();
+});
+setInterval(remindAlerts, 15_000);
+setTimeout(() => repaintTicketBell(), 0);
+
+function ticketBellAction(button) {
+  if (button.dataset.action === "toggleTicketBell") setTicketBell(!ticketBellOpen);
+  else if (button.dataset.action === "ticketNoteTab") ticketNoteTab = ["mentions", "comments"].includes(button.dataset.value) ? button.dataset.value : "all";
+  else if (button.dataset.action === "ticketNoteSound") {
+    const store = ticketNoteFresh();
+    store.sound = store.sound === false;
+    ticketNoteSave();
+    if (store.sound) ticketNoteChime();
+  } else return false;
+  repaintTicketBell();
+  return true;
+}
+
+async function openTicketDetail(chatId, ref) {
+  const s = state[chatId];
+  if (ticketDetailInFlight.has(chatId)) return;
+  setTicketBell(false);
+  ticketNoteMarkRead(ref);
+  repaintTicketBell();
+  s.ticketView = "detail";
+  if (s.ticketRecord?.ref !== ref) s.ticketRecord = null;
+  ticketDetailInFlight.add(chatId);
+  renderTicketSlot(chatId);
+  try {
+    await loadTicketStatus(chatId, ref, { silent: true });
+    s.escalationError = "";
+  } catch (err) {
+    s.escalationError = "Ticket lookup failed: " + err.message;
+  } finally {
+    ticketDetailInFlight.delete(chatId);
+  }
+  renderTicketSlot(chatId);
+}
+
+async function openTicketFromBell(ref) {
+  setTicketBell(false);
+  repaintTicketBell();
+  selectMainTab("tickets");
+  if (activeMainTab !== "tickets") { showChatToast("The Tickets tab cannot be opened right now. Try again when the blast has finished.", "warn"); return; }
+  const chatId = activeChats[0]?.chatId || TICKETS_ONLY_CHAT_ID;
+  if (state[chatId]) await openTicketDetail(chatId, ref);
+}
 
 function ticketFieldFor(spec) {
   return ticketFields.find((field) => spec.keys.includes(field.key))
@@ -6175,7 +6341,7 @@ function renderEscalationSection(chatId) {
   const departmentId = String(s.escalation.departmentId || "");
   const marketId = String(s.escalation.marketId || "");
   const action = (name, label, classes = "ticket-inbox-text-button", icon = "", attrs = "") => `<button type="button" class="${classes}" data-action="${name}" data-chat="${escapeHtml(chatId)}" ${attrs}>${icon ? ticketUiIcon(icon) : ""}${label}</button>`;
-  return `<div class="ticket-inbox-header"><h2>Tickets</h2><div><span class="ticket-bell" data-chat="${escapeHtml(chatId)}">${renderTicketBell(chatId)}</span>${view === "list" ? action("newTicket", "New ticket", "ticket-inbox-primary", "plus") : ""}</div></div>
+  return `<div class="ticket-inbox-header"><h2>Tickets</h2><div>${view === "list" ? action("newTicket", "New ticket", "ticket-inbox-primary", "plus") : ""}</div></div>
     ${renderTicketAccountLine(chatId)}
     ${view !== "list" ? `<div class="ticket-inbox-back">${action("ticketInbox", "All tickets", "ticket-inbox-text-button", "back")}${view === "detail" && s.ticketRecord ? `<span class="ticket-inbox-back-tools">${action("openTicketResult", "Refresh", "ticket-inbox-text-button", "refresh", `data-ref="${escapeHtml(s.ticketRecord.ref)}"`)}${renderTicketPinButton(chatId, s.ticketRecord.ref, ticketPinRefresh(ticketPinLoad(), [s.ticketRecord]), { text: true })}</span>` : ""}</div>` : ""}
     ${s.escalationError ? `<div class="record-error-banner" role="alert">${escapeHtml(s.escalationError)}</div>` : ""}
@@ -6786,30 +6952,6 @@ chatListEl.addEventListener("click", async (e) => {
     return;
   }
 
-  if (btn.dataset.action === "toggleTicketBell") {
-    ticketBellOpen = !ticketBellOpen;
-    repaintTicketBell();
-    return;
-  }
-  if (btn.dataset.action === "ticketNoteTab") {
-    ticketNoteTab = ["mentions", "comments"].includes(btn.dataset.value) ? btn.dataset.value : "all";
-    repaintTicketBell();
-    return;
-  }
-  if (btn.dataset.action === "ticketNoteReadAll") {
-    ticketNoteMarkRead("");
-    repaintTicketBell();
-    return;
-  }
-  if (btn.dataset.action === "ticketNoteSound") {
-    const store = ticketNoteLoad();
-    store.sound = store.sound === false;
-    ticketNoteSave();
-    if (store.sound) ticketNoteChime();
-    repaintTicketBell();
-    return;
-  }
-
   if (["toggleTicketPin", "toggleTicketPins", "undoTicketUnpin"].includes(btn.dataset.action)) {
     if (btn.dataset.action === "toggleTicketPin" && btn.dataset.ref) toggleTicketPin(chatId, btn.dataset.ref);
     if (btn.dataset.action === "undoTicketUnpin") undoTicketUnpin();
@@ -6875,23 +7017,7 @@ chatListEl.addEventListener("click", async (e) => {
   }
 
   if (btn.dataset.action === "openTicketResult") {
-    if (ticketDetailInFlight.has(chatId)) return;
-    ticketBellOpen = false;
-    ticketNoteMarkRead(btn.dataset.ref);
-    paintTicketsTabBadge();
-    s.ticketView = "detail";
-    if (s.ticketRecord?.ref !== btn.dataset.ref) s.ticketRecord = null;
-    ticketDetailInFlight.add(chatId);
-    renderTicketSlot(chatId);
-    try {
-      await loadTicketStatus(chatId, btn.dataset.ref, { silent: true });
-      s.escalationError = "";
-    } catch (err) {
-      s.escalationError = "Ticket lookup failed: " + err.message;
-    } finally {
-      ticketDetailInFlight.delete(chatId);
-    }
-    card.querySelector(".escalation-slot").innerHTML = renderEscalationSection(chatId);
+    await openTicketDetail(chatId, btn.dataset.ref);
     return;
   }
 
@@ -9066,6 +9192,7 @@ function renderNeedsAttentionPanel() {
   const unrecordedShown = [...unrecorded].sort((a, b) => b.date - a.date).slice(0, UNRECORDED_SHOWN_MAX);
   const previewCount = previewMode && showPreviewClosedChat ? 1 : 0;
   const total = incomplete.length + stale.length + unrecorded.length + previewCount;
+  noticeAttention([...incomplete.map((c) => c.chatId), ...stale.map((r) => r.threadId || r.recordId), ...unrecorded.map((c) => c.threadId)]);
   if (!total) {
     panel.classList.add("hidden");
     return;
