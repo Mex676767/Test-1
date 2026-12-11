@@ -10,6 +10,10 @@ function refusal(fields, statusOk, status) {
   if (!statusOk) return (/^claimed$/i.test(status) ? "This bonus was already claimed."
     : status ? `This bonus's status in Lark is now "${status.slice(0, 60)}".` : "This bonus's status in Lark is now blank.") + tail;
   const expiry = expiryEpoch(fields);
+  if (expiry !== null && expiry < Date.UTC(2000, 0, 1)) {
+    const raw = Object.entries(fields).find(([key, value]) => /expir|expried/i.test(key) && value != null && value !== "");
+    return `This bonus's expiry date could not be read (Lark sent ${JSON.stringify(raw?.[1]).slice(0, 80)}). Please report this message.`;
+  }
   if (expiry !== null && expiry <= Date.now()) {
     return `This bonus expired on ${new Date(expiry + 8 * 3600_000).toISOString().slice(0, 16).replace("T", " ")} (Malaysia time).` + tail;
   }

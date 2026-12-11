@@ -918,6 +918,8 @@ function findTimeOfInspection(fields, dateFieldName) {
 
 // Epoch ms of a Lark date cell (number, array, {value}/{text}, or "YYYY-MM-DD HH:mm" Malaysia time), or null.
 function readEpoch(value) {
+  // A formula date read one row at a time can arrive as a spreadsheet day count (46367.99 = 11 Dec 2026, 23:59 Malaysia).
+  if (typeof value === "number" && value >= 20_000 && value < 80_000) return Math.round((value - 25_569) * 86_400) * 1000 - 8 * 3600_000;
   if (typeof value === "number") return Number.isFinite(value) && value > 0 ? value : null;
   if (Array.isArray(value)) {
     for (const item of value) { const n = readEpoch(item); if (n !== null) return n; }
