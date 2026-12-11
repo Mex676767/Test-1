@@ -7,10 +7,11 @@ const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
 const fn = (name) => app.match(new RegExp(`(?:async )?function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}`))[0];
 const line = (re) => app.match(re)[0];
 
-const NAMES = ['ticketNoteLoad', 'ticketNoteSave', 'ticketNotePeople', 'ticketNoteIsMine', 'ticketNoteLearnMe', 'ticketNoteRemember', 'ticketNoteSnapshot', 'ticketNoteAdd', 'ticketNoteSnippet', 'ticketNoteFlatten', 'ticketNoteStatusItem', 'ticketNoteDue', 'ticketNoteApplyThread', 'ticketNoteMarkRead', 'ticketNoteUnread', 'ticketNoteVisible', 'renderTicketBell', 'pollTicketNotifications', 'ticketNoteAbsorb', 'renderTicketNotesStatus', 'ticketPollBackoff', 'ticketsOnlyChat'];
+const NAMES = ['ticketNoteLoad', 'ticketNoteSave', 'ticketNoteFresh', 'setTicketBell', 'alertRangAt', 'ringAlert', 'attentionVisible', 'remindAlerts', 'noticeAttention', 'ticketNotePeople', 'ticketNoteIsMine', 'ticketNoteLearnMe', 'ticketNoteRemember', 'ticketNoteSnapshot', 'ticketNoteAdd', 'ticketNoteSnippet', 'ticketNoteFlatten', 'ticketNoteStatusItem', 'ticketNoteDue', 'ticketNoteApplyThread', 'ticketNoteMarkRead', 'ticketNoteUnread', 'ticketNoteVisible', 'renderTicketBell', 'pollTicketNotifications', 'ticketNoteAbsorb', 'renderTicketNotesStatus', 'ticketPollBackoff', 'ticketsOnlyChat'];
 const SOURCE = [
   line(/const TICKET_NOTE_MAX = \d+;/), line(/const TICKET_NOTE_KEEP_SEEN = \d+;/), line(/const TICKET_NOTE_READS_PER_POLL = \d+;/),
-  'let ticketNoteStore = null; let ticketNoteStoreKey = ""; let ticketNoteTab = "all"; let ticketBellOpen = false; const TICKETS_ONLY_CHAT_ID = "tickets-only"; let ticketNotePolling = false; let ticketNotePollRound = 0; let ticketNoteMineRefs = new Set(); let ticketPollPausedUntil = 0; let ticketNotePollInfo = { at: 0, watching: 0, error: "" };',
+  line(/const TICKET_NOTE_TOLD_MAX = \d+;/), line(/const ALERT_REPEAT_MS = .*;/), line(/const ALERT_QUIET_MS = \d+;/), line(/const ALERT_RANG_KEY = .*;/), line(/const ATTENTION_KNOWN_KEY = .*;/),
+  'let ticketNoteStoreRaw = null; let ticketBellFresh = new Set(); let attentionShown = 0; let activeMainTab = "customer"; let ticketNoteStore = null; let ticketNoteStoreKey = ""; let ticketNoteTab = "all"; let ticketBellOpen = false; const TICKETS_ONLY_CHAT_ID = "tickets-only"; let ticketNotePolling = false; let ticketNotePollRound = 0; let ticketNoteMineRefs = new Set(); let ticketPollPausedUntil = 0; let ticketNotePollInfo = { at: 0, watching: 0, error: "" };',
   ...NAMES.map(fn),
 ].join('\n');
 
@@ -21,7 +22,7 @@ const iso = (minutes) => new Date(T0 + minutes * 60_000).toISOString();
 
 function world({ fetchPlan, sound, preview = true, account = { status: 'found', email: ME.email }, checkResult } = {}) {
   const storage = new Map();
-  const calls = { fetches: [], chimes: 0, repaints: 0, checks: [], toasts: [] };
+  const calls = { fetches: [], chimes: 0, repaints: 0, buzz: [], checks: [], toasts: [] };
   const context = vm.createContext({
     Date, JSON, Number, String, Boolean, Array, Object, Set, Math, Promise,
     currentLiveChatAccount: 'lc1',
@@ -38,7 +39,8 @@ function world({ fetchPlan, sound, preview = true, account = { status: 'found', 
     escapeHtml: (value) => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;'),
     repaintTicketBell: () => { calls.repaints += 1; },
     showChatToast: (text, kind) => { calls.toasts.push({ text, kind }); },
-    ticketNoteChime: () => { calls.chimes += 1; },
+    ticketNoteChime: () => { calls.chimes += 1; return true; },
+    buzzAttention: () => calls.buzz.push('attention'), buzzTicketBell: () => calls.buzz.push('bell'),
     fetch: async (url, options) => {
       const body = JSON.parse(options.body);
       calls.fetches.push({ url, body });
@@ -234,7 +236,7 @@ test('"new" is judged by the ticket system\'s own times, so a PC clock that runs
 test('every thread the agent opens is recorded and marked read, and a sent comment makes the ticket theirs', () => {
   assert.ok(app.includes('ticketNoteAbsorb(data.ticket);'));
   assert.ok(app.includes('ticketNoteRemember(ref, data.comment?.author?.id ?? null);'));
-  assert.ok(app.includes('ticketNoteMarkRead(btn.dataset.ref);'));
+  assert.match(fn('openTicketDetail'), /ticketNoteMarkRead\(ref\);/);
 });
 
 test('polling works on any tab: an account never checked is checked quietly first, then the poll goes on; a quiet check opens no popup', async () => {
@@ -364,6 +366,7 @@ test('the poll reads all of my tickets (up to 250, by creation date), not the 10
 test('the sound is unlocked at the first click or key press, and turning the sound on plays it so the agent can hear it', () => {
   assert.ok(app.includes('for (const type of ["pointerdown", "keydown"]) document.addEventListener(type, () => { ticketNoteAudioReady(); }, { once: true, passive: true });'));
   assert.match(app, /store\.sound = store\.sound === false;\s+ticketNoteSave\(\);\s+if \(store\.sound\) ticketNoteChime\(\);/);
+  assert.match(fn('ticketNoteChime'), /ctx\.state !== "running"\) return false;/, 'a blocked sound is dropped, never saved up for the next click');
 });
 
 test('notifications also work with no chat open: the account is checked on the Tickets tab\'s stand-in chat', async () => {
@@ -372,4 +375,103 @@ test('notifications also work with no chat open: the account is checked on the T
   await w.run('pollTicketNotifications()');
   assert.deepEqual(w.calls.checks.map((c) => c.chatId), ['tickets-only']);
   assert.equal(w.calls.fetches.length, 2, 'and the lists are read');
+});
+
+const addNote = (w, id, ref = 'TK1') => w.run(`ticketNoteAdd(ticketNoteFresh(), { id: '${id}', ref: '${ref}', title: 't', kind: 'comment', by: 'x', text: 'c', at: 1 })`);
+const setClock = (w, ms) => w.run(`globalThis.__now = ${ms}; Date.now = () => globalThis.__now;`);
+const keepClock = (t) => { const now = Date.now; t.after(() => { Date.now = now; }); };
+
+test('opening the bell marks everything read, and what was new keeps its dot until it closes', () => {
+  const w = world();
+  addNote(w, 'a'); addNote(w, 'b');
+  w.run('ticketNoteSave(); setTicketBell(true)');
+  assert.equal(w.run('ticketNoteUnread(ticketNoteLoad())'), 0);
+  assert.equal((w.run('renderTicketBell("")').match(/ticket-bell-row unread/g) || []).length, 2);
+  w.run('setTicketBell(false); setTicketBell(true)');
+  assert.ok(!w.run('renderTicketBell("")').includes('ticket-bell-row unread'));
+});
+
+test('news arriving while the bell is open is read at once, with no sound and no popup', async () => {
+  const list = { tickets: [ticket('TK2610190001', { raisedBy: ME })] };
+  const w = world({ fetchPlan: (url) => (url === '/ticket-list' ? { ok: true, tickets: list.tickets } : { ok: true, ticket: { ...list.tickets[0], comments: [comment(1, OTHER, 30)] } }) });
+  await w.run('pollTicketNotifications()');
+  w.run('setTicketBell(true)');
+  list.tickets = [ticket('TK2610190001', { raisedBy: ME, updatedAt: iso(20), commentCount: 1 })];
+  await w.run('pollTicketNotifications()');
+  assert.equal(items(w).length, 1);
+  assert.equal(w.run('ticketNoteUnread(ticketNoteLoad())'), 0);
+  assert.deepEqual([w.calls.chimes, w.calls.toasts.length], [0, 0]);
+});
+
+test('unread tickets ring and buzz again every three minutes until read; muted they only buzz', (t) => {
+  keepClock(t);
+  const w = world();
+  const t0 = Date.now();
+  setClock(w, t0);
+  w.run('remindAlerts()');
+  assert.equal(w.calls.chimes, 0, 'nothing unread, no sound');
+  addNote(w, 'a');
+  w.run('ticketNoteSave(); ringAlert()');
+  assert.equal(w.calls.chimes, 1);
+  setClock(w, t0 + 179_000); w.run('remindAlerts()');
+  assert.equal(w.calls.chimes, 1);
+  setClock(w, t0 + 181_000); w.run('remindAlerts(); remindAlerts()');
+  assert.equal(w.calls.chimes, 2, 'once per three minutes');
+  assert.deepEqual(w.calls.buzz, ['bell']);
+  w.run('ticketNoteLoad().sound = false; ticketNoteSave()');
+  setClock(w, t0 + 400_000); w.run('remindAlerts()');
+  assert.equal(w.calls.chimes, 2);
+  assert.deepEqual(w.calls.buzz, ['bell', 'bell']);
+  w.run('ticketNoteMarkRead("")');
+  setClock(w, t0 + 800_000); w.run('remindAlerts()');
+  assert.equal(w.calls.buzz.length, 2, 'read: quiet');
+});
+
+test('reading notifications in one LiveChat tab stops the sound in the other, and two tabs never ring together', (t) => {
+  keepClock(t);
+  const a = world(), b = world();
+  addNote(a, 'n1'); a.run('ticketNoteSave()');
+  for (const [k, v] of a.storage) b.storage.set(k, v);
+  assert.equal(b.run('ticketNoteUnread(ticketNoteFresh())'), 1);
+  a.run('setTicketBell(true); ringAlert()');
+  for (const [k, v] of a.storage) b.storage.set(k, v);
+  assert.equal(b.run('ticketNoteUnread(ticketNoteFresh())'), 0);
+  b.run('ringAlert()');
+  assert.equal(b.calls.chimes, 0);
+});
+
+test('something announced once is never announced again, even after it left the list of 60', () => {
+  const w = world();
+  addNote(w, 'old');
+  for (let i = 0; i < 80; i += 1) addNote(w, 'n' + i);
+  assert.ok(!items(w).some((item) => item.id === 'old'));
+  assert.equal(addNote(w, 'old'), 0);
+});
+
+test('the agent\'s own comment is not announced while their ticket-system id is unknown, if it carries their email', () => {
+  const w = world();
+  setMe(w);
+  show(w, [ticket('TK5', { updatedAt: iso(0) })], T0);
+  w.run('ticketNoteLoad().mine = ["TK5"]');
+  const own = comment(1, ME, 5); own.author.email = ME.email;
+  assert.equal(apply(w, ticket('TK5', { updatedAt: iso(6), commentCount: 1, comments: [own] }), T0 + 400_000), 0);
+});
+
+test('a chat joining Needs Attention rings and buzzes once; a reload, another tab of the widget, or an unchanged list does not', (t) => {
+  keepClock(t);
+  const w = world();
+  const t0 = Date.now();
+  setClock(w, t0);
+  w.run('noticeAttention(["c:1", "c:2"])');
+  assert.equal(w.calls.chimes, 0, 'what is already there at first is not news');
+  w.run('noticeAttention([]); noticeAttention(["c:1", "c:2"])');
+  assert.equal(w.calls.chimes, 0, 'the list loading again is not news');
+  w.run('noticeAttention(["c:1", "c:2", "c:3"]); noticeAttention(["c:1", "c:2", "c:3"])');
+  assert.equal(w.calls.chimes, 1);
+  assert.deepEqual(w.calls.buzz, ['attention']);
+  setClock(w, t0 + 200_000); w.run('remindAlerts()');
+  assert.equal(w.calls.chimes, 2, 'and reminds while it is on screen');
+  w.run('activeMainTab = "tickets"');
+  setClock(w, t0 + 500_000); w.run('remindAlerts()');
+  assert.equal(w.calls.chimes, 2, 'not from a tab where the list is not shown');
 });

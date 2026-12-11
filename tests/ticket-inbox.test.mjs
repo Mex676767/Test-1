@@ -477,7 +477,7 @@ test('ticket account line: nothing is shown when the feature is off or nobody is
 });
 
 test('ticket account line: it sits at the top of every Tickets view, is checked when the tab is drawn, and Enter your ticket email opens the dialog', () => {
-  assert.ok(app.includes('${renderTicketBell(chatId)}</span>'));
+  assert.ok(app.includes('renderTicketBell(element.dataset.chat)'));
   assert.ok(app.includes('${renderTicketAccountLine(chatId)}'));
   assert.ok(app.includes('void checkTicketAccount(chat.chatId);'));
   assert.ok(app.includes('btn.dataset.action === "enterTicketEmail"'));

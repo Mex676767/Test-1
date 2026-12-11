@@ -1270,7 +1270,19 @@ body { font-size: 13px; }
 .ticket-inbox-notifications:hover, .ticket-inbox-refresh:hover, .ticket-inbox-filter-toggle:hover { background: var(--surface-2); color: var(--text); }
 .ticket-inbox-workspace button:focus-visible, .ticket-inbox-workspace summary:focus-visible, .ticket-inbox-workspace input:focus-visible, .ticket-inbox-workspace textarea:focus-visible, .ticket-inbox-workspace select:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 .ticket-bell { display: inline-flex; }
-.ticket-bell-count, .main-tab .tab-badge { min-width: 16px; padding: 1px 5px; border-radius: 999px; background: var(--blue); color: #fff; font-size: 10px; font-weight: 700; line-height: 14px; text-align: center; }
+.ticket-bell[hidden] { display: none; }
+.topbar { position: relative; }
+#topbarTicketBell .ticket-inbox-notifications { position: relative; width: 30px; height: 30px; padding: 0; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-2); }
+#topbarTicketBell .ticket-inbox-notifications.has-unread { border-color: #e5484d; background: #e5484d; color: #fff; animation: alert-glow 1.8s ease-in-out infinite; }
+#topbarTicketBell .ticket-bell-count { position: absolute; top: -7px; right: -7px; border: 2px solid var(--surface); background: #fff; color: #c62a2f; }
+#topbarTicketBell .ticket-bell-panel { left: 12px; right: 12px; width: auto; transform: none; top: 46px; z-index: 60; }
+#needsAttentionCount { padding: 3px 9px; border-radius: 7px; background: #d93036; color: #fff; font-size: 13px; font-weight: 800; animation: alert-glow 1.8s ease-in-out infinite; }
+.buzz { animation: alert-buzz 0.9s linear; }
+@keyframes alert-glow { 0%, 100% { box-shadow: 0 0 0 0 rgba(229, 72, 77, .6); } 50% { box-shadow: 0 0 0 6px rgba(229, 72, 77, 0); } }
+@keyframes alert-buzz { 0%, 33%, 66%, 100% { translate: 0; } 5%, 15%, 38%, 48%, 71%, 81% { translate: -4px; } 10%, 20%, 43%, 53%, 76%, 86% { translate: 4px; } }
+@media (prefers-reduced-motion: reduce) { .buzz, #needsAttentionCount, #topbarTicketBell .has-unread { animation: none !important; } }
+.ticket-bell-foot small { color: var(--text-faint); font-size: 10px; align-self: center; }
+.ticket-bell-count, .main-tab .tab-badge { min-width: 16px; padding: 1px 5px; border-radius: 999px; background: #d93036; color: #fff; font-size: 10px; font-weight: 700; line-height: 14px; text-align: center; }
 .main-tab .tab-badge { display: inline-block; margin-left: 5px; }
 .ticket-bell-panel { position: absolute; top: calc(100% + 6px); left: 50%; transform: translateX(-50%); z-index: 30; width: min(320px, calc(100vw - 32px)); display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35); }
 .ticket-bell-tabs { display: flex; gap: 4px; padding: 8px; border-bottom: 1px solid var(--border); }
