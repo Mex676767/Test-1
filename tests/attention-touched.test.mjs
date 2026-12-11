@@ -39,7 +39,7 @@ test('Needs Attention lists only touched chats, so a stale flag from an older ve
     otherAgent:{ chatOpen: false, logged: false, autoRecordError: 'missing', agentName: 'Else', liveChatAccount: 'lc1', caRecordId: 'rec2' },
   };
   const c = vm.createContext({ IS_EMBEDDED_APP: true, AGENT_LOGIN_LIVE: false, currentLiveChatAccount: 'lc1', selectedAgent: 'Me', loadPersistedState: () => rows, archiveUrlFor: (id) => 'u/' + id });
-  vm.runInContext(fn('agentActed') + '\n' + fn('agentTouchedChat') + '\n' + fn('getIncompleteChats'), c);
+  vm.runInContext(fn('agentActed') + '\n' + fn('agentTouchedChat') + '\n' + fn('isConfirmedNonVvip') + '\n' + fn('noLogNeeded') + '\n' + fn('getIncompleteChats'), c);
   const ids = vm.runInContext('getIncompleteChats().map((x) => x.chatId).join(",")', c);
   assert.equal(ids, 'mine');
 });
@@ -63,7 +63,7 @@ test('old uncertain flags disappear immediately, including a prefilled username 
     lookedUp: { ...base, caRecordId: 'rec1' },
   };
   const c = vm.createContext({ IS_EMBEDDED_APP: true, AGENT_LOGIN_LIVE: true, currentLiveChatAccount: 'lc1', selectedAgent: 'Me', loadPersistedState: () => rows, archiveUrlFor: (id) => 'u/' + id });
-  vm.runInContext([app.match(/const AGENT_WROTE_VERSION = .*;/)[0], ...['agentWroteVerdict', 'agentActed', 'agentTouchedChat', 'caseNeverLookedUp', 'getIncompleteChats'].map(fn)].join('\n'), c);
+  vm.runInContext([app.match(/const AGENT_WROTE_VERSION = .*;/)[0], ...['agentWroteVerdict', 'agentActed', 'agentTouchedChat', 'caseNeverLookedUp', 'isConfirmedNonVvip', 'noLogNeeded', 'getIncompleteChats'].map(fn)].join('\n'), c);
   assert.equal(vm.runInContext('getIncompleteChats().map((x) => x.chatId).join(",")', c), 'mine,lookedUp');
 });
 
@@ -80,7 +80,7 @@ test('a viewed chat is not flagged on verification failure, retries, and only fl
       writeLarkRecord: async () => { writes++; },
       fetch: async () => { requests++; const reply = replies.shift(); if (reply instanceof Error) throw reply; return { json: async () => reply }; },
     });
-    vm.runInContext([app.match(/const AGENT_WROTE_VERSION = .*;/)[0], ...['agentWroteVerdict', 'agentWroteInChat', 'agentActed', 'caseNeverLookedUp', 'ownsCaseRecord', 'submitRecordOnce'].map(fn)].join('\n'), c);
+    vm.runInContext([app.match(/const AGENT_WROTE_VERSION = .*;/)[0], ...['agentWroteVerdict', 'agentWroteInChat', 'agentActed', 'caseNeverLookedUp', 'ownsCaseRecord', 'isConfirmedNonVvip', 'noLogNeeded', 'submitRecordOnce'].map(fn)].join('\n'), c);
     await c.submitRecordOnce('c1', { auto: true });
     assert.equal(s.agentWrote, 'unsure');
     assert.equal(s.autoRecordError, '');
@@ -99,6 +99,27 @@ test('a viewed chat is not flagged on verification failure, retries, and only fl
   }
 });
 
+test('Non-VVIP and Unknown chats are not listed; a forced lookup, a claimed bonus or a changed username still is', () => {
+  const base = { chatOpen: false, logged: false, autoRecordError: 'missing', agentName: 'Me', liveChatAccount: 'lc1', caRecordId: 'r', username: 'p1', brand: 'EZ' };
+  const nonVvip = { ...base, notVipResult: true, generalSupportIdentity: { username: 'p1', brand: 'EZ' } };
+  const rows = { vvip: base, unknown: { ...base, isUnknown: true }, nonVvip, forced: { ...base, notVipResult: false, forcedVipFor: 'p1' }, claimed: { ...nonVvip, claimedPrograms: { topPnl: true } }, retyped: { ...nonVvip, usernameDraft: 'p2' } };
+  const c = vm.createContext({ IS_EMBEDDED_APP: true, AGENT_LOGIN_LIVE: false, currentLiveChatAccount: 'lc1', selectedAgent: 'Me', loadPersistedState: () => rows, archiveUrlFor: (id) => 'u/' + id });
+  vm.runInContext(['agentActed', 'agentTouchedChat', 'isConfirmedNonVvip', 'noLogNeeded', 'getIncompleteChats'].map(fn).join('\n'), c);
+  assert.equal(vm.runInContext('getIncompleteChats().map((x) => x.chatId).join(",")', c), 'vvip,forced,claimed,retyped');
+});
+
+test('closing a Non-VVIP chat leaves no "needs attention" flag; the same VVIP chat is flagged', async () => {
+  for (const nonVvip of [true, false]) {
+    const s = { username: 'p1', brand: 'EZ', caRecordId: 'r', inquiry: [], status: '', claimedPrograms: {}, autoRecordError: 'old', ...(nonVvip ? { notVipResult: true, generalSupportIdentity: { username: 'p1', brand: 'EZ' } } : {}) };
+    const c = vm.createContext({ state: { c1: s }, previewMode: false, AGENT_LOGIN_LIVE: true, selectedAgent: 'Me', currentLiveChatAccount: 'lc1', autoMissingLoggedFor: new Map(), activeChats: [], isLoggingPaused: () => false,
+      chatListEl: { querySelector: () => null }, logDiagnostic() {}, renderChats() {}, renderNeedsAttentionPanel() {}, setStatus() {} });
+    vm.runInContext(['agentActed', 'caseNeverLookedUp', 'ownsCaseRecord', 'isConfirmedNonVvip', 'noLogNeeded', 'submitRecordOnce'].map(fn).join('\n'), c);
+    await c.submitRecordOnce('c1', { auto: true });
+    if (nonVvip) assert.equal(s.autoRecordError, ''); else assert.match(s.autoRecordError, /missing: inquiry, status/);
+    assert.ok(!s.logged, 'nothing is claimed to be recorded');
+  }
+});
+
 test('the background sweep does not retry an untouched chat', () => {
   const sweep = app.slice(app.indexOf('async function sweepPendingChats'), app.indexOf('setInterval(sweepPendingChats'));
   const skip = sweep.indexOf('agentTouchedChat(idle)');
@@ -114,7 +135,7 @@ test('a saved case that was never looked up (no player, no Lark record) is check
       chatListEl: { querySelector: () => null }, logDiagnostic: (text) => logs.push(text), renderChats: () => {}, renderNeedsAttentionPanel: () => {}, setStatus: () => {},
       agentWroteInChat: async () => { logs.push('asked'); return wrote; },
     });
-    vm.runInContext(fn('agentActed') + '\n' + fn('caseNeverLookedUp') + '\n' + fn('ownsCaseRecord') + '\n' + fn('submitRecordOnce'), c);
+    vm.runInContext(fn('agentActed') + '\n' + fn('caseNeverLookedUp') + '\n' + fn('ownsCaseRecord') + '\n' + fn('isConfirmedNonVvip') + '\n' + fn('noLogNeeded') + '\n' + fn('submitRecordOnce'), c);
     await vm.runInContext('submitRecordOnce("c1", { auto: true, reason: "Retrying" })', c);
     return { state: c.state.c1, logs };
   };

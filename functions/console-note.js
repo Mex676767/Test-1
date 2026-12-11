@@ -61,7 +61,8 @@ function consoleProblem(status, text) {
   if (status === 404) return "This player is not in the console, so the note was not saved.";
   if (status === 429) return "Too many notes right now. Wait a minute and try again.";
   if (status === 400 && text) return `The console did not accept the note: ${text.slice(0, 120)}`;
-  if (status === 401) return "The widget is not connected to the console correctly. Tell your admin; the note was not saved.";
+  if (status === 401 || status === 403) return "The widget is not connected to the console correctly. Tell your admin; the note was not saved.";
+  if (status === 405) return "The console's note endpoint is not accepting this request. Tell your admin; the note was not saved.";
   return "The console could not save the note. Try again in a moment.";
 }
 
@@ -139,8 +140,15 @@ export async function handler(event) {
     if (result.unknown) {
       return reply(200, { ok: false, unsure: true, error: `The console did not answer, so the note may or may not have been saved. Check the player's ${type === "action" ? "Action log" : "Relationship notes"} before sending it again.` });
     }
-    if (result.status === 200 && result.data?.saved === true) return reply(200, { ok: true, saved: true });
-    return reply(200, { ok: false, error: consoleProblem(result.status, clean(result.data?.error)) });
+    if (result.status >= 200 && result.status < 300 && result.data?.saved === true) return reply(200, { ok: true, saved: true });
+    const unsure = result.status >= 500 || (result.status >= 200 && result.status < 300);
+    const code = result.status >= 500 ? 'console_server_error' : unsure ? 'console_unconfirmed' : 'console_rejected';
+    // Safe diagnostics only: never log customer text, usernames, tokens or upstream response bodies.
+    console.warn('Console note response', JSON.stringify({ type, status: result.status, code }));
+    const error = unsure
+      ? `The console did not confirm whether the note was saved. Check the player's ${type === 'action' ? 'Action log' : 'Relationship notes'} before sending it again.`
+      : consoleProblem(result.status, clean(result.data?.error));
+    return reply(200, { ok: false, ...(unsure ? { unsure: true } : {}), consoleStatus: result.status, code, error });
   } catch (err) {
     console.warn("Console note failed", String(err?.message || err).slice(0, 160));
     return reply(200, { ok: false, error: "The note could not be saved. Try again in a moment." });

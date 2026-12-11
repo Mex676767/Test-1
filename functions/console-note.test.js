@@ -149,8 +149,9 @@ test("what the console says becomes a plain message and never leaks the key", as
     [429, { error: "too many notes, slow down" }, /Too many notes right now/],
     [400, { error: "unknown brand" }, /did not accept the note: unknown brand/],
     [401, { error: "unauthorized" }, /Tell your admin/],
-    [500, { error: "boom" }, /could not save the note/],
-    [200, {}, /could not save the note/],
+    [403, { error: "forbidden" }, /Tell your admin/],
+    [500, { error: "boom" }, /did not confirm/],
+    [200, {}, /did not confirm/],
   ];
   for (const [status, body, pattern] of cases) {
     const w = world({ consoleReply: { status, body } });
@@ -159,6 +160,41 @@ test("what the console says becomes a plain message and never leaks the key", as
     assert.equal(out.ok, false, String(status));
     assert.match(out.error, pattern);
     assert.ok(!out.raw.includes(KEY));
+  }
+});
+
+test('a created response with explicit saved=true is successful; uncertain responses are not retried', async () => {
+  for (const type of ['relationship', 'action']) {
+    const w = world({ consoleReply: { status: 201, body: { saved: true } } });
+    try {
+      assert.equal((await call({ ...good, type })).saved, true);
+      assert.equal(w.log.console.length, 1);
+    } finally { w.restore(); }
+  }
+  for (const status of [200, 201, 502, 503]) {
+    const w = world({ consoleReply: { status, body: {} } });
+    try {
+      const out = await call(good);
+      assert.equal(out.ok, false);
+      assert.equal(out.unsure, true);
+      assert.equal(out.consoleStatus, status);
+      assert.match(out.error, /before sending it again/);
+      assert.equal(w.log.console.length, 1, 'no automatic duplicate write');
+    } finally { w.restore(); }
+  }
+});
+
+test('failed note diagnostics contain no customer text, identity, token or upstream body', async t => {
+  const original = console.warn;
+  const logs = [];
+  console.warn = (...args) => logs.push(args.join(' '));
+  const w = world({ consoleReply: { status: 500, body: { error: `private ${KEY} ${good.note}` } } });
+  t.after(() => { console.warn = original; w.restore(); });
+  const out = await call(good);
+  assert.match(logs.join(' '), /console_server_error/);
+  for (const secret of [KEY, good.note, good.username, good.agentToken, 'private']) {
+    assert.ok(!logs.join(' ').includes(secret));
+    assert.ok(!out.raw.includes(secret));
   }
 });
 

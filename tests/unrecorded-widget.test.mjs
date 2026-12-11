@@ -17,7 +17,7 @@ function widget({ flag = true, account = 'lc1', tokens = { lc1: 'tok' }, persist
     renderNeedsAttentionPanel: () => rendered.push(vm.runInContext('unrecordedChats.length', context)), logDiagnostic: (t, k) => logs.push([k, t]),
     fetch: async (url, options) => { posts.push({ url, body: JSON.parse(options.body) }); return { json: async () => replies.shift() || { ok: true } }; },
   });
-  vm.runInContext(['let unrecordedChats = [];', 'let unrecordedLoaded = false;', 'const unrecordedResolving = new Set();', fn('reopenArchivedFromList'), fn('postUnrecorded'), fn('fetchUnrecordedChats'), fn('resolveUnrecorded'), fn('ignoreAllUnrecorded'), fn('getUnrecordedChats')].join(NEWLINE), context);
+  vm.runInContext(['let unrecordedChats = [];', 'let unrecordedLoaded = false;', 'const unrecordedResolving = new Set();', fn('reopenArchivedFromList'), fn('postUnrecorded'), fn('fetchUnrecordedChats'), fn('resolveUnrecorded'), fn('ignoreAllUnrecorded'), fn('isConfirmedNonVvip'), fn('noLogNeeded'), fn('getUnrecordedChats')].join(NEWLINE), context);
   return { posts, rendered, logs, list: () => vm.runInContext('unrecordedChats.map((c) => c.threadId).join(",")', context), shown: () => vm.runInContext('getUnrecordedChats().map((c) => c.threadId).join(",")', context), run: (code) => vm.runInContext(code, context) };
 }
 const chats = [{ threadId: 'T1', date: 1, customer: 'A' }, { threadId: 'T2', date: 2, customer: 'B' }];
@@ -33,6 +33,12 @@ test('the list is read once with the agent\'s own login and shown; nothing happe
   const noLogin = widget({ tokens: {} });
   await noLogin.run('fetchUnrecordedChats()');
   assert.equal(off.posts.length + noLogin.posts.length, 0);
+});
+
+test('a chat whose player is Non-VVIP here is not shown', async () => {
+  const w = widget({ replies: [{ ok: true, chats }], persisted: { T1: { username: 'p', brand: 'EZ', notVipResult: true, generalSupportIdentity: { username: 'p', brand: 'EZ' } } } });
+  await w.run('fetchUnrecordedChats()');
+  assert.equal(w.shown(), 'T2');
 });
 
 test('a failed read keeps the list as it was and says why in the log', async () => {
@@ -232,7 +238,7 @@ test('ticking Unknown preserves the recorded case for retention', () => {
 
 test('a fresh archived card ticked Unknown never shows in Needs Attention: the local list skips Unknown cards', () => {
   const incomplete = app.slice(app.indexOf('function getIncompleteChats'), app.indexOf('function getIncompleteChats') + 700);
-  assert.match(incomplete, /!s\.isUnknown/);
+  assert.match(incomplete, /!noLogNeeded\(s\)/);
   const gate = app.slice(app.indexOf('async function submitRecordOnce'), app.indexOf('async function submitRecordOnce') + 1200);
   assert.match(gate, /if \(s\.isUnknown\) \{\s*\n\s*s\.logged = true;\s*\n\s*s\.autoRecordError = "";/);
 });

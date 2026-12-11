@@ -361,7 +361,7 @@ test("lookup completes the first pass for every bonus table, then retries only f
   }
 });
 
-test("eligible promotions ignore inspection and expiry dates and select the oldest eligible row", async () => {
+test("promotions select the oldest eligible unexpired row and exclude future inspections", async () => {
   initEnv({
     LARK_TABLE_SPECIAL_RELOAD: "reload-table", LARK_TABLE_BONUS_CONFIG: "config-table",
     LARK_APP_ID: "app-id", LARK_APP_SECRET: "app-secret", LARK_BASE_APP_TOKEN: "base-token",
@@ -400,16 +400,16 @@ test("eligible promotions ignore inspection and expiry dates and select the olde
   try {
     const result = await handler({ body: JSON.stringify({ username: "inspect-user", brand: "PP", preview: true }) });
     const row = JSON.parse(result.body).row;
-    assert.equal(row["custom-pass"], "Pass RM10", "custom bonuses use Pass and the oldest eligible record regardless of dates");
-    assert.equal(row.topPnl, "Pass RM58", "an old Pass remains visible");
-    assert.equal(row.ltvTest, "Pass RM18", "oldest eligible row wins");
-    assert.equal(row.gracePeriod, "Pass - 58", "expiry date does not override Pass");
+    assert.equal(row["custom-pass"], "Eligible", "custom bonuses skip the expired oldest record");
+    assert.equal(row.topPnl, "", "an earlier day's Pass with no expiry is hidden");
+    assert.equal(row.ltvTest, "Pass RM28", "today's row wins over an earlier day's row with no expiry");
+    assert.equal(row.gracePeriod, "Pass - 88", "expired Pass is skipped");
     assert.equal(row.riskPlayer, "7D 20% Reload", "Risk Player eligibility remains visible");
-    assert.equal(row.vipBooster, "Eligible", "Pass wins even with a future inspection date");
-    assert.equal(row.specialReload.status, "Pass RM28");
+    assert.equal(row.vipBooster, "", "future inspection is not eligible yet");
+    assert.equal(row.specialReload, null);
     assert.deepEqual(row.telegram28, { recordId: "telegram-table-0", status: "Pass RM28" }, "Telegram accepts explicit Pass as well as Eligible");
-    assert.deepEqual(row.redeemCode, { recordId: "redeem-table-0", status: "Pass" });
-    assert.equal(row.mooncake, "Pass RM20");
+    assert.equal(row.redeemCode, null);
+    assert.equal(row.mooncake, "");
     assert.equal(row.vs96Feedback, "Feedback required", "a row with no inspection time is not hidden");
   } finally {
     globalThis.fetch = originalFetch;
