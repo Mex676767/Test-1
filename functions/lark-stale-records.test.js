@@ -62,3 +62,36 @@ test("retains the incomplete row when the exact link also has inquiry records", 
     globalThis.fetch = originalFetch;
   }
 });
+
+test("Non-VVIP and Unknown chats are not listed, and stay out of resolvedIds; a failed VIP check hides nothing", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  initLarkEnv({ LARK_APP_ID: "stale-app", LARK_APP_SECRET: "s", LARK_BASE_APP_TOKEN: "base", LARK_TABLE_CUSTOMER_APPROACHING: "ca", LARK_TABLE_PNL: "pnl" });
+  initLiveChatEnv({ LIVECHAT_PAT: "pat" });
+  const agent = "96 Test  Agent";
+  const row = (id, username, extra = {}) => ({ record_id: id, created_time: Date.now() - 3_600_000, fields: {
+    Username: username, Brand: "EZ", "Agent Name": agent, Inquiry: [], Status: null, link: { link: `https://my.livechatinc.com/chats/C/thread-${id}` }, ...extra } });
+  const items = [
+    row("vvip", "a1", { "VIP Status": "VVIP" }), row("nonvvip", "a2", { "VIP Status": "Non-VVIP" }), row("pnlfailed", "a3", { "VIP Status": "Unknown" }),
+    row("ticked", "a4", { "VIP Status": "VVIP" }), row("said-no", "a5", { "Customer Gave ID": "No" }),
+    row("old-vip", "oldvip"), row("old-non", "oldnon"), row("old-error", "olderror"),
+  ];
+  const writes = [];
+  const json = (data) => new Response(JSON.stringify(data));
+  globalThis.fetch = async (url, options = {}) => {
+    const u = String(url);
+    if (u.includes("tenant_access_token")) return json({ code: 0, tenant_access_token: "t", expire: 3600 });
+    if (u.includes("livechatinc")) return json({ thread: { active: false } });
+    if (["PUT", "DELETE"].includes(options.method)) writes.push(u);
+    if (!u.includes("/tables/pnl/")) return json({ code: 0, data: { items } });
+    if (options.body.includes("olderror")) return new Response(JSON.stringify({ code: 1254000, msg: "bad request" }), { status: 400 });
+    return json({ code: 0, data: { items: options.body.includes("oldvip") ? [{ record_id: "p", fields: {} }] : [] } });
+  };
+  const UNKNOWN_TICKS = { get: async (key) => key === "t:thread-ticked:96 test agent" ? "1" : null };
+  const response = await handler({ env: { UNKNOWN_TICKS }, body: JSON.stringify({ agentName: agent, localRecordIds: ["nonvvip", "ticked", "gone"] }) });
+  const body = JSON.parse(response.body);
+  assert.equal(body.ok, true, body.error);
+  assert.deepEqual(body.records.map((r) => r.recordId).sort(), ["old-error", "old-vip", "pnlfailed", "vvip"]);
+  assert.deepEqual(body.resolvedIds, ["gone"], "hidden rows are not mistaken for recorded ones");
+  assert.deepEqual(writes, [], "the rows stay in Lark");
+});

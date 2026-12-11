@@ -1,12 +1,57 @@
 import { adapt } from "./_lib/adapt.js";
 import { isTrainingWrite } from './_lib/training.js';
 import { RETENTION_MS } from './_lib/case-context.js';
-import { searchRecords, getRecord, deleteRecord, toDisplay, TABLE_CUSTOMER_APPROACHING } from "./_lib/lark.js";
+import { searchRecords, getRecord, deleteRecord, toDisplay, TABLE_CUSTOMER_APPROACHING, TABLE_PNL } from "./_lib/lark.js";
+import { tickKey } from "./unknown-tick.js";
 import { LIVECHAT_PATS, accountKeyForPat } from "./_lib/livechat.js";
 import { CA, CA_SUMMARY_FIELDS, summarizeRow, parseChatLink, archiveUrl, isBlank } from "./_lib/ca-row.js";
 
 const MIN_AGE_NO_LINK_MS = 30 * 60 * 1000;
 const MIN_AGE_ENDED_MS = 3 * 60 * 1000;
+const PNL_CHECK_TTL_MS = 10 * 60 * 1000;
+const PNL_CHECKS_MAX = 20;
+const pnlChecks = new Map();
+
+// True only when the P&L table was read and does not list this player. A failed read never hides a chat.
+async function notOnVipList(username, brand) {
+  if (!TABLE_PNL) return false;
+  const key = `${username.toLowerCase()}|${brand.toUpperCase()}`;
+  const known = pnlChecks.get(key);
+  if (known && Date.now() - known.at < PNL_CHECK_TTL_MS) return known.missing;
+  try {
+    const found = await searchRecords(TABLE_PNL, [
+      { field_name: CA.username, operator: "is", value: [username] },
+      { field_name: CA.brand, operator: "is", value: [brand] },
+    ], undefined, { timeoutMs: 15_000 });
+    if (pnlChecks.size > 500) pnlChecks.clear();
+    pnlChecks.set(key, { missing: !found.length, at: Date.now() });
+    return !found.length;
+  } catch (_) { return false; }
+}
+
+// Non-VVIP players and chats ticked Unknown are not logged, so they need no attention. Their Lark rows are kept.
+async function withoutUnloggedPlayers(rows, agent, env) {
+  const kv = env?.UNKNOWN_TICKS;
+  const tickAgent = agent.replace(/\s+/g, " ");
+  // Rows saved before VIP Status existed, or whose status was not saved: ask the P&L table, a few players at a time.
+  const unknownStatus = [...new Set(rows.filter((r) => !r.vipStatus).map((r) => `${r.username}|${r.brand}`))].slice(0, PNL_CHECKS_MAX);
+  const missing = new Set();
+  await Promise.all(unknownStatus.map(async (key) => {
+    const at = key.lastIndexOf("|");
+    if (await notOnVipList(key.slice(0, at), key.slice(at + 1))) missing.add(key);
+  }));
+  const keep = await Promise.all(rows.map(async (r) => {
+    if (/^non[-\s]?vvip$/i.test(r.vipStatus || "")) return false;
+    if (!r.vipStatus && missing.has(`${r.username}|${r.brand}`)) return false;
+    const { threadId } = parseChatLink(r.link);
+    if (kv && threadId) {
+      try { if (await kv.get(tickKey(threadId, "", tickAgent))) return false; } catch (_) { }
+    }
+    return true;
+  }));
+  return rows.filter((_, index) => keep[index]);
+}
+
 async function inspectThread(chatId, threadId, preferredAccountKey) {
   const orderedPats = [...LIVECHAT_PATS].sort((a, b) =>
     Number(accountKeyForPat(b) === preferredAccountKey) - Number(accountKeyForPat(a) === preferredAccountKey)
@@ -82,8 +127,8 @@ export async function handler(event) {
     const blankIds = new Set(blank.map((r) => r.recordId));
 
     const now = Date.now();
-    const candidates = blank.filter((r) => r.username && r.brand && r.createdAt
-      && now - r.createdAt >= MIN_AGE_ENDED_MS);
+    const candidates = await withoutUnloggedPlayers(blank.filter((r) => r.username && r.brand && r.createdAt
+      && now - r.createdAt >= MIN_AGE_ENDED_MS), agent, event.env);
 
     const checked = await Promise.all(candidates.map(async (r) => {
       const { chatId, threadId } = parseChatLink(r.link);

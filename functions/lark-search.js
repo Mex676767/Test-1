@@ -2,7 +2,7 @@ import { isPositiveBonusStatus, isUnavailableBonusStatus } from "./_lib/bonus-st
 import { saveCaseContext, vipSnapshot } from "./_lib/case-context.js";
 import { adapt } from "./_lib/adapt.js";
 import {
-  searchRecords, createRecord, toDisplay, getFieldOptionMap, findOldestClaimableRow, runWithRequestStart, noteCounter,
+  searchRecords, createRecord, toDisplay, getFieldOptionMap, findOldestClaimableRow, expiryEpoch, malaysiaMidnight, runWithRequestStart, noteCounter,
   TABLE_CUSTOMER_APPROACHING, TABLE_REDEEM_CODE, TABLE_PNL,
   TABLE_GRACE_PERIOD, TABLE_TOP_PNL_NIGHT, TABLE_LTV_DAY, TABLE_RISK_PLAYER,
   TABLE_SPECIAL_RELOAD, TABLE_VIP_BOOSTER,
@@ -120,25 +120,6 @@ function hidden(v) {
   return isUnavailableBonusStatus(v);
 }
 
-function toEpochMs(v) {
-  if (typeof v === "number") return v;
-  if (Array.isArray(v)) {
-    for (const item of v) {
-      const n = toEpochMs(item);
-      if (n !== null) return n;
-    }
-    return null;
-  }
-  if (v && typeof v === "object") {
-    if ("value" in v) return toEpochMs(v.value);
-    if ("text" in v) {
-      const n = Number(v.text);
-      return Number.isFinite(n) ? n : null;
-    }
-  }
-  return null;
-}
-
 const HARD_DEADLINE_MS = 40_000;
 
 export function handler(event) { return runWithRequestStart(() => lookupWithDeadline(event)); }
@@ -184,9 +165,12 @@ async function lookupHandler(event, hardEnd) {
       if (typeof event.waitUntil === "function") event.waitUntil(safe);
     };
     const search = (table, conditions, base, opts = {}) => searchRecords(table, conditions, base, { ...opts, timeoutMs: budget.searchMs });
-    // Lark eligibility is authoritative; inspection and expiry dates do not hide a bonus.
+    // Oldest eligible row that is not expired. Promotions are daily: a row inspected on an earlier day only counts while it
+    // has an expiry date that has not passed (Telegram RM28 and Risk Player pass notBefore: 0, so age alone never hides them).
+    // Read all columns on these player-scoped searches: expiry column names vary by bonus table.
+    const notBefore = malaysiaMidnight(Date.now());
     const findRow = (table, name, brandName, isClaimable, base, opts = {}) =>
-      findOldestClaimableRow(table, name, brandName, isClaimable, base, { ...opts, ignoreDates: true, timeoutMs: budget.searchMs });
+      findOldestClaimableRow(table, name, brandName, isClaimable, base, { notBefore, ...opts, fieldNames: undefined, requireUnexpired: true, timeoutMs: budget.searchMs });
     const guard = (promise, ms, label) => {
       let timer;
       const timeout = new Promise((_, reject) => {
@@ -257,8 +241,8 @@ async function lookupHandler(event, hardEnd) {
             newest: false,
             fieldNames: [config.displayField, config.dateField || "Time of Inspection"],
           }
-        ).then((row) => row ? toDisplay(row.fields[config.displayField]) : ""),
-        "",
+        ).then((row) => row ? { display: toDisplay(row.fields[config.displayField]), expiryMs: expiryEpoch(row.fields) } : null),
+        null,
       )));
       return { configs, lookups };
     });
@@ -507,8 +491,14 @@ async function lookupHandler(event, hardEnd) {
         : null;
     const configuredBonuses = Object.fromEntries(configuredBonusConfigs.map((config, index) => [
       config.key,
-      configuredBonusValues[index],
+      configuredBonusValues[index]?.display || "",
     ]));
+    const bonusExpiryMs = Object.fromEntries([
+      ...Object.entries({ topPnl: topPnlRow, ltvTest: ltvRow, gracePeriod: graceRow, riskPlayer: riskRow,
+        vipBooster: vipRow, specialReload: specialReloadRow, telegram28: telegram28Row, redeemCode: redeemRow,
+        mooncake: mooncakeRow, vs96Feedback: vs96Row }).map(([key, row]) => [key, row ? expiryEpoch(row.fields) : null]),
+      ...configuredBonusConfigs.map((config, index) => [config.key, configuredBonusValues[index]?.expiryMs ?? null]),
+    ]);
     const caseWaitMs = Math.max(0, Math.min(startedAt + lookupBudgetMs + caseGraceMs, hardEnd - 1_500) - Date.now());
     let caseTimer;
     const caseRecordState = await Promise.race([
@@ -565,12 +555,13 @@ async function lookupHandler(event, hardEnd) {
           birthdayEnabled: !!TABLE_BIRTHDAY,
           birthdayGivenThisYear,
           birthdayHistoryUnavailable: !!birthdayHistory?.unavailable,
+          bonusExpiryMs,
           topPnl: topPnlRow ? toDisplay(topPnlRow.fields[F.swCheck]) : "",
           ltvTest: ltvRow ? toDisplay(ltvRow.fields[F.swChecker]) : "",
           gracePeriod: graceRow ? toDisplay(graceRow.fields[F.swCheck]) : "",
-          graceExpiryMs: graceRow ? (toEpochMs(graceRow.fields[F.graceExpiry]) ?? toEpochMs(graceRow.fields[F.graceExpiryOld])) : null,
+          graceExpiryMs: bonusExpiryMs.gracePeriod,
           riskPlayer: riskRow ? toDisplay(riskRow.fields[F.status]) : "",
-          riskExpiryMs: riskRow ? toEpochMs(riskRow.fields[F.riskExpiry]) : null,
+          riskExpiryMs: bonusExpiryMs.riskPlayer,
           vipBooster: vipRow ? "Eligible" : "",
           specialReload: specialReloadRow
             ? { recordId: specialReloadRow.record_id, status: toDisplay(specialReloadRow.fields[F.status]) }

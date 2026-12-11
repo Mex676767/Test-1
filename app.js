@@ -1341,14 +1341,27 @@ function riskPlayerCalculation(display, reloadAmount) {
   };
 }
 
-// Eligibility status controls visibility; dates remain informational.
+// Recheck expiry when rendering saved results and before an agent acts on a card.
+function bonusExpired(key, row) {
+  const expiry = row?.bonusExpiryMs?.[key]
+    ?? (key === "gracePeriod" ? row?.graceExpiryMs : key === "riskPlayer" ? row?.riskExpiryMs : null);
+  return typeof expiry === "number" && Number.isFinite(expiry) && expiry <= Date.now();
+}
+
+// A bonus already claimed or activated in this chat keeps its card after expiry, so the agent can still undo it.
+function bonusCardExpired(key, row, s) {
+  if (s?.claimedPrograms?.[key] || (key === "gracePeriod" && s?.gracePeriodActivated)) return false;
+  return bonusExpired(key, row);
+}
+
 function hasAnyBonus(chatId) {
-  const r = state[chatId].matchedRow;
+  const s = state[chatId];
+  const r = s.matchedRow;
   if (!r) return false;
-  if (allBonusPrograms().some((p) => isClaimableValue(r[p.key]))) return true;
-  if (r.telegram28 && !isHiddenStatus(r.telegram28.status)) return true;
-  if (r.redeemCode && !isHiddenStatus(r.redeemCode.status)) return true;
-  if (r.specialReload) return true;
+  if (allBonusPrograms().some((p) => isClaimableValue(r[p.key]) && !bonusCardExpired(p.key, r, s))) return true;
+  if (r.telegram28 && !isHiddenStatus(r.telegram28.status) && !bonusCardExpired("telegram28", r, s)) return true;
+  if (r.redeemCode && !isHiddenStatus(r.redeemCode.status) && !bonusCardExpired("redeemCode", r, s)) return true;
+  if (r.specialReload && !bonusCardExpired("specialReload", r, s)) return true;
   if (r.birthdayEnabled && birthdayInWindow(state[chatId])) return true;
   if (halloweenActionable(r.halloween)) return true;
   return false;
@@ -1367,7 +1380,7 @@ function getChatSummary(chatId) {
 
 function isHiddenStatus(v) {
   const t = String(v || "").trim().toLowerCase();
-  return /\b(claimed|redeemed|expired|failed|rejected|cancelled|canceled|ineligible|invalid|unavailable|unqualified|disqualified|inactive|no\s+bonus|not\s+(?:eligible|approved|qualified|valid|available|ready|active|pass(?:ed)?))\b/i.test(t);
+  return /\b(claimed|redeemed|expired|fail(?:ed|ure)?|rejected|cancelled|canceled|ineligible|invalid|unavailable|unqualified|disqualified|inactive|no\s+bonus|not\s+(?:eligible|approved|qualified|valid|available|ready|active|pass(?:ed)?))\b/i.test(t);
 }
 
 function isClaimableValue(v) {
@@ -2826,6 +2839,12 @@ function isConfirmedNonVvip(s) {
     && identity.brand.toUpperCase() === String(s.brand || "").trim().toUpperCase());
 }
 
+// Non-VVIP players and Unknown chats are not logged, so they never need attention. A bonus claimed here still does.
+function noLogNeeded(s) {
+  if (s?.isUnknown) return true;
+  return isConfirmedNonVvip(s) && !Object.values(s.claimedPrograms || {}).some(Boolean);
+}
+
 function generalSupportDetails(s) {
   if (!isConfirmedNonVvip(s)) return null;
   const support = generalSupportBrand(s.brand);
@@ -3607,6 +3626,7 @@ function renderTickets(chatId) {
   allBonusPrograms().forEach((p) => {
     if (usedElsewhere.has(p.key)) return;
     if (!isClaimableValue(r[p.key])) return;
+    if (bonusCardExpired(p.key, r, s)) return;
     const def = { key: p.key, kind: "regular", label: p.label, display: r[p.key] };
     if (p.key === "vs96Feedback") def.requiresFeedback = true;
     if (p.key === "gracePeriod") {
@@ -3629,15 +3649,15 @@ function renderTickets(chatId) {
     defs.push(def);
   });
 
-  if (r.telegram28 && !usedElsewhere.has("telegram28") && !isHiddenStatus(r.telegram28.status)) {
+  if (r.telegram28 && !usedElsewhere.has("telegram28") && !isHiddenStatus(r.telegram28.status) && !bonusCardExpired("telegram28", r, s)) {
     defs.push({ key: "telegram28", kind: "special", label: "Telegram RM28", display: r.telegram28.status });
   }
 
-  if (r.redeemCode && !usedElsewhere.has("redeemCode") && !isHiddenStatus(r.redeemCode.status)) {
+  if (r.redeemCode && !usedElsewhere.has("redeemCode") && !isHiddenStatus(r.redeemCode.status) && !bonusCardExpired("redeemCode", r, s)) {
     defs.push({ key: "redeemCode", kind: "special", label: "Redeem Code", display: r.redeemCode.status, isCode: true });
   }
 
-  if (r.specialReload && !usedElsewhere.has("specialReload")) {
+  if (r.specialReload && !usedElsewhere.has("specialReload") && !bonusCardExpired("specialReload", r, s)) {
     defs.push({ key: "specialReload", kind: "special", label: "Special Reload (Ang Pao)", display: r.specialReload.status });
   }
 
@@ -7001,6 +7021,11 @@ chatListEl.addEventListener("click", async (e) => {
   if (btn.dataset.action === "claim") {
     const programKey = btn.dataset.program;
     const r = s.matchedRow;
+    if (bonusExpired(programKey, r)) {
+      setStatus("This bonus has expired. Press Look Up again to check the next eligible bonus.", "error");
+      card.querySelector(".ticket-slot").innerHTML = renderTickets(chatId);
+      return;
+    }
 
     if (programKey === "halloween") {
       await claimHalloween(chatId, btn, card);
@@ -7130,10 +7155,11 @@ chatListEl.addEventListener("click", async (e) => {
         const res = await fetch("/lark-claim", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ source: programKey, recordId: source.recordId, chatLink: chatDef?.link || "" }),
+          body: JSON.stringify({ source: programKey, recordId: source.recordId, chatLink: chatDef?.link || "", ...(s.sourceClaims?.[programKey] === source.recordId ? { reclaim: true } : {}) }),
         });
         const data = await res.json();
         if (!data.ok) throw new Error(data.error || "Claim failed");
+        s.sourceClaims = { ...s.sourceClaims, [programKey]: source.recordId };
       } catch (err) {
         setStatus("Claim failed: " + err.message, "error");
         btn.disabled = false;
@@ -7263,6 +7289,11 @@ chatListEl.addEventListener("click", async (e) => {
   }
 
   if (btn.dataset.action === "reactivateGracePeriod") {
+    if (bonusExpired("gracePeriod", s.matchedRow)) {
+      setStatus("This bonus has expired. Press Look Up again to check the next eligible bonus.", "error");
+      card.querySelector(".ticket-slot").innerHTML = renderTickets(chatId);
+      return;
+    }
     const wasClaimed = !!s.claimedPrograms.gracePeriod;
     s.gracePeriodActivated = true;
     s.claimedPrograms.gracePeriod = false;
@@ -8245,6 +8276,11 @@ async function submitRecordOnce(chatId, { auto, reason } = {}) {
   if (!status) missing.push("status");
 
   if (missing.length) {
+    if (auto && noLogNeeded(s)) {
+      s.autoRecordError = "";
+      renderNeedsAttentionPanel();
+      return;
+    }
     if (auto) {
       s.autoRecordError = `${reasonText} but not fully filled in (missing: ${missing.join(", ")}) — complete it and click Record to Lark Base.`;
       const missingKey = missing.join(",");
@@ -8617,7 +8653,7 @@ function getIncompleteChats() {
     return [];
   }
   return Object.entries(persisted)
-    .filter(([, s]) => s && !s.lookupReadOnly && s.chatOpen === false && !s.logged && !s.isUnknown && !s.attentionIgnored && s.autoRecordError
+    .filter(([, s]) => s && !s.lookupReadOnly && s.chatOpen === false && !s.logged && !noLogNeeded(s) && !s.attentionIgnored && s.autoRecordError
       && agentTouchedChat(s)
       && (!AGENT_LOGIN_LIVE || !caseNeverLookedUp(s) || agentWroteVerdict(s) === true)
       && s.agentName === selectedAgent
@@ -8906,6 +8942,7 @@ function getUnrecordedChats() {
     if (s?.lookupReadOnly) return false;
     if (s && s.logged && (s.inquiry || []).length && s.status) { resolveUnrecorded(chat.threadId, "Done"); return false; }
     if (s && s.isUnknown) { resolveUnrecorded(chat.threadId, "Ignored"); return false; }
+    if (s && noLogNeeded(s)) return false;
     if (s && s.chatOpen === false && !s.logged && s.autoRecordError && s.agentName === selectedAgent) return false;
     return !(s && s.attentionIgnored);
   });
@@ -8959,7 +8996,11 @@ function getStaleLarkRecords() {
       if (shownLocally.has(r.recordId)) return false;
       if (deletedRecordAgeMs(r.recordId) < DELETED_RECORD_HIDE_MS) return false;
       const local = localByRecord.get(r.recordId);
+      // A leftover row (a mistyped or repeated lookup) of a chat this agent already logged under another row.
+      const chat = r.threadId ? state[r.threadId] || persisted[r.threadId] : null;
+      if (chat && (chat.isUnknown || (chat.logged && chat.caRecordId && chat.caRecordId !== r.recordId && (chat.inquiry || []).length && chat.status))) return false;
       if (!local) return true;
+      if (noLogNeeded(local)) return false;
       if (local.attentionIgnored) return false;
       if (local.logged && (local.inquiry || []).length && local.status) return false;
       return local.chatOpen === false;

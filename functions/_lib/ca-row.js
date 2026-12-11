@@ -67,6 +67,7 @@ export function summarizeRow(r) {
     link,
     threadId: parseChatLink(link).threadId,
     createdAt: Number(r.created_time) || 0,
+    ...(f['VIP Status'] !== undefined ? { vipStatus: toDisplay(f['VIP Status']).trim() } : {}),
     ...(f['Customer Gave ID'] !== undefined ? { customerGaveId: toDisplay(f['Customer Gave ID']).trim() } : {}),
   };
 }

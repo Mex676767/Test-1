@@ -927,7 +927,14 @@ function readEpoch(value) {
   if (typeof value === "string" && value.trim()) {
     const n = Number(value);
     if (Number.isFinite(n)) return readEpoch(n);
-    const parsed = Date.parse(/[zZ]|[+-]\d{2}:?\d{2}$/.test(value.trim()) ? value.trim() : `${value.trim().replace(" ", "T")}+08:00`);
+    let date = value.trim();
+    const calendar = /^(\d{4}-\d{2}-\d{2})(?:[T ]|$)/.exec(date)?.[1];
+    if (calendar) {
+      const midnight = Date.parse(`${calendar}T00:00:00Z`);
+      if (!Number.isFinite(midnight) || new Date(midnight).toISOString().slice(0, 10) !== calendar) return null;
+    }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(date)) date += 'T00:00:00';
+    const parsed = Date.parse(/[zZ]|[+-]\d{2}:?\d{2}$/.test(date) ? date : `${date.replace(" ", "T")}+08:00`);
     return Number.isFinite(parsed) ? parsed : null;
   }
   return null;
@@ -938,15 +945,38 @@ export function inspectionEpoch(fields, dateFieldName) {
   return readEpoch(findTimeOfInspection(fields || {}, dateFieldName));
 }
 
+// An expiry with no time of day (Malaysia midnight) is valid through the end of that day.
+function expiryInstant(value) {
+  const at = readEpoch(value);
+  return at !== null && (at + 8 * 3600_000) % 86_400_000 === 0 ? at + 86_400_000 - 1 : at;
+}
+
 // Latest expiry date on the row from any expiry column (Expired, Expried, Date Expired, Expiry Date...), or null.
 export function expiryEpoch(fields) {
   let latest = null;
   for (const [key, value] of Object.entries(fields || {})) {
     if (!/expir|expried/i.test(key)) continue;
-    const at = readEpoch(value);
+    const at = expiryInstant(value);
     if (at !== null && (latest === null || at > latest)) latest = at;
   }
   return latest;
+}
+
+function hasDateValue(value) {
+  if (value == null || value === '' || typeof value === 'boolean') return false;
+  if (Array.isArray(value)) return value.some(hasDateValue);
+  if (typeof value === 'object') return 'value' in value ? hasDateValue(value.value) : 'text' in value ? hasDateValue(value.text) : true;
+  return typeof value === 'string' ? !!value.trim() : true;
+}
+
+// Missing expiry is allowed; a populated but unreadable expiry must never mean "no expiry".
+export function bonusDatesEligible(fields = {}, dateField, now = Date.now()) {
+  for (const [key, value] of Object.entries(fields)) {
+    if (/expir|expried/i.test(key) && value === true) return false; // an "Expired" checkbox that is ticked
+    if (/expir|expried/i.test(key) && hasDateValue(value) && readEpoch(value) === null) return false;
+  }
+  const expiry = expiryEpoch(fields);
+  return inspectedToday(fields, 0, dateField, now) && (expiry === null || expiry > now);
 }
 
 // Start of today in Malaysia (GMT+8), as epoch ms.
@@ -966,7 +996,7 @@ export function inspectedToday(fields, notBefore, dateFieldName, nowMs = Date.no
   return expiry !== null && expiry > nowMs;
 }
 
-export async function findOldestClaimableRow(tableId, username, brand, isClaimable, baseToken, { usernameField, brandField, dateField, newest, fieldNames, timeoutMs, notBefore, ignoreDates = false } = {}) {
+export async function findOldestClaimableRow(tableId, username, brand, isClaimable, baseToken, { usernameField, brandField, dateField, newest, fieldNames, timeoutMs, notBefore, requireUnexpired = false } = {}) {
   if (!tableId) return null;
   const defaultUsernameField = !usernameField;
   const usernameFields = usernameField ? [usernameField] : ["Username/UID", "Username"];
@@ -997,7 +1027,11 @@ export async function findOldestClaimableRow(tableId, username, brand, isClaimab
     }
   }
   if (!matches) throw lastErr;
-  const claimable = matches.filter((r) => isClaimable(r.fields) && (ignoreDates || inspectedToday(r.fields, notBefore, dateField)));
+  const now = Date.now();
+  const claimable = matches.filter((r) => {
+    return isClaimable(r.fields) && inspectedToday(r.fields, notBefore, dateField, now)
+      && (!requireUnexpired || bonusDatesEligible(r.fields, dateField, now));
+  });
   if (!claimable.length) return null;
   claimable.sort((a, b) => {
     const byInspection = (inspectionEpoch(a.fields, dateField) || Number(a.created_time) || 0)

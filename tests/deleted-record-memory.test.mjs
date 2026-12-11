@@ -93,15 +93,15 @@ test('every place the widget deletes a record remembers it, and the stale list s
 });
 
 const NEWLINE = String.fromCharCode(10);
-function staleList({ stale, local = {}, deletedAgoMs = null }) {
+function staleList({ stale, local = {}, deletedAgoMs = null, state = {} }) {
   const clock = { now: 10_000_000 };
   const context = vm.createContext({
     JSON, Object, Number, Boolean, Map, Set, Date: { now: () => clock.now }, localStorage: storageFake(),
-    IS_EMBEDDED_APP: false, currentLiveChatAccount: '', staleRecords: stale, state: {},
+    IS_EMBEDDED_APP: false, currentLiveChatAccount: '', staleRecords: stale, state,
     loadPersistedState: () => ({ c1: local }), getIncompleteChats: () => [],
   });
   vm.runInContext([constLine('DELETED_RECORDS_KEY'), constLine('DELETED_RECORDS_TTL_MS'), constLine('DELETED_RECORD_HIDE_MS'),
-    fn('readDeletedRecords'), fn('rememberDeletedRecord'), fn('deletedRecordAgeMs'), fn('getStaleLarkRecords')].join(NEWLINE), context);
+    fn('readDeletedRecords'), fn('rememberDeletedRecord'), fn('deletedRecordAgeMs'), fn('isConfirmedNonVvip'), fn('noLogNeeded'), fn('getStaleLarkRecords')].join(NEWLINE), context);
   if (deletedAgoMs !== null) { clock.now -= deletedAgoMs; vm.runInContext("rememberDeletedRecord('rec1')", context); clock.now += deletedAgoMs; }
   return vm.runInContext("getStaleLarkRecords().map((r) => r.recordId).join(',')", context);
 }
@@ -120,6 +120,19 @@ test('it stays hidden only for a real reason: completed here a moment ago, writt
   assert.equal(staleList({ stale: lark, local: { caRecordId: 'rec1', logged: true, chatOpen: false, inquiry: ['WD/DP problem'], status: 'Solved' } }), '');
   assert.equal(staleList({ stale: lark, local: { caRecordId: 'rec1', attentionIgnored: true, logged: true, chatOpen: false } }), '');
   assert.equal(staleList({ stale: lark, local: { caRecordId: 'rec1', chatOpen: true } }), '');
+});
+
+test('Non-VVIP and Unknown chats, and leftovers of a chat already logged under another row, are not listed', () => {
+  const closed = { caRecordId: 'rec1', chatOpen: false, username: 'u', brand: 'EZ' };
+  assert.equal(staleList({ stale: lark, local: closed }), 'rec1');
+  assert.equal(staleList({ stale: lark, local: { ...closed, isUnknown: true } }), '');
+  assert.equal(staleList({ stale: lark, local: { ...closed, notVipResult: true, generalSupportIdentity: { username: 'u', brand: 'EZ' } } }), '');
+  const threaded = [{ ...lark[0], threadId: 'T1' }];
+  const logged = { logged: true, caRecordId: 'other', inquiry: ['WD/DP problem'], status: 'Unsolved' };
+  assert.equal(staleList({ stale: threaded, state: { T1: logged } }), '', 'a mistyped lookup left behind');
+  assert.equal(staleList({ stale: threaded, state: { T2: logged } }), 'rec1', 'another chat');
+  assert.equal(staleList({ stale: threaded, state: { T1: { ...logged, status: '' } } }), 'rec1', 'not really logged');
+  assert.equal(staleList({ stale: threaded, state: { T1: { isUnknown: true } } }), '');
 });
 
 test('a row deleted here is hidden only for the few seconds Lark takes to forget it', () => {
