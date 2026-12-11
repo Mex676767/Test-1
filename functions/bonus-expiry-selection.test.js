@@ -94,6 +94,17 @@ test('expiry dates use Malaysia time and accept existing wrapped/typo columns', 
   }
 });
 
+test('a formula expiry sent as a day count is read as the Malaysia date it shows in Lark', () => {
+  const end = Date.parse('2026-12-11T23:59:00+08:00');
+  const serial = 46367 + (23 * 60 + 59) / 1440;
+  for (const value of [serial, String(serial), [serial], { value: [serial] }, { type: 5, value: [serial] }]) {
+    assert.equal(expiryEpoch({ 'Expired date': value }), end);
+    assert.equal(bonusDatesEligible({ 'Expired date': value }, undefined, end - 1), true, 'claimable until it expires');
+    assert.equal(bonusDatesEligible({ 'Expired date': value }, undefined, end), false, 'not after');
+  }
+  assert.equal(expiryEpoch({ 'Expired date': 46367 }), Date.parse('2026-12-11T23:59:59.999+08:00'), 'no time: through that day');
+});
+
 test('date-only and ISO expiry are parsed in Malaysia; invalid dates fail closed, empty dates remain optional', () => {
   const now = Date.parse('2026-12-11T12:00:00+08:00');
   assert.equal(expiryEpoch({ Expired: '2026-12-10' }), Date.parse('2026-12-10T23:59:59.999+08:00'), 'a date with no time lasts through that day');

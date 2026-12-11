@@ -48,7 +48,13 @@ for (const source of ['telegram28', 'redeemCode', 'specialReload']) {
       fields = row;
       assert.match(JSON.parse((await call()).body).error, reason);
     }
-    for (const expiry of [undefined, Date.now() + 86400000]) {
+    fields = { Status: 'Pass', 'Expired date': 1 };
+    assert.match(JSON.parse((await call()).body).error, /could not be read \(Lark sent 1\)/);
+    const dayCount = (ms) => (ms + 8 * 3600000) / 86400000 + 25569;
+    fields = { Status: 'Pass', 'Expired date': dayCount(Date.now() - 3600000) }; calls.length = 0;
+    assert.match(JSON.parse((await call()).body).error, /This bonus expired on 20/);
+    assert.deepEqual(calls, ['GET'], 'a really expired bonus is still refused');
+    for (const expiry of [undefined, Date.now() + 86400000, dayCount(Date.now() + 3600000)]) {
       fields = { Status: source === 'redeemCode' ? 'SUNNY-88' : 'Eligible', Expired: expiry };
       calls.length = 0;
       assert.equal(JSON.parse((await call()).body).ok, true);
