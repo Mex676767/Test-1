@@ -858,11 +858,11 @@ const FIELDS_TTL_MS = 30_000;
 const FIELDS_STALE_OK_MS = 6 * 60 * 60_000;
 const fieldsCache = new Map();
 const fieldsInFlight = new Map();
-export async function listFields(tableId, baseToken, { force = false } = {}) {
+export async function listFields(tableId, baseToken, { force = false, allowStale = true } = {}) {
   const key = (baseToken || BASE_APP_TOKEN) + "::" + tableId;
   const cached = fieldsCache.get(key);
   if (!force && cached && Date.now() - cached.at < FIELDS_TTL_MS) return cached.items;
-  const flightKey = `${requestScopeId()}::${key}`;
+  const flightKey = `${requestScopeId()}::${key}::${allowStale}`;
   const pending = fieldsInFlight.get(flightKey);
   if (pending) return pending;
   const request = (async () => {
@@ -870,7 +870,8 @@ export async function listFields(tableId, baseToken, { force = false } = {}) {
       const items = await withToken(async (token) => {
       const fieldsUrl = `https://open.larksuite.com/open-apis/bitable/v1/apps/${baseToken || BASE_APP_TOKEN}/tables/${tableId}/fields?page_size=100`;
       const fieldsInit = { headers: { Authorization: `Bearer ${token}` }, upstreamTimeoutMs: LARK_UPSTREAM_TIMEOUT_MS, queueSignal: AbortSignal.timeout(15_000) };
-      const shared = await sharedCachedRead(`fields::${key}`, fieldsUrl, fieldsInit, { ttlMs: FIELDS_TTL_MS, staleMs: FIELDS_STALE_OK_MS, force });
+      // Strict export reads must not join an in-flight read that can return stale metadata.
+      const shared = await sharedCachedRead(`fields::${key}${allowStale ? '' : '::no-stale'}`, fieldsUrl, fieldsInit, { ttlMs: FIELDS_TTL_MS, staleMs: allowStale ? FIELDS_STALE_OK_MS : 0, force });
       const res = shared ? shared.res : await larkFetch(fieldsUrl, fieldsInit);
       const data = shared ? shared.data : await res.json();
       if (data.code !== 0) throw larkApiError(`Lark listFields failed on table ${tableId}: ${data.msg}`, res, data);
@@ -879,7 +880,7 @@ export async function listFields(tableId, baseToken, { force = false } = {}) {
       fieldsCache.set(key, { items, at: Date.now() });
       return items;
     } catch (error) {
-      if (cached && Date.now() - cached.at < FIELDS_STALE_OK_MS) {
+      if (allowStale && cached && Date.now() - cached.at < FIELDS_STALE_OK_MS) {
         console.warn("Lark listFields failed; serving last good field catalog", tableId, String(error?.message || error).slice(0, 120));
         return cached.items;
       }
@@ -894,14 +895,14 @@ export async function listFields(tableId, baseToken, { force = false } = {}) {
 
 const fieldOptionMapCache = new Map();
 
-export async function getFieldOptionMap(tableId, fieldName, baseToken, { fresh = false } = {}) {
+export async function getFieldOptionMap(tableId, fieldName, baseToken, { fresh = false, allowStale = true } = {}) {
   const key = (baseToken || BASE_APP_TOKEN) + "::" + tableId + "::" + fieldName;
   if (!fresh) {
     const cached = fieldOptionMapCache.get(key);
     if (cached && Date.now() < cached.expiry) return cached.map;
   }
 
-  const fields = await listFields(tableId, baseToken, { force: fresh });
+  const fields = await listFields(tableId, baseToken, { force: fresh, allowStale });
   const field = fields.find((f) => f.field_name === fieldName);
   const options = field && field.property && field.property.options;
   const map = new Map((options || []).map((o) => [o.id, o.name]));

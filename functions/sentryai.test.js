@@ -13,18 +13,22 @@ import { handler as ticketHandler } from './ticket-create.js';
 
 const json = data => new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
 let serial = 0;
-function fake(t, { fields = CONTEXT_FIELDS, rows = [], records = {}, pageToken = '', missing = [], claims = [] } = {}) {
+function fake(t, { fields = CONTEXT_FIELDS, rows = [], records = {}, pageToken = '', missing = [], claims = [], inquiryOptions = ['Deposit Challange', '12hour VIP Deposit Booster '], inquiryFailure = false } = {}) {
   const env = { LARK_APP_ID: `fake${++serial}`, LARK_APP_SECRET: 'fake', LARK_BASE_APP_TOKEN: `fake-base${serial}`, LARK_TABLE_CUSTOMER_APPROACHING: 'cases', LARK_TABLE_BONUS_CLAIM_LOG: 'claims', QA_EXPORT_KEY: 'fake-export', QA_EXPORT_CREATED_TIME_FIELD: 'Created Time', SCAN_KEY: 'fake-admin' };
   initEnv(env); resetExportCache();
   const calls = [];
   const original = globalThis.fetch;
+  let fieldReads = 0;
   globalThis.fetch = async (input, options = {}) => {
     const url = new URL(input);
     const body = options.body ? JSON.parse(options.body) : null;
     calls.push({ url, method: options.method || 'GET', body });
     if (url.pathname.includes('tenant_access_token')) return json({ code: 0, tenant_access_token: 'fake', expire: 1000 });
     const claimTable = url.pathname.includes('/tables/claims/');
-    if (url.pathname.endsWith('/fields')) return json({ code: 0, data: { items: (claimTable ? CLAIM_FIELDS : [...new Set([...fields, 'Username', 'Brand', 'Agent Name', 'Inquiry', 'Status', 'Released amount', 'Created Time'])]).filter(name => !missing.includes(name)).map(name => ({ field_name: name, type: name === 'Created Time' ? 1001 : 1 })) } });
+    if (url.pathname.endsWith('/fields')) {
+      if (!claimTable && ++fieldReads > 1 && inquiryFailure) return new Response('{}', { status: 400 });
+      return json({ code: 0, data: { items: (claimTable ? CLAIM_FIELDS : [...new Set([...fields, 'Username', 'Brand', 'Agent Name', 'Inquiry', 'Status', 'Released amount', 'Created Time', 'Agent Acknowledgment For Double Bonus'])]).filter(name => !missing.includes(name)).map(name => ({ field_name: name, type: name === 'Created Time' ? 1001 : 1, ...(name === 'Inquiry' ? { property: { options: inquiryOptions.map((name, id) => ({ id, name })) } } : {}) })) } });
+    }
     if (url.pathname.endsWith('/records/search')) return json({ code: 0, data: { items: claimTable ? claims : rows, has_more: !claimTable && !!pageToken, page_token: pageToken } });
     if (options.method === 'PUT') return json({ code: 0, data: { record: { record_id: url.pathname.split('/').at(-1), fields: body.fields } } });
     if (options.method === 'POST' && url.pathname.endsWith('/records')) return json({ code: 0, data: { record: { record_id: 'new-claim', fields: body.fields } } });
@@ -117,6 +121,51 @@ test('old export rows remain null rather than deriving account or chat identifie
   const row = exportRow({ record_id: 'r', fields: { link: '/chats/C/T' } });
   assert.equal(row.account, null); assert.equal(row.chatId, null); assert.equal(row.createdTime, null);
 });
+
+test('export double-bonus acknowledgement preserves stored values and returns null for empty/missing', () => {
+  for (const value of ['Yes', 'No', ' Yes ', '', null, undefined]) {
+    const fields = value === undefined ? {} : { 'Agent Acknowledgment For Double Bonus': value };
+    assert.equal(exportRow({ fields }).doubleBonusAck, value === '' ? null : value ?? null);
+  }
+});
+
+test('export includes exact inquiry options and acknowledgement, caches briefly, and keeps the allowlist', async t => {
+  const now = Date.now(); const today = new Date(now + 8*3600000).toISOString().slice(0,10);
+  const privateFields = { 'Player D.O.B': 'secret-dob', 'Player Name': 'secret-name', Notes: 'secret-note', Remarks: 'secret-remark', Token: 'secret-token' };
+  const h = fake(t, { rows: [{ record_id: 'r', created_time: now, fields: { ...privateFields, 'Agent Acknowledgment For Double Bonus': 'Yes' } }] });
+  const event = { env: h.env, headers: { 'x-export-key': 'fake-export' }, httpMethod: 'GET', queryStringParameters: { from: today, to: today, account: 'all' } };
+  const r = await result(exportHandler(event));
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.inquiryOptions, ['Deposit Challange', '12hour VIP Deposit Booster ']);
+  assert.equal(r.body.inquiryOptionsError, undefined);
+  assert.equal(r.body.rows[0].doubleBonusAck, 'Yes');
+  assert.ok(!JSON.stringify(r.body).includes('secret-'));
+  const selected = h.calls.find(c => c.url.pathname.endsWith('/records/search')).body.field_names;
+  assert.ok(selected.includes('Agent Acknowledgment For Double Bonus'));
+  for (const field of Object.keys(privateFields)) assert.ok(!selected.includes(field));
+  const count = h.calls.length;
+  assert.deepEqual((await result(exportHandler(event))).body, r.body);
+  assert.equal(h.calls.length, count);
+  const originalNow = Date.now;
+  t.after(() => { Date.now = originalNow; });
+  Date.now = () => now + 11000;
+  await exportHandler(event);
+  assert.ok(h.calls.length > count);
+  assert.equal(writes(h.calls).length, 0);
+});
+
+for (const setup of [{ inquiryFailure: true }, { inquiryOptions: [] }, { missing: ['Inquiry', 'Agent Acknowledgment For Double Bonus'] }]) {
+  test(`export inquiry unavailability returns null and error flag: ${JSON.stringify(setup)}`, async t => {
+    const now = Date.now(); const today = new Date(now + 8*3600000).toISOString().slice(0,10);
+    const h = fake(t, { ...setup, rows: [{ record_id: 'r', created_time: now, fields: {} }] });
+    const r = await result(exportHandler({ env: h.env, headers: { 'x-export-key': 'fake-export' }, httpMethod: 'GET', queryStringParameters: { from: today, to: today, account: 'all' } }));
+    assert.equal(r.status, 200);
+    assert.equal(r.body.inquiryOptions, null);
+    assert.equal(r.body.inquiryOptionsError, true);
+    assert.equal(r.body.rows[0].doubleBonusAck, null);
+    assert.equal(writes(h.calls).length, 0);
+  });
+}
 
 test('45-day expiry uses immutable record creation time, not case completeness', async t => {
   const now = Date.now();

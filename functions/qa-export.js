@@ -1,10 +1,10 @@
 import { timingSafeEqual } from 'node:crypto';
 import { adapt } from './_lib/adapt.js';
-import { listFields, searchPage, runAsBackgroundCall as runWithRequestStart, TABLE_CUSTOMER_APPROACHING } from './_lib/lark.js';
+import { listFields, getFieldOptionMap, searchPage, runAsBackgroundCall as runWithRequestStart, TABLE_CUSTOMER_APPROACHING } from './_lib/lark.js';
 import { text, RETENTION_MS } from './_lib/case-context.js';
 import { CLAIM_FIELDS, claimWarningKey } from './_lib/claim-history.js';
 
-const CASE_FIELDS = ['Username', 'Brand', 'Agent Name', 'Inquiry', 'Status', 'Released amount', 'Chat ID', 'Thread ID', 'LiveChat Account', 'VIP Status', 'Player Tier at Lookup', 'Customer Gave ID', 'Ticket ID'];
+const CASE_FIELDS = ['Username', 'Brand', 'Agent Name', 'Inquiry', 'Status', 'Released amount', 'Chat ID', 'Thread ID', 'LiveChat Account', 'VIP Status', 'Player Tier at Lookup', 'Customer Gave ID', 'Ticket ID', 'Agent Acknowledgment For Double Bonus'];
 const cache = new Map();
 let busy = false;
 export function resetExportCache() { cache.clear(); busy = false; }
@@ -41,6 +41,7 @@ export function exportRow(record) {
     releasedAmount: numberOrNull(f['Released amount']), chatId: nullable(f['Chat ID']), threadId: nullable(f['Thread ID']),
     account: nullable(f['LiveChat Account']), vipStatus: nullable(f['VIP Status']), tierAtLookup: nullable(f['Player Tier at Lookup']),
     customerGaveId: nullable(f['Customer Gave ID']), ticketIds: text(f['Ticket ID']) ? text(f['Ticket ID']).split('\n').filter(Boolean) : null,
+    doubleBonusAck: f['Agent Acknowledgment For Double Bonus'] === '' ? null : f['Agent Acknowledgment For Double Bonus'] ?? null,
   };
 }
 export function exportClaim(record) {
@@ -111,7 +112,14 @@ export async function handler(event) {
       }
       rows.push(row);
     }
-    const body = { ok: true, rows, next: page.next || null, warnings: CASE_FIELDS.filter(f => !names.has(f)).map(f => `Missing field: ${f}`), retentionDays: 45 };
+    let inquiryOptions = null;
+    try {
+      const optionMap = await runWithRequestStart(() => getFieldOptionMap(TABLE_CUSTOMER_APPROACHING, 'Inquiry', undefined, { fresh: true, allowStale: false }));
+      const options = Array.from(optionMap.values()).filter(Boolean);
+      if (options.length) inquiryOptions = options;
+    } catch (_) { /* Keep the case export available when inquiry metadata cannot load. */ }
+    const body = { ok: true, rows, next: page.next || null, warnings: CASE_FIELDS.filter(f => !names.has(f)).map(f => `Missing field: ${f}`), retentionDays: 45,
+      inquiryOptions, ...(inquiryOptions === null ? { inquiryOptionsError: true } : {}) };
     if (cache.size >= 8) cache.delete(cache.keys().next().value);
     cache.set(key, { at: Date.now(), body });
     return reply(200, body);
