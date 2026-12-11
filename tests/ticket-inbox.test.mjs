@@ -24,7 +24,7 @@ function widget() {
     renderTicketChoice: () => '<button>Choice</button>',
     renderTicketAttachments: () => '<div>Attachments</div>',
     renderTicketBell: () => '',
-    renderTicketAccountLine: () => '',
+    renderTicketAccountLine: () => '', renderTicketFollowUp: () => '', linkChatUrls: (html) => html,
     renderTicketAccountGate: () => '',
     TICKET_FILTER_ME: '@me', ticketIsMine: () => false, ticketAgentRoster: { agents: [], loading: false }, ticketBulkStatusOptions: () => [], ticketPollPausedUntil: 0, ticketPollBackoff: () => {},
     ticketBulkFor: () => ({ selected: [], visibleRefs: [], running: false, summary: '', status: '' }), renderTicketBulkBar: () => '',
@@ -329,7 +329,7 @@ test('"Ticket account not found": the widget asks for the ticket account email, 
 function commentWorld(over = {}) {
   const calls = { fetches: [], problems: [], loads: [], renders: 0 };
   const state = { chat: { escalation: { commentDraft: 'Customer confirmed.' }, ticketRecord: { ref: 'TK2610150001' }, commentReplyTo: null, escalationError: '' } };
-  const context = vm.createContext({
+  const context = vm.createContext({ linkChatUrls: (html) => html,
     state, Set, Map, String, Number, JSON, Array, Boolean, currentLiveChatAccount: 'lc1',
     escapeHtml: (value) => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;'),
     liveChatAgentTokens: () => ({ lc1: 'tok' }), storedTicketEmail: () => '', storeTicketEmail: (account, email) => { calls.stored = [account, email]; },
