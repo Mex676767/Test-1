@@ -2847,6 +2847,7 @@ function isConfirmedNonVvip(s) {
 // Non-VVIP players and Unknown chats are not logged, so they never need attention. A bonus claimed here still does.
 function noLogNeeded(s) {
   if (s?.isUnknown) return true;
+  if (s?.followUpRef && !(s.inquiry || []).length && !s.status && !Object.values(s.claimedPrograms || {}).some(Boolean)) return true;
   return isConfirmedNonVvip(s) && !Object.values(s.claimedPrograms || {}).some(Boolean);
 }
 
@@ -4010,6 +4011,7 @@ function renderExpandedCard(chat) {
 
     ${previewMode ? `<div class="preview-example-control"><button type="button" class="preview-reset-btn" data-action="toggleAttentionPreview" data-chat="${chat.chatId}">${showPreviewClosedChat ? "Hide closed-chat example" : "Preview closed, unrecorded chat"}</button></div>` : ""}
 
+    ${s.followUpRef ? `<div class="supervision-notice followup-notice" role="status"><span>Follow-up for ticket <strong>${escapeHtml(s.followUpRef)}</strong>. No need to log this chat.</span><button type="button" class="ticket-inbox-text-button" data-action="followUpLogNormally" data-chat="${escapeHtml(chat.chatId)}">Log it normally</button></div>` : ""}
     <section class="ca-section ca-customer-section">
       <div class="ca-section-head"><div><strong>Customer</strong></div></div>
       ${s.training && !s.lookupReadOnly ? `<div class="supervision-notice training-notice" role="status">Training player: every bonus is a sample. Claims, activations, case details and notes work here but nothing is claimed or saved to Lark, the console or the ticket system.</div>` : ""}
@@ -5810,6 +5812,7 @@ function renderTicketStatus(chatId) {
     <h3>${escapeHtml(ticketTitle(ticket))}</h3>
     ${s.ticketNotice && ticket.ref === s.ticketRef ? `<p class="ticket-inbox-note ticket-inbox-notice">${escapeHtml(s.ticketNotice)}</p>` : ""}
     <p class="ticket-inbox-player">${escapeHtml(ticket.fields?.member_id || "No player ID")} · ${escapeHtml(ticketValueDisplay("member_platform", ticket.fields?.member_platform || ticket.fields?.brand || ""))} · ${escapeHtml(market)}</p>
+    ${renderTicketFollowUp(chatId, ticket)}
     ${renderTicketEditForm(chatId, ticket)}
     <details class="ticket-inbox-disclosure" data-ticket-disclosure="ticketDetailsOpen" data-chat="${escapeHtml(chatId)}" ${s.ticketDetailsOpen ? "open" : ""}><summary>Ticket details</summary><div class="ticket-inbox-data">
       <div><span>Created</span><strong>${escapeHtml(created)}</strong></div><div><span>Updated</span><strong>${escapeHtml(updated)}</strong></div><div><span>Raised by</span><strong>${escapeHtml(raisedBy)}</strong></div>${rows}
@@ -6123,7 +6126,7 @@ function renderTicketComment(comment, chatId, isReply = false) {
   const pictures = (comment.attachments || []).filter(isTicketImage);
   const files = (comment.attachments || []).filter((file) => !isTicketImage(file)).map((file) => escapeHtml(file?.name || "File"));
   const thumbs = [...pictures.map((file) => renderTicketThumb({ path: file.path, name: file.name || "Picture", chatId })), ...shown.links.map((link) => renderTicketThumb({ src: link, chatId }))].join("");
-  const text = comment.deleted ? "<em>This comment was deleted.</em>" : escapeHtml(shown.text);
+  const text = comment.deleted ? "<em>This comment was deleted.</em>" : linkChatUrls(escapeHtml(shown.text));
   const reply = !isReply && !comment.deleted && comment.id
     ? `<button type="button" class="ticket-inbox-text-button" data-action="replyTicketComment" data-chat="${escapeHtml(chatId)}" data-comment="${escapeHtml(comment.id)}">Reply</button>` : "";
   return `<article class="ticket-comment${isReply ? " ticket-comment-reply" : ""}"><span class="ticket-comment-avatar">${escapeHtml(String(name).charAt(0).toUpperCase() || "?")}</span><div><div class="ticket-comment-meta"><strong>${escapeHtml(name)}</strong><span>${escapeHtml(comment.role || "")}</span><time>${escapeHtml(when)}</time>${reply}</div><p>${text}</p>${thumbs ? `<div class="ticket-thumbs">${thumbs}</div>` : ""}${files.length ? `<small class="ticket-comment-files">📎 ${files.join(", ")}</small>` : ""}${(comment.replies || []).map((item) => renderTicketComment(item, chatId, true)).join("")}</div></article>`;
@@ -6141,6 +6144,202 @@ function renderTicketConversation(chatId, s, comments) {
       <button type="button" class="submit-btn" data-action="sendTicketComment" data-chat="${escapeHtml(chatId)}" ${busy ? "disabled" : ""}>${busy ? "Sending…" : "Send comment"}</button>
     </div>`;
 }
+// Ticket follow-up: opens the customer's chat and, once the agent has really written there, comments the chat link on
+// the ticket as proof. Kept in this browser; the proof itself is the ticket comment.
+const FOLLOW_UP_KEY = "rc-ticket-followups";
+const FOLLOW_UP_KEEP_MS = 45 * 86_400_000;
+const FOLLOW_UP_WATCH_MS = 24 * 60 * 60_000;
+const FOLLOW_UP_POLL_MS = 30_000;
+const CHAT_URL_RE = /https:\/\/my\.livechatinc\.com\/(?:chats\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+|archives\/[A-Za-z0-9_-]+)/g;
+const followUpInFlight = new Set();
+
+function readFollowUps() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(FOLLOW_UP_KEY) || "{}") || {};
+    return Object.fromEntries(Object.entries(raw).filter(([, entry]) => entry?.ref && Date.now() - entry.openedAt < FOLLOW_UP_KEEP_MS));
+  } catch (_) { return {}; }
+}
+function ticketFollowUpEntry(threadId) {
+  return readFollowUps()[threadId] || null;
+}
+function saveFollowUp(threadId, change) {
+  try {
+    const all = readFollowUps();
+    all[threadId] = { ...all[threadId], ...change };
+    localStorage.setItem(FOLLOW_UP_KEY, JSON.stringify(all));
+  } catch (_) { }
+}
+
+// A chat the agent already worked on as a case stays a normal case.
+function tagFollowUpChats() {
+  const all = readFollowUps();
+  let changed = false;
+  for (const [threadId, entry] of Object.entries(all)) {
+    const s = state[threadId];
+    if (!s || s.followUpRef || s.followUpOff || s.logged || agentActed(s)) continue;
+    s.followUpRef = entry.ref;
+    changed = true;
+  }
+  return changed;
+}
+
+function linkChatUrls(html) {
+  return String(html).replace(CHAT_URL_RE, (url) => `<a href="${url}" target="_blank" rel="noopener">${url}</a>`);
+}
+
+// The customer's chat named on the ticket: the newest comment that has one, else the ticket's own details.
+function ticketChatLink(ticket) {
+  const find = (text) => (String(text || "").match(CHAT_URL_RE) || [])[0] || "";
+  const comments = ticketNoteFlatten(ticket?.comments).filter((comment) => !comment.deleted)
+    .sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0));
+  for (const comment of comments) { const link = find(comment.body); if (link) return link; }
+  for (const value of Object.values(ticket?.fields || {})) { const link = typeof value === "string" ? find(value) : ""; if (link) return link; }
+  return "";
+}
+
+function renderTicketFollowUp(chatId, ticket) {
+  const s = state[chatId];
+  const chat = escapeHtml(chatId);
+  const link = ticketChatLink(ticket);
+  const busy = followUpInFlight.has(ticket.ref);
+  const here = activeChats[0]?.link && /\/chats\//.test(activeChats[0].link) ? activeChats[0].link : "";
+  const button = (label, target, kind) => `<button type="button" class="${kind}" data-action="ticketFollowUp" data-chat="${chat}" data-link="${escapeHtml(target)}" ${busy ? "disabled" : ""}>${label}</button>`;
+  const form = s.followUpForm ? `<div class="followup-form">
+      <p>${link ? "Use a different chat for this customer:" : "This ticket has no chat link yet. Add the customer's chat once and it is kept on the ticket."}</p>
+      <input type="text" class="input mono esc-input followup-link-input" data-chat="${chat}" data-field="followUpLink" value="${escapeHtml(s.escalation.followUpLink || "")}" placeholder="Paste the LiveChat link" aria-label="LiveChat chat link" />
+      <div class="followup-actions">${button("Open this chat", "typed", "secondary-btn")}${here ? button("Use the chat open now", here, "secondary-btn") : ""}</div>
+    </div>` : "";
+  const entries = Object.entries(readFollowUps()).filter(([, entry]) => entry.ref === ticket.ref).sort((a, b) => b[1].openedAt - a[1].openedAt).slice(0, 3);
+  const rows = entries.map(([threadId, entry]) => {
+    const when = new Date(entry.openedAt).toLocaleString([], { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+    const open = `<a href="${escapeHtml(entry.url)}" target="_blank" rel="noopener">Open chat ↗</a>`;
+    if (entry.status === "linked") return `<div class="followup-row done"><span>✓ Customer updated. Chat linked to this ticket (${escapeHtml(when)}).</span>${open}</div>`;
+    return `<div class="followup-row"><span>${entry.error ? escapeHtml(entry.error) : `Chat opened ${escapeHtml(when)}. It links here once you message the customer.`}</span><span class="followup-row-actions">${open}<button type="button" class="ticket-inbox-text-button" data-action="ticketFollowUpCheck" data-chat="${chat}" data-thread="${escapeHtml(threadId)}">Check now</button></span></div>`;
+  }).join("");
+  return `<section class="ticket-followup" aria-label="Customer follow-up">
+    <div class="followup-actions">${link ? button(busy ? "Opening chat…" : "Follow up with customer", link, "ticket-inbox-primary") : `<button type="button" class="ticket-inbox-primary" data-action="ticketFollowUpForm" data-chat="${chat}">Follow up with customer</button>`}${link ? `<button type="button" class="ticket-inbox-text-button" data-action="ticketFollowUpForm" data-chat="${chat}">Other chat</button>` : ""}</div>
+    <label class="followup-remark"><span class="field-label">Remark for the ticket (optional)</span>
+      <textarea class="input esc-input" rows="2" maxlength="500" data-chat="${chat}" data-field="${escapeHtml(followUpRemarkField(ticket.ref))}" placeholder="What did you tell the customer?">${escapeHtml(s.escalation[followUpRemarkField(ticket.ref)] || "")}</textarea></label>
+    ${form}${rows}
+  </section>`;
+}
+
+const followUpRemarkField = (ref) => `followUpRemark:${ref}`;
+
+// Keeps what the agent types with the open follow-up, so whichever widget tab adds the comment has it.
+function noteFollowUpRemark(ref, text) {
+  for (const [threadId, entry] of Object.entries(readFollowUps())) {
+    if (entry.ref === ref && ["waiting", "error"].includes(entry.status)) saveFollowUp(threadId, { remark: text });
+  }
+}
+
+function followUpComment(entry, when) {
+  const about = entry.title ? ` (${entry.title})` : "";
+  const remark = String(entry.remark || "").trim().slice(0, 500) || `The customer has been updated in LiveChat about this ticket${about}.`;
+  return ["Follow-up done: customer updated", `Remark: ${remark}`, entry.agent ? `Agent: ${entry.agent}` : "", `Time: ${when} (Malaysia time)`, `Chat: ${entry.url}`].filter(Boolean).join("\n");
+}
+
+function repaintFollowUps(ref) {
+  for (const [id, s] of Object.entries(state)) if (s?.ticketRecord?.ref === ref) renderTicketSlot(id);
+}
+
+async function startTicketFollowUp(chatId, target) {
+  const s = state[chatId];
+  const ref = s?.ticketRecord?.ref;
+  if (!ref || followUpInFlight.has(ref)) return;
+  const typed = target === "typed";
+  const link = (String(typed ? s.escalation.followUpLink : target).match(CHAT_URL_RE) || [])[0] || "";
+  if (!link) { s.escalationError = "Paste the customer's LiveChat link, such as https://my.livechatinc.com/archives/…"; renderTicketSlot(chatId); return; }
+  const accountKey = currentLiveChatAccount;
+  const agentToken = liveChatAgentTokens()[accountKey];
+  if (!agentToken) { s.escalationError = "Connect LiveChat in the widget first, then press Follow up again."; renderTicketSlot(chatId); return; }
+  // The tab must open during the click or the browser blocks it; it goes to the chat once the chat is ready.
+  const tab = window.open("about:blank", "_blank");
+  followUpInFlight.add(ref);
+  s.escalationError = "";
+  renderTicketSlot(chatId);
+  try {
+    const res = await fetch("/ticket-followup", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accountKey, agentToken, link }) });
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error || "The chat could not be opened.");
+    saveFollowUp(data.threadId, { ref, chatId: data.chatId, url: data.url, accountKey, openedAt: data.openedAt, agent: selectedAgent || "", title: s.ticketRecord?.ref === ref ? ticketTitle(s.ticketRecord) : "", remark: s.escalation[followUpRemarkField(ref)] || "", status: "waiting", error: "" });
+    tagFollowUpChats();
+    saveState();
+    s.followUpForm = false;
+    s.escalation.followUpLink = "";
+    if (tab && !tab.closed) { try { tab.opener = null; } catch (_) { } tab.location.href = data.url; }
+    else showChatToast("Your browser blocked the new tab. Press Open chat on the ticket.", "info");
+  } catch (err) {
+    tab?.close();
+    s.escalationError = "Follow up: " + err.message;
+  } finally {
+    followUpInFlight.delete(ref);
+    renderTicketSlot(chatId);
+  }
+}
+
+// Links the chat once LiveChat shows a message from this agent sent after the follow-up was opened.
+async function checkFollowUp(threadId, { manual = false } = {}) {
+  const entry = ticketFollowUpEntry(threadId);
+  const key = `check:${threadId}`;
+  if (!entry || entry.status === "linked" || followUpInFlight.has(key)) return;
+  if (!manual && (entry.status !== "waiting" || Date.now() - entry.openedAt > FOLLOW_UP_WATCH_MS)) return;
+  const agentToken = liveChatAgentTokens()[entry.accountKey];
+  if (!agentToken) { if (manual) showChatToast("Connect LiveChat in the widget first.", "error"); return; }
+  followUpInFlight.add(key);
+  try {
+    const post = async (url, body) => (await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).json();
+    const seen = await post("/livechat-agent-wrote", { accountKey: entry.accountKey, agentToken, chatId: entry.chatId, threadId, since: entry.openedAt });
+    if (!seen.ok || seen.wrote === null) { if (manual) showChatToast(`Couldn't check the chat: ${seen.error || "LiveChat did not answer"}`, "error"); return; }
+    if (!seen.wrote) { if (manual) showChatToast("No message from you in that chat yet. Message the customer, then check again.", "info"); return; }
+    const now = ticketFollowUpEntry(threadId);
+    // Another open widget may be linking it already.
+    if (!now || now.status === "linked" || now.openedAt !== entry.openedAt) return;
+    if (now.status === "linking" && Date.now() - (now.linkingAt || 0) < 60_000) return;
+    saveFollowUp(threadId, { status: "linking", linkingAt: Date.now(), error: "" });
+    const when = new Date().toLocaleString("en-GB", { timeZone: "Asia/Kuala_Lumpur", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+    let data;
+    try {
+      data = await post("/ticket-comment", {
+        ref: entry.ref, body: followUpComment(now, when),
+        author: { accountKey: entry.accountKey, agentToken, ticketEmail: storedTicketEmail(entry.accountKey) },
+      });
+    } catch (_) { data = { ok: false, error: "no answer from the ticket system" }; }
+    if (!data.ok) {
+      // Not retried by itself: the comment may have been saved, and a second one would be a duplicate.
+      saveFollowUp(threadId, { status: "error", error: `The chat link could not be added (${data.error || "refused"}). Check the conversation below, then press Check now to try again.` });
+      return;
+    }
+    saveFollowUp(threadId, { status: "linked", error: "" });
+    ticketNoteRemember(entry.ref, data.comment?.author?.id ?? null);
+    showChatToast(`${entry.ref} · customer update linked to the ticket`, "info");
+    for (const [id, s] of Object.entries(state)) {
+      if (s?.escalation) delete s.escalation[followUpRemarkField(entry.ref)];
+      if (s?.ticketRecord?.ref === entry.ref) void loadTicketStatus(id, entry.ref, { silent: true }).then(() => renderTicketSlot(id), () => {});
+    }
+  } catch (err) {
+    if (manual) showChatToast(`Couldn't check the chat: ${err.message}`, "error");
+  } finally {
+    followUpInFlight.delete(key);
+    repaintFollowUps(entry.ref);
+  }
+}
+
+function pollFollowUps() {
+  if (document.hidden) return;
+  const waiting = Object.entries(readFollowUps()).filter(([, entry]) => entry.status === "waiting" && Date.now() - entry.openedAt < FOLLOW_UP_WATCH_MS)
+    .sort((a, b) => b[1].openedAt - a[1].openedAt).slice(0, 5);
+  for (const [threadId] of waiting) void checkFollowUp(threadId);
+}
+setInterval(pollFollowUps, FOLLOW_UP_POLL_MS);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) pollFollowUps(); });
+window.addEventListener("storage", (event) => {
+  if (event.key !== FOLLOW_UP_KEY) return;
+  const tagged = tagFollowUpChats();
+  for (const id of Object.keys(state)) if (state[id]?.ticketRecord) renderTicketSlot(id);
+  if (tagged && activeMainTab === "customer") renderChats(activeChats);
+});
+
 async function sendTicketComment(chatId) {
   const s = state[chatId];
   const ref = s?.ticketRecord?.ref;
@@ -6483,6 +6682,7 @@ function ensureChatState(chat) {
     expanded: false,
     dobCalendarOpen: false,
   };
+  tagFollowUpChats();
   applyPreviewSampleState(chat);
 }
 
@@ -7015,6 +7215,11 @@ chatListEl.addEventListener("click", async (e) => {
     await refreshTicketInbox(chatId, s.ticketSearchQuery || "", s.ticketSearchQuery ? "search" : "all");
     return;
   }
+
+  if (btn.dataset.action === "ticketFollowUp") { await startTicketFollowUp(chatId, btn.dataset.link || ""); return; }
+  if (btn.dataset.action === "ticketFollowUpForm") { s.followUpForm = !s.followUpForm; renderTicketSlot(chatId); return; }
+  if (btn.dataset.action === "ticketFollowUpCheck") { await checkFollowUp(btn.dataset.thread, { manual: true }); return; }
+  if (btn.dataset.action === "followUpLogNormally") { s.followUpRef = ""; s.followUpOff = true; saveState(); renderChats(activeChats); return; }
 
   if (btn.dataset.action === "openTicketResult") {
     await openTicketDetail(chatId, btn.dataset.ref);
@@ -7955,6 +8160,7 @@ chatListEl.addEventListener("input", (e) => {
     }
     if (escInput.dataset.field.startsWith("edit:")) ticketLiveTyping(escInput.dataset.chat, escInput.dataset.field.slice(5), escInput.value);
     else if (s) s.escalation[escInput.dataset.field] = escInput.value;
+    if (escInput.dataset.field.startsWith("followUpRemark:")) noteFollowUpRemark(escInput.dataset.field.slice(15), escInput.value);
     return;
   }
   const amountInput = e.target.closest(".amount-input");
@@ -8336,6 +8542,11 @@ async function submitRecordOnce(chatId, { auto, reason } = {}) {
     logDiagnostic(`Chat closed — marked Unknown, not recorded.`, "success");
     renderChats(activeChats);
     renderNeedsAttentionPanel();
+    return;
+  }
+
+  if (auto && s.followUpRef && noLogNeeded(s)) {
+    if (s.autoRecordError) { s.autoRecordError = ""; renderNeedsAttentionPanel(); }
     return;
   }
 
@@ -9069,6 +9280,7 @@ function getUnrecordedChats() {
     if (s && s.logged && (s.inquiry || []).length && s.status) { resolveUnrecorded(chat.threadId, "Done"); return false; }
     if (s && s.isUnknown) { resolveUnrecorded(chat.threadId, "Ignored"); return false; }
     if (s && noLogNeeded(s)) return false;
+    if (!s?.followUpOff && !s?.caRecordId && ticketFollowUpEntry(chat.threadId)) { resolveUnrecorded(chat.threadId, "Ignored"); return false; }
     if (s && s.chatOpen === false && !s.logged && s.autoRecordError && s.agentName === selectedAgent) return false;
     return !(s && s.attentionIgnored);
   });

@@ -14,6 +14,7 @@ function widget({ flag = true, account = 'lc1', tokens = { lc1: 'tok' }, persist
   const context = vm.createContext({
     JSON, Boolean, Set, AGENT_LOGIN_LIVE: flag, currentLiveChatAccount: account, state: live, liveWidget: null, activeChats: [],
     liveChatAgentTokens: () => tokens, loadPersistedState: () => persisted,
+    ticketFollowUpEntry: (id) => (id === 'FOLLOW' ? { ref: 'TK1' } : null),
     renderNeedsAttentionPanel: () => rendered.push(vm.runInContext('unrecordedChats.length', context)), logDiagnostic: (t, k) => logs.push([k, t]),
     fetch: async (url, options) => { posts.push({ url, body: JSON.parse(options.body) }); return { json: async () => replies.shift() || { ok: true } }; },
   });
@@ -241,4 +242,12 @@ test('a fresh archived card ticked Unknown never shows in Needs Attention: the l
   assert.match(incomplete, /!noLogNeeded\(s\)/);
   const gate = app.slice(app.indexOf('async function submitRecordOnce'), app.indexOf('async function submitRecordOnce') + 1200);
   assert.match(gate, /if \(s\.isUnknown\) \{\s*\n\s*s\.logged = true;\s*\n\s*s\.autoRecordError = "";/);
+});
+
+test('a ticket follow-up chat is taken off the unrecorded list', async () => {
+  const w = widget({ replies: [{ ok: true, chats: [{ threadId: 'FOLLOW', date: 1 }, { threadId: 'T2', date: 2 }] }] });
+  await w.run('fetchUnrecordedChats()');
+  assert.equal(w.shown(), 'T2');
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.ok(w.posts.some((p) => p.body.action === 'resolve' && p.body.threadId === 'FOLLOW' && p.body.status === 'Ignored'));
 });

@@ -893,6 +893,17 @@ body {
 .ticket-conversation-panel p { margin: 6px 0 0; color: var(--text-muted); font-size: 10px; line-height: 1.45; }
 .ticket-attachment-summary { margin-top: 6px; color: var(--text-muted); font-size: 10px; line-height: 1.4; overflow-wrap: anywhere; }
 .ticket-attachment-summary strong { color: var(--text); }
+.ticket-followup { display: flex; flex-direction: column; gap: 8px; margin: 0 0 14px; }
+.followup-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.followup-form { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); }
+.ticket-comment p { white-space: pre-line; }
+.followup-remark { display: flex; flex-direction: column; gap: 4px; }
+.followup-form p { margin: 0; font-size: 12px; color: var(--text-muted); }
+.followup-row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; font-size: 12px; line-height: 1.45; color: var(--text-muted); }
+.followup-row.done { border-color: color-mix(in srgb, var(--teal) 45%, var(--border)); color: var(--teal); }
+.followup-row-actions { display: inline-flex; gap: 12px; align-items: center; }
+.followup-row a, .ticket-comment p a { color: var(--blue); overflow-wrap: anywhere; }
+.followup-notice { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px; }
 .ticket-open-link { display: inline-block; margin-top: 7px; color: var(--blue); font-size: 11px; text-decoration: none; }
 .ticket-open-link:hover { text-decoration: underline; }
 .ticket-workspace-card { align-self: flex-start; width: 100%; flex: 0 0 auto; }

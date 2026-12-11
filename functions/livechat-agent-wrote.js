@@ -7,13 +7,14 @@ export { customerWroteIn } from "./_lib/chat-events.js";
 const CONVERSATION_EVENTS = new Set(["message", "file", "rich_message"]);
 const lower = (value) => String(value ?? "").trim().toLowerCase();
 
-export function agentWroteIn(chat, identities) {
+export function agentWroteIn(chat, identities, since = 0) {
   const customers = new Set((chat?.users || []).filter((user) => user.type === "customer").map((user) => lower(user.id)));
   const me = new Set(identities.map(lower));
   const authors = new Set();
   let wrote = false;
   for (const event of chat?.thread?.events || []) {
     if (!CONVERSATION_EVENTS.has(event.type) || event.visibility === "agents") continue;
+    if (since && !(Date.parse(event.created_at) >= since)) continue;
     const author = lower(event.author_id);
     if (!author || customers.has(author)) continue;
     authors.add(author);
@@ -24,7 +25,7 @@ export function agentWroteIn(chat, identities) {
 
 export async function handler(event) {
   try {
-    const { accountKey, agentToken, chatId, threadId } = JSON.parse(event.body || "{}");
+    const { accountKey, agentToken, chatId, threadId, since } = JSON.parse(event.body || "{}");
     const account = LIVECHAT_ACCOUNTS.find((item) => item.key === accountKey);
     if (!account || !String(agentToken || "").trim() || !chatId || !threadId) {
       return { statusCode: 400, body: JSON.stringify({ ok: false, error: "accountKey, agentToken, chatId and threadId are required." }) };
@@ -39,7 +40,7 @@ export async function handler(event) {
     });
     const chat = await res.json();
     if (chat?.error) throw new Error(chat.error.message || JSON.stringify(chat.error));
-    const { wrote, authors } = agentWroteIn(chat, who.identities);
+    const { wrote, authors } = agentWroteIn(chat, who.identities, Number(since) || 0);
     if (!who.identities.some((id) => id.includes("@"))) {
       return { statusCode: 200, body: JSON.stringify({ ok: true, wrote: null, authors, me: who.identities, error: `Could not read your LiveChat email (${who.emailLookup}).` }) };
     }
