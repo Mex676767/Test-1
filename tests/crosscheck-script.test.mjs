@@ -21,13 +21,15 @@ test('the summary counts rows per agent email, busiest first', () => {
   assert.deepEqual(summarize([{ email: 'a@x' }, { email: 'b@x' }, { email: 'a@x' }]), [['a@x', 2], ['b@x', 1]]);
 });
 
-function fakeSite({ recorded = [], existing = [], archives = {}, notConfigured = [], pendingByAccount = {}, aloneReply = {}, knownAgents = [], outreachByAccount = {} }) {
+function fakeSite({ exclusions = [], ticks = [], recorded = [], existing = [], archives = {}, notConfigured = [], pendingByAccount = {}, aloneReply = {}, knownAgents = [], outreachByAccount = {} }) {
   const calls = [];
   const step = async (body) => {
     calls.push(body.step + (body.account ? ':' + body.account : ''));
     if (body.step === 'recorded') return body.pageToken ? { ok: true, threads: ['T9'], next: '', rows: 1 } : { ok: true, threads: recorded, next: 'p2', rows: 2 };
     if (body.step === 'existing') return { ok: true, keys: existing, next: '' };
     if (body.step === 'agents') return { ok: true, agents: knownAgents };
+    if (body.step === 'exclusions') return { ok: true, exclusions, next: '' };
+    if (body.step === 'ticks') return { ok: true, configured: true, ticks, next: '', since: 1 };
     if (body.step === 'archives') {
       if (notConfigured.includes(body.account)) return { ok: false, error: `LiveChat account ${body.account} is not configured.` };
       const pages = archives[body.account] || [[]];
@@ -282,4 +284,37 @@ test('a LiveChat sign-in is sent as its own headers, and a refusal says what the
   assert.equal(seen[0]['x-livechat-account'], 'lc2');
   assert.equal(seen[0]['x-livechat-token'], 'tok');
   assert.equal(seen[0]['x-scan-key'], undefined, 'the scan key is not sent with a sign-in');
+});
+
+test('excluded (Non-VVIP / No ID) and Unknown-ticked chats are never written to the Unrecorded Chats table, whoever ticked', async () => {
+  const site = fakeSite({
+    archives: { lc1: [[chat('TEX', ['a@x']), chat('TNOLINK', ['a@x']), chat('TTICK', ['b@x']), chat('TOPEN', ['a@x'])]] },
+    exclusions: [{ threadId: 'TEX', chatId: null, reason: 'Non-VVIP' }, { threadId: null, chatId: 'C-TNOLINK', reason: 'No ID' }],
+    ticks: [{ threadId: 'TTICK', chatId: 'C-TTICK', agent: '96 Someone Else' }],
+  });
+  const lines = [];
+  const out = await run({ step: site.step, ...period, onlyKnown: false, write: true, log: (l) => lines.push(l), accounts: ['lc1'] });
+  assert.deepEqual(out.entries.map((e) => e.threadId), ['TOPEN']);
+  assert.equal(out.created, 1);
+  assert.match(lines.join('\n'), /3 chat\/writer pairs left out: the chat was excluded/);
+});
+
+test('the QA scan marks an excluded chat "Excluded", never "left without logging", and the chat check does not say "Nothing logged"', async () => {
+  const { classifyEntries, countMarks, describeChatLog, MARK_LABELS } = await import('../qa/scan.js');
+  const entries = planEntries([chat('TEX', ['b@x']), chat('TOPEN', ['b@x'])], new Set(), new Set(), 'lc1', null, { exclusions: new Map([['TEX', { reason: 'No ID' }]]) });
+  classifyEntries(entries, { ticks: [], configured: true, since: 1 }, new Map([['b@x', '96 Bob']]));
+  assert.deepEqual(entries.map((e) => e.mark), ['excluded', 'not-ticked']);
+  assert.match(MARK_LABELS.excluded, /Non-VVIP \/ No ID/);
+  assert.equal(countMarks(entries).notTicked, 1);
+  const info = describeChatLog({ rows: [], ticks: [], claims: [], exclusion: { reason: 'Non-VVIP', agent: '96 Alice' }, tracking: { configured: true, since: 1 } });
+  assert.equal(info.verdict, 'excluded');
+  assert.match(info.headline, /not VVIP/);
+  assert.equal(info.note, '');
+  const blankRow = { agent: '96 Alice', username: 'p', brand: 'PP', link: 'x', inquiry: [], status: '' };
+  const exclusion = { reason: 'No ID', agent: '96 Alice' };
+  assert.equal(describeChatLog({ rows: [blankRow], ticks: [], claims: [], exclusion }).verdict, 'excluded', 'a leftover blank row is not "incomplete"');
+  assert.equal(describeChatLog({ rows: [{ ...blankRow, inquiry: ['Unknown'] }], ticks: [], claims: [], exclusion }).verdict, 'incomplete', 'a started case is still checked');
+  assert.equal(describeChatLog({ rows: [blankRow], ticks: [], claims: [] }).verdict, 'incomplete');
+  const nothing = describeChatLog({ rows: [], ticks: [], claims: [], tracking: { configured: true, since: 1 } });
+  assert.equal(nothing.verdict, 'nothing', 'a chat with no exclusion is still flagged');
 });
