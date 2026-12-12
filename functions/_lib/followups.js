@@ -1,0 +1,55 @@
+import { RETENTION_MS } from './case-context.js';
+import { chatRef, mytDay } from './exclusions.js';
+import { TRAINING_USERNAME, isTrainingWrite } from './training.js';
+
+// Ticket follow-up chats (the customer was updated about a ticket) need no Customer Approaching case. A small
+// metadata-only record in UNKNOWN_TICKS lets SentryAI tell them apart from chats nobody logged.
+//   followup:{YYYYMMDD MYT}:{lc1|lc2}:{threadId | c-chatId} -> "1", metadata { chatId, threadId, account, agent, ticketRef, ticketId, time }
+//   followupref:{account}:{threadId | c-chatId}             -> JSON { key, time } (finds the dated key again, so a chat keeps one key)
+// Never store usernames, player names, the remark or tokens here.
+export const FOLLOW_UP_PREFIX = 'followup:';
+export const FOLLOW_UP_REF_PREFIX = 'followupref:';
+const ACCOUNT = /^lc[12]$/;
+const TICKET_REF = /^TK\d{10}$/;
+const ID = /^[A-Za-z0-9_.-]{1,80}$/;
+const clean = (value) => String(value ?? '').trim();
+
+// The comment the widget writes for a finished follow-up (followUpComment in app.js), read from its last lines: the
+// remark above them is free text. A test keeps the two in step.
+const COMMENT = /^Follow-up done: customer updated\nRemark: [\s\S]*?(?:\nAgent: ([^\n]+))?\nTime: [^\n]+ \(Malaysia time\)\nChat: https:\/\/my\.livechatinc\.com\/chats\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+)$/;
+export function parseFollowUpComment(body) {
+  const match = COMMENT.exec(clean(body).replace(/\r\n/g, '\n'));
+  return match ? { agent: clean(match[1]), chatId: match[2], threadId: match[3] } : null;
+}
+
+// Nothing is written for the training player, whoever the ticket was raised by.
+export function isTrainingTicket(ticket) {
+  const fields = ticket?.fields && typeof ticket.fields === 'object' ? Object.values(ticket.fields) : [];
+  return fields.some((value) => typeof value === 'string' && value.trim().toLowerCase() === TRAINING_USERNAME);
+}
+
+// One key per chat, updated in place. The first follow-up time fixes the dated key and the 45-day expiry.
+export async function putFollowUp(kv, record, now = Date.now()) {
+  if (isTrainingWrite(record)) return { training: true };
+  const [chatId, threadId, account, ticketRef] = [record.chatId, record.threadId, record.account, record.ticketRef].map(clean);
+  const ref = chatRef(threadId, chatId);
+  if (!kv || !ACCOUNT.test(account) || !TICKET_REF.test(ticketRef) || !ref || [chatId, threadId].some((id) => id && !ID.test(id))) return { skipped: true };
+  const pointer = `${FOLLOW_UP_REF_PREFIX}${account}:${ref}`;
+  let prior = null;
+  try { prior = JSON.parse((await kv.get(pointer)) || 'null'); } catch (_) { }
+  const priorTime = Number(prior?.time);
+  const time = priorTime > now - RETENTION_MS + 120_000 && priorTime <= now ? priorTime : now;
+  const key = `${FOLLOW_UP_PREFIX}${mytDay(time)}:${account}:${ref}`;
+  const expiration = Math.floor((time + RETENTION_MS) / 1000);
+  const metadata = { chatId, threadId, account, agent: clean(record.agent).replace(/\s+/g, ' ').slice(0, 120), ticketRef, ticketId: clean(record.ticketId).slice(0, 40), time };
+  await kv.put(key, '1', { expiration, metadata });
+  await kv.put(pointer, JSON.stringify({ key, time }), { expiration });
+  return { key };
+}
+
+export function followUpItem(key) {
+  const m = key?.metadata;
+  if (!m || !ACCOUNT.test(m.account || '') || !TICKET_REF.test(m.ticketRef || '') || !Number(m.time)) return null;
+  const nullable = (value) => clean(value) || null;
+  return { chatId: nullable(m.chatId), threadId: nullable(m.threadId), account: m.account, agent: nullable(m.agent), ticketRef: m.ticketRef, ticketId: nullable(m.ticketId), time: Number(m.time) };
+}

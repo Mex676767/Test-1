@@ -2,11 +2,29 @@ import { adapt } from "./_lib/adapt.js";
 import { actingAs, flag, isOnBehalfRefusal, needTicketEmail, refusalResponse } from "./_lib/ticket-actor.js";
 import { rememberTicketEmail } from "./_lib/ticket-email.js";
 import { deleteTicketImages, fileMatchesType, isStoredImage, storeTicketImages, useImageBucket } from "./_lib/ticket-images.js";
-import { json, ticketError, ticketRequest, ticketSettings } from "./_lib/tickets.js";
+import { json, ticketError, ticketGet, ticketRequest, ticketSettings, withOnBehalf } from "./_lib/tickets.js";
+import { isTrainingTicket, parseFollowUpComment, putFollowUp } from "./_lib/followups.js";
+import { isTrainingWrite } from "./_lib/training.js";
 
 const MAX_COMMENT = 5000;
 const MAX_FILES = 4;
 const TYPES = new Set(["image/png", "image/jpeg", "image/webp", "application/pdf"]);
+
+// The comment is already on the ticket: nothing here may fail it. The ticket is read once for its id and the training check.
+async function recordFollowUp(env, { ref, followUp, account, email }) {
+  let ticket = null;
+  try {
+    const data = await ticketGet(env, withOnBehalf(`/tickets/${encodeURIComponent(ref)}`, email), { ttlMs: 4_000 });
+    ticket = data.ticket || data.record || data;
+  } catch (_) { }
+  if (isTrainingTicket(ticket)) return;
+  const record = { ...followUp, account, ticketRef: ref, ticketId: ticket?.id ?? "" };
+  try { await putFollowUp(env.UNKNOWN_TICKS, record); }
+  catch (_) {
+    try { await putFollowUp(env.UNKNOWN_TICKS, record); }
+    catch (error) { console.warn("Follow-up record not saved", String(error?.message || error).slice(0, 160)); }
+  }
+}
 
 export async function handler(event) {
   if (event.httpMethod !== "POST") return json(405, { ok: false, error: "Method not allowed" });
@@ -50,6 +68,7 @@ export async function handler(event) {
     }
     const email = onBehalf ? acting.email : "";
 
+    const followUp = !files.length && event.env?.UNKNOWN_TICKS && !isTrainingWrite(input) ? parseFollowUpComment(text) : null;
     let imageKeys = [];
     let sent = files;
     if (useImageBucket(event.env) && files.some(isStoredImage)) {
@@ -72,6 +91,10 @@ export async function handler(event) {
       const data = await ticketRequest(event.env, `/tickets/${encodeURIComponent(ref)}/comments`, { method: "POST", body: requestBody });
       if (email && acting.source === "entered") {
         const save = rememberTicketEmail(acting.agentLogin.accountKey, acting.agentLogin.login, email);
+        if (event.waitUntil) event.waitUntil(save); else await save;
+      }
+      if (followUp) {
+        const save = recordFollowUp(event.env, { ref, followUp, account: input.author?.accountKey, email });
         if (event.waitUntil) event.waitUntil(save); else await save;
       }
       return json(201, { ok: true, parentId: data.parentId ?? null, comment: data.comment || null, images: imageKeys.length, ...(email ? { actedAs: email } : {}) });
