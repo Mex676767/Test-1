@@ -72,6 +72,7 @@ const archive = (threadId, writers) => ({ chatId: 'C-' + threadId, threadId, dat
 const site = (chats) => async (body) => {
   if (body.step === 'recorded') return { ok: true, threads: [], pairs: [], next: '', rows: 0 };
   if (body.step === 'agents') return { ok: true, agents: [{ email: 'a@x', name: '96 Alice' }, { email: 'me@x', name: 'Admin' }] };
+  if (body.step === 'exclusions') return { ok: true, exclusions: [], next: '' };
   if (body.step === 'archives') return { ok: true, chats: body.account === 'lc1' ? chats : [], pending: [], outreach: 0, next: '' };
   throw new Error('unexpected ' + body.step);
 };

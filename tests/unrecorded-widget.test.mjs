@@ -231,9 +231,10 @@ test('reading the list re-checks the open archived chat, and the log says why a 
   assert.match(app, /your unrecorded list is still loading/);
 });
 
-test('ticking Unknown preserves the recorded case for retention', () => {
-  const setUnknownCode = app.slice(app.indexOf('function setUnknown'), app.indexOf('function setUnknown') + 900);
-  assert.doesNotMatch(setUnknownCode, /resolveUnrecorded|lark-delete-record/);
+test('ticking Unknown writes the chat off the unrecorded list; the row is removed through /unknown-tick, not the retention-guarded delete endpoints', () => {
+  const setUnknownCode = fn('setUnknown');
+  assert.match(setUnknownCode, /if \(unrecordedChats\.some\(\(chat\) => chat\.threadId === chatId\)\) resolveUnrecorded\(chatId, "Ignored"\);/);
+  assert.doesNotMatch(setUnknownCode, /lark-delete-record|lark-stale-records/);
   assert.match(setUnknownCode, /saveState\(\)/);
 });
 
