@@ -1406,9 +1406,11 @@ function waitBeforeLookupRetry(signal) {
   });
 }
 
-async function fetchBonusRow(username, brand, link, telegram, picName, previousRecordId, signal) {
+async function fetchBonusRow(username, brand, link, telegram, picName, previousRecordId, signal, forceVip = false) {
   const chatAccess = previewMode ? undefined : { accountKey: currentLiveChatAccount, agentToken: liveChatAgentTokens()[currentLiveChatAccount] || "" };
-  const body = JSON.stringify({ username, brand, link, telegram, picName, previousRecordId, preview: previewMode, chatAccess });
+  // forceVip false: this widget removes the row of a confirmed no-match (setUnknown). True: the row is kept ("Force lookup").
+  // Widgets that have not been refreshed send nothing, and the server keeps their rows as before.
+  const body = JSON.stringify({ username, brand, link, telegram, picName, previousRecordId, preview: previewMode, chatAccess, forceVip: !!forceVip });
   const canSafelyRetry = previewMode || !!String(link || "").trim();
   for (let attempt = 0; attempt < 2; attempt++) {
     let res;
@@ -1762,7 +1764,11 @@ async function runLookup(chatId, { username, brand, telegramNow = false, link = 
   refreshBackgroundLookupPill();
   saveState();
   try {
-    const { row, otherBrands, lookupWarnings, caRecordId, caseRowError, caseTableFull, notVip, readOnly, readOnlyReason, loginRequired, training } = await fetchBonusRow(username, brand, link, telegramNow, selectedAgent, previousRecordId, controller.signal);
+    const forceVip = !!forcing || (!!s.forcedVipFor && s.forcedVipFor.toLowerCase() === username.toLowerCase());
+    // A row removal still running for this chat must finish first, or it could delete the row this lookup is about to reuse.
+    const tickPending = unknownTickQueue.get(chatId);
+    if (tickPending) await Promise.race([tickPending, new Promise((resolve) => { setTimeout(resolve, 10000); controller.signal.addEventListener("abort", resolve); })]);
+    const { row, otherBrands, lookupWarnings, caRecordId, caseRowError, caseTableFull, notVip, readOnly, readOnlyReason, loginRequired, training } = await fetchBonusRow(username, brand, link, telegramNow, selectedAgent, previousRecordId, controller.signal, forceVip);
     s.training = !!training;
     if (training) fillTrainingConfiguredBonuses(row);
     s.lookupReadOnly = !!readOnly;
@@ -1795,9 +1801,10 @@ async function runLookup(chatId, { username, brand, telegramNow = false, link = 
     if (notVip && !forcing && !sameForced) {
       s.notVipResult = true;
       s.forcedVipFor = "";
-      s.isUnknown = false;
+      // Non-VVIP chats are not stored in Customer Approaching: the auto-tick removes the fresh row and writes a KV exclusion.
+      setUnknown(chatId, true, { silent: true, reason: "Non-VVIP" });
       needFullRender = true;
-      lookupSay(chatId, 'Not VVIP — customer ID recorded. Share the general-support link below. Use "Force lookup" if they are VIP but not on the list yet.', "error");
+      lookupSay(chatId, 'Not VVIP — marked Unknown player. Share the general-support link below. Use "Force lookup" if they are VIP but not on the list yet.', "error");
     } else if (notVip) {
       s.notVipResult = false;
       s.forcedVipFor = username;
@@ -3068,7 +3075,8 @@ async function addCaseFlow(chatId) {
     if (!(await ensureActiveCaseSaved(chatId))) return;
     const chatDef = activeChats.find((c) => c.chatId === chatId);
     const { row, otherBrands, caRecordId, readOnly, readOnlyReason, loginRequired, training } = await fetchBonusRow(
-      s.username, s.brand, s.chatUrl || (chatDef && chatDef.link) || "", !!s.telegram, selectedAgent, null
+      s.username, s.brand, s.chatUrl || (chatDef && chatDef.link) || "", !!s.telegram, selectedAgent, null,
+      undefined, true
     );
     s.training = !!training;
     if (training) fillTrainingConfiguredBonuses(row);
@@ -8241,15 +8249,30 @@ chatListEl.addEventListener("change", (e) => {
   }
 });
 
-function reportUnknownTick(chatId, ticked, auto) {
+// One chat's ticks are sent one after another, so an untick can never be overtaken by the tick before it.
+const unknownTickQueue = new Map();
+
+// The server keeps the per-agent tick and, on a tick, removes the chat's case row (never one with a claim),
+// cleans the leftover rows listed, and writes the KV exclusion record. Resolves to the server's answer or null.
+function reportUnknownTick(chatId, ticked, auto, extra = {}) {
   const s = state[chatId];
-  if (s?.lookupReadOnly) return;
-  if (previewMode || !s || !selectedAgent || s.training) return;
+  if (s?.lookupReadOnly) return Promise.resolve(null);
+  if (previewMode || !s || !selectedAgent || s.training) return Promise.resolve(null);
   const live = String(s.chatUrl || "").match(/\/chats\/([^/?#]+)\/([^/?#]+)/);
   const archived = String(s.chatUrl || "").match(/\/archives\/([^/?#]+)/);
   const threadId = live ? live[2] : archived ? archived[1] : "";
-  const body = { caseChatId: live ? live[1] : "", recordId: s.caRecordId, username: s.username, accountKey: s.liveChatAccount || currentLiveChatAccount, agentName: selectedAgent, ticked, source: auto ? "auto" : "manual", threadId, chatId: live ? live[1] : String(chatId) };
-  fetch("/unknown-tick", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(() => {});
+  const body = { caseChatId: live ? live[1] : "", recordId: s.caRecordId, username: s.username, brand: s.brand, accountKey: s.liveChatAccount || currentLiveChatAccount, agentName: selectedAgent, ticked, source: auto ? "auto" : "manual", threadId, chatId: live ? live[1] : String(chatId), ...extra };
+  const send = (attempt = 0) => fetch("/unknown-tick", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+    .then((res) => res.json()).catch(() => null).then((data) => {
+      // Repeated once, and only while the box still says the same thing.
+      if (data?.ok || data?.notConfigured || attempt > 0 || state[chatId] !== s || !!s.isUnknown !== ticked) return data;
+      return new Promise((resolve) => setTimeout(resolve, 1500)).then(() => (!!s.isUnknown === ticked ? send(attempt + 1) : data));
+    });
+  const prior = unknownTickQueue.get(chatId);
+  const run = prior ? prior.then(() => send()) : send();
+  unknownTickQueue.set(chatId, run);
+  run.then(() => { if (unknownTickQueue.get(chatId) === run) unknownTickQueue.delete(chatId); });
+  return run;
 }
 
 function reportClaim(chatId, claim) {
@@ -8271,47 +8294,79 @@ function reportClaim(chatId, claim) {
   send();
 }
 
-function setUnknown(chatId, value, { silent = false } = {}) {
+// Unknown player (no ID, or the lookup said not VVIP): the chat is not stored in Customer Approaching.
+// Its row is removed unless a bonus was claimed on it; the server writes a KV exclusion record instead.
+function setUnknown(chatId, value, { silent = false, reason = "" } = {}) {
   const s = state[chatId];
   if (!s) return;
   s.isUnknown = value;
-  reportUnknownTick(chatId, value, silent);
   if (s.lookupReadOnly) return;
   // Training player: nothing was saved, so there is no row to remove and no real chat list to change.
   if (s.training) {
     if (value) { s.caRecordId = null; s.logged = false; s.loggedSnapshot = ""; s.autoRecordError = ""; }
     return;
   }
-  // Keep successful lookup records, even when incomplete. No lookup means no new CA row.
+  if (!value) { reportUnknownTick(chatId, false, silent); saveState(); return; }
+  if (unrecordedChats.some((chat) => chat.threadId === chatId)) resolveUnrecorded(chatId, "Ignored");
+  if (previewMode) {
+    s.caRecordId = null; s.logged = false; s.loggedSnapshot = ""; s.autoRecordError = "";
+    return;
+  }
+
+  const hasClaim = Object.values(s.claimedPrograms || {}).some(Boolean);
+  const leftovers = removeStaleRecordsForChat(chatId);
+  const sentRecordId = hasClaim ? null : s.caRecordId;
+  let removedId = null;
+  if (hasClaim) {
+    if (!silent && s.caRecordId) setStatus("Marked Unknown, but its Lark record was kept because a bonus is claimed on it. Unclaim the bonus first if the record should be removed.", "error");
+  } else if (s.caRecordId) {
+    if (ownsCaseRecord(s)) { removedId = s.caRecordId; rememberDeletedRecord(removedId); }
+    s.caRecordId = null; s.logged = false; s.loggedSnapshot = ""; s.autoRecordError = "";
+  }
+  const extra = { recordId: hasClaim ? s.caRecordId : sentRecordId, staleRecordIds: leftovers.map((row) => row.recordId), ...(hasClaim ? { claimed: true } : {}), ...(reason ? { reason } : {}) };
+  reportUnknownTick(chatId, true, silent, extra).then((data) => {
+    settleStaleRecords(leftovers, data?.staleDeleted || [], silent);
+    if (!removedId) return;
+    if (data?.ok && data.deleted === removedId) {
+      if (!silent) setStatus("Unknown player — the record was removed from Lark Base.", "success");
+      return;
+    }
+    forgetDeletedRecord(removedId);
+    if (!s.caRecordId) s.caRecordId = removedId;
+    saveState();
+    const why = data?.kept === "claimed" ? "a bonus is claimed on it" : data?.error || data?.warnings?.[0] || "Lark could not be reached";
+    logDiagnostic(`The record for this Unknown-marked chat was kept: ${why}`, "warn");
+    if (!silent) setStatus(`Couldn't remove the record from Lark Base: ${why}.`, "error");
+  });
   saveState();
 }
 
-function removeStaleRecordsForChat(chatId, silent) {
+// The Needs-attention rows left by earlier lookups of this chat (not the card's own row). Removed by /unknown-tick.
+function removeStaleRecordsForChat(chatId) {
   const s = state[chatId];
-  if (s?.lookupReadOnly) return;
-  if (previewMode || !selectedAgent || !s || s.training) return;
-  if (Object.values(s.claimedPrograms || {}).some(Boolean)) return;
+  if (s?.lookupReadOnly) return [];
+  if (previewMode || !selectedAgent || !s || s.training) return [];
+  if (Object.values(s.claimedPrograms || {}).some(Boolean)) return [];
   const link = String(s.chatUrl || "").match(/\/(?:chats\/[^/?#]+\/|archives\/)([^/?#]+)/);
   const threads = new Set([String(chatId), link ? link[1] : ""].filter(Boolean));
   const rows = staleRecords.filter((r) => r.threadId && threads.has(String(r.threadId)) && r.recordId !== s.caRecordId);
-  for (const row of rows) {
-    rememberDeletedRecord(row.recordId);
-    fetch("/lark-stale-records", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ agentName: selectedAgent, deleteRecordId: row.recordId }),
-    }).then((res) => res.json()).then((data) => {
-      if (!data.ok) throw new Error(data.error || "Remove failed");
-      staleRecords = staleRecords.filter((r) => r.recordId !== row.recordId);
-      renderNeedsAttentionPanel();
-      if (!silent) setStatus("Unknown player — the leftover record was removed from Lark Base.", "success");
-    }).catch((err) => {
-      forgetDeletedRecord(row.recordId);
-      logDiagnostic(`Failed to remove the leftover record for this Unknown-marked chat: ${err.message}`, "warn");
-      if (!silent) setStatus("Couldn't remove the leftover record from Lark Base: " + err.message, "error");
-    });
-  }
+  for (const row of rows) rememberDeletedRecord(row.recordId);
   if (rows.length) renderNeedsAttentionPanel();
+  return rows;
+}
+
+function settleStaleRecords(rows, deletedIds, silent) {
+  if (!rows.length) return;
+  const deleted = new Set(deletedIds);
+  staleRecords = staleRecords.filter((r) => !deleted.has(r.recordId));
+  for (const row of rows) if (!deleted.has(row.recordId)) forgetDeletedRecord(row.recordId);
+  renderNeedsAttentionPanel();
+  if (silent) return;
+  if (deleted.size) setStatus("Unknown player — the leftover record was removed from Lark Base.", "success");
+  if (deleted.size < rows.length) {
+    logDiagnostic("A leftover record for this Unknown-marked chat could not be removed.", "warn");
+    setStatus("Couldn't remove the leftover record from Lark Base.", "error");
+  }
 }
 
 const MERGED_SEARCH_BOXES = [
