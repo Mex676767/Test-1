@@ -33,7 +33,9 @@ chosen attachments remain available when returning to the inbox. Tickets are
 in the installed LiveChat widget since the 2026-10-19 rollout (`DEPARTMENT_TABS_LIVE = true`; set it back to `false` to hide them again).
 
 The ticket API supports list, read, create, comment and (since 2026-10-19) update (`PATCH /tickets/<ref>`, see "Editing a ticket" below).
-It does not expose history or log entries; the app links to the dashboard for those.
+Since November 2026 it also gives history (`GET /tickets/<ref>/history`: who changed what and when, 50 entries a page). `/qa-export` uses it for SentryAI's ticket timeline; the widget still links to the dashboard.
+
+**API docs as read on 2026-12-12:** every request, reads included, must name a person (`onBehalfOf`) unless the key has a default person; the limit is 300 requests a minute per key (it was 120, the figure used further down), with `X-Rate-Limit` and `X-Rate-Limit-Remaining` on every answer; all times are UTC, while the `from`/`to` day filters are Bangkok days (GMT+7). The export has no signed-in agent, so it reads as `TICKETS_EXPORT_AS`.
 
 ## Images in R2 and the ticket author
 
