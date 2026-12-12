@@ -6,9 +6,9 @@ Prepared on `feature/sentryai-ready`. No merge, deployment, production write, sc
 
 - Canonical inquiries: Deposit Challenge, PG Maintenance, Reload - Ang Pao, Unknown, Technical Issue, VIP SMS, Telegram Transition Message, Complain, and `12hour VIP Deposit Booster` (no trailing space). Old labels are accepted only as compatibility aliases and normalized before case/claim writes. The Special Reload bonus keeps its existing eligibility source and now uses the canonical Ang Pao inquiry.
 - Free Spin, Free Spin Request, and Reload - Free Spin remain available: deletion is on hold pending the automation check. Ang Pao merging was separately approved.
-- Writable successful lookups retain cases for VVIP and Non-VVIP players, including incomplete cases. Read-only/preview lookups do not create case metadata. A supplied customer ID is not an Unknown-player tick simply because P&L has no match.
+- *(Replaced for Non-VVIP and No ID chats by the 12 December 2026 section below.)* Writable successful lookups retain cases for VVIP and Non-VVIP players, including incomplete cases. Read-only/preview lookups do not create case metadata. A supplied customer ID is not an Unknown-player tick simply because P&L has no match.
 - A real P&L match produces VVIP; a confirmed no-match produces Non-VVIP; unavailable/unconfigured P&L produces Unknown. Tier/status are initial snapshots, including Unknown. Repeat lookups do not overwrite them; first snapshot writes use a stable Lark idempotency token and bypass update batching.
-- Explicit Unknown-player ticks write Customer Gave ID = No on an existing case and keep the existing KV tracking. They do not create a case without a lookup or invent an Inquiry. No-ID cases are exempt from missing-inquiry/status QA findings.
+- *(Replaced by the 12 December 2026 section below.)* Explicit Unknown-player ticks write Customer Gave ID = No on an existing case and keep the existing KV tracking. They do not create a case without a lookup or invent an Inquiry. No-ID cases are exempt from missing-inquiry/status QA findings.
 - Existing incomplete cases are not deleted by repeat lookup, Unknown tick, case switching, or duplicate cleanup. Manual deletion endpoints enforce the 45-day age boundary too.
 - No automatic bonus tickets: `AUTO_TICKET_LIVE` remains false. The two-second chat-status poll and Blast duplicate-send journal/protection are unchanged.
 
@@ -85,6 +85,38 @@ Training usernames/record IDs and read-only/preview requests are guarded before 
 - Never exports DOB, customer/player name, notes, remarks, credentials, or raw upstream records.
 - Only records within the 45-day window are returned. Ten-second in-memory caching, bounded sequential reads, and an advisory KV lease limit load. Each background read rejoins the shared queue with a fresh request age. KV is eventually consistent: the lease is not a distributed lock. The existing queue has no separate priority lane, so this reduces contention but cannot promise zero impact; Luna should poll off-peak and respect 429/Retry-After.
 - Export never edits Lark records. Its only KV changes are the short-lived coordination lease. There is no full-table fallback if field/filter configuration is invalid.
+
+### Non-VVIP / No ID exclusions and export extras — 12 December 2026 (branch `feature/exclusions-and-export-extras`, not deployed)
+
+Owner decision: confirmed Non-VVIP chats and Unknown-player (no ID) chats are not stored in Customer Approaching. This replaces the "retain Non-VVIP cases" and "Customer Gave ID = No" points under Decisions above.
+
+**How to read it.** Same endpoint and key as the cases: `GET /qa-export` with header `x-export-key`. There is no database or view in this repository. `part=exclusions` returns only the exclusion list (KV reads, no Lark traffic); `part=cases` returns only the cases; without `part` both are returned.
+
+| `exclusions` item | Meaning |
+|---|---|
+| chatId | LiveChat chat ID; null if unknown |
+| threadId | LiveChat thread ID; null if unknown |
+| account | lc1 or lc2 |
+| agent | Agent Name |
+| brand | Brand code; null if unknown |
+| reason | `Non-VVIP` or `No ID` |
+| time | First exclusion of the chat, epoch milliseconds. Filtered by `from`/`to` (Malaysia days) and `account` |
+
+- `exclusionsNext`: send it back as `exclusionsCursor` until it is null, even when a page is empty.
+- `exclusionsComplete`: true only on the last page, when every record on it was readable.
+- `exclusionsError: true`: the list could not be read, or a record on this page was damaged. `exclusions` is null when nothing could be read; it is never a silent empty list. Retry the range.
+- If a chat is both in `rows` and in `exclusions`, the case wins (KV can lag by about a minute).
+- `doubleBonusAck` (each case): the stored value of Agent Acknowledgment For Double Bonus, null if empty or the field is missing.
+- `inquiryOptions` (top level, with the cases): current Inquiry option names exactly as in Lark, cached for 10 seconds. On a load failure it is null and `inquiryOptionsError` is true.
+
+**How it is written.**
+- The widget sends `forceVip: false` on a normal lookup. On a confirmed no-match it ticks Unknown; `/unknown-tick` removes the chat's case row and the agent's blank leftover rows for that chat, then writes the exclusion. A widget that has not been refreshed sends no `forceVip`, and its Non-VVIP rows are kept as before.
+- A chat with a claimed bonus (claim log, released amount, or the widget's claim state) keeps its row as before and gets no exclusion. So does a row that could not be deleted, or that belongs to another agent.
+- P&L unavailable (`VIP Status = Unknown`), Force lookup and VVIP matches keep the row and delete any exclusion of the chat. Unticking Unknown deletes it too.
+- KV binding `UNKNOWN_TICKS`: key `excl:{YYYYMMDD MYT}:{lc1|lc2}:{threadId | c-chatId}`, metadata only, expiring 45 days after the first exclusion. `exclref:{threadId | c-chatId}` points to it so a chat keeps one key. The per-agent `t:` tick is still written. Nothing is written when the LiveChat account is unknown (the response warns). `/qa-retention` leaves these keys to their expiry.
+- One chat's ticks are sent one after another, a lookup waits for a removal still running, and a lost answer is repeated once.
+- The QA scan, chat check, crosscheck, the agent's unrecorded list and stale records treat an excluded chat as intentionally not logged.
+- Rows written before this release are not removed or converted.
 
 ## Retention and recovery
 
