@@ -6,6 +6,23 @@ import { isTrainingWrite, isTrainingRecord } from './_lib/training.js';
 import { persistClaimHistory } from './_lib/claim-history.js';
 import { IMAGE_KEY } from './_lib/ticket-images.js';
 
+// Listed one prefix at a time: the store also holds exclusion records (excl:, exclref:) that expire by themselves, and
+// walking through those could use up the maintenance run's page budget before the keys below are reached.
+const LOG_PREFIXES = ['t:', 'claim:', 'blast-audit:', 'qa-ticket-link:', 'qa-claim-warning:', 'qa-claim-pending:'];
+async function nextLogPage(kv, cursor) {
+  const at = /^(\d+)\|([\s\S]*)$/.exec(String(cursor || ''));
+  let index = at ? Number(at[1]) : 0;
+  let inner = at ? at[2] : '';
+  let keys = [];
+  while (index < LOG_PREFIXES.length && !keys.length) {
+    const page = await kv.list({ prefix: LOG_PREFIXES[index], limit: 100, ...(inner ? { cursor: inner } : {}) });
+    keys = page.keys;
+    if (!page.list_complete && page.cursor) inner = page.cursor;
+    else { index++; inner = ''; }
+  }
+  return { keys, next: index < LOG_PREFIXES.length ? `${index}|${inner}` : null };
+}
+
 const reply = (statusCode, body) => ({ statusCode, headers: { 'Cache-Control': 'no-store' }, body: JSON.stringify(body) });
 export function expiredRecord(record, now = Date.now()) {
   return Number(record.created_time) > 0 && Number(record.created_time) <= now - RETENTION_MS;
@@ -60,10 +77,10 @@ export async function handler(event) {
     for (const [name, kv] of stores) {
       if (!scopes.includes(name)) continue;
       if (!kv || (name === 'blast' && kv === env.UNKNOWN_TICKS)) continue;
-      const page = await kv.list({ limit: 100, ...(body.cursor?.[name] ? { cursor: body.cursor[name] } : {}) });
-      next[name] = page.list_complete ? null : page.cursor;
+      const page = await nextLogPage(kv, body.cursor?.[name]);
+      next[name] = page.next;
       for (const key of page.keys) {
-        if (!/^(t:|claim:|blast-audit:|qa-ticket-link:|qa-claim-warning:|qa-claim-pending:)/.test(key.name)) continue;
+        if (!LOG_PREFIXES.some(prefix => key.name.startsWith(prefix))) continue;
         if (isTrainingWrite(key.metadata) || isTrainingRecord(key.metadata?.caRecordId)) continue;
         const at = Number(key.metadata?.createdAt || key.metadata?.at);
         if (at > 0 && at <= cutoff) {
