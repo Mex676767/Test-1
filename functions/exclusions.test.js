@@ -12,7 +12,7 @@ import { handler as unrecorded } from './livechat-unrecorded.js';
 import { handler as staleRecords } from './lark-stale-records.js';
 
 // Fakes only: Lark is a fake fetch, KV is in memory. Nothing here reaches LiveChat, Lark, tickets or real KV.
-function fakeKv({ failList = false, metadataless = [] } = {}) {
+function fakeKv({ failList = false, cutShort = false, metadataless = [] } = {}) {
   const data = new Map();
   return {
     data,
@@ -22,6 +22,7 @@ function fakeKv({ failList = false, metadataless = [] } = {}) {
     async delete(key) { data.delete(key); },
     async list({ prefix = '', limit = 1000, cursor } = {}) {
       if (failList) throw Error('KV list failed');
+      if (cutShort) return { keys: [], list_complete: false };
       const names = [...data.keys()].filter((name) => name.startsWith(prefix)).sort();
       const start = cursor ? Number(cursor) : 0;
       const page = names.slice(start, start + limit);
@@ -106,7 +107,7 @@ test('a confirmed Non-VVIP lookup writes no VIP Status / Customer Gave ID; the a
   const exported = await exportExclusions(h.env, kv);
   assert.equal(exported.status, 200);
   assert.deepEqual(exported.body.exclusions.map((e) => [e.chatId, e.threadId, e.account, e.reason, e.agent, e.brand]), [['CHAT1', 'THREAD1', 'lc1', 'Non-VVIP', '96 Alice', 'PP']]);
-  assert.equal(exported.body.exclusionsComplete, true);
+  assert.equal(exported.body.exclusionsIncomplete, false);
   assert.equal(exported.body.exclusionsNext, null);
 });
 
@@ -117,6 +118,8 @@ test('an Unknown tick (no ID) removes the row without writing Customer Gave ID =
   assert.equal(first.body.deleted, 'recA');
   assert.equal(h.store.recA, undefined);
   assert.ok(!writes(h.calls).some((c) => c.method === 'PUT'), 'no Customer Gave ID write');
+  const listed = (await exportExclusions(h.env, kv)).body.exclusions;
+  assert.deepEqual(listed.map((e) => [e.threadId, e.reason]), [['THREAD1', 'No ID']], 'and it appears in the export');
   await tick(h.env, kv, {});
   await tick(h.env, kv, { agentName: '96 Bob' });
   const keys = exclusionKeys(kv);
@@ -293,8 +296,7 @@ test('export pages exclusions with their own cursor, filters by account and rang
   for (let page = 0; page < 5; page += 1) {
     const res = await exportExclusions(h.env, kv, { limit: '2', ...(cursor ? { exclusionsCursor: cursor } : {}) });
     assert.equal(res.status, 200);
-    assert.equal(res.body.exclusionsComplete, !res.body.exclusionsNext, 'only the last page says the list is complete');
-    assert.equal(res.body.exclusionsError, undefined);
+    assert.equal(res.body.exclusionsIncomplete, false, 'more pages is not the same as missing records');
     seen.push(...res.body.exclusions.map((e) => e.threadId));
     cursor = res.body.exclusionsNext;
     if (!cursor) break;
@@ -304,25 +306,46 @@ test('export pages exclusions with their own cursor, filters by account and rang
   assert.deepEqual(lc2.body.exclusions.map((e) => e.threadId).sort(), ['T1', 'T3']);
   const past = await exportExclusions(h.env, kv, { from: '2026-01-01', to: '2026-01-02' });
   assert.deepEqual(past.body.exclusions, []);
-  assert.equal(past.body.exclusionsComplete, true);
+  assert.equal(past.body.exclusionsIncomplete, false);
 
   const failing = await exportExclusions(h.env, fakeKv({ failList: true }));
-  assert.equal(failing.body.exclusionsComplete, false);
+  assert.equal(failing.body.exclusionsIncomplete, true);
   assert.equal(failing.body.exclusions, null, 'a failure is never an empty list');
-  assert.equal(failing.body.exclusionsError, true);
+  assert.equal((await exportExclusions(h.env, kv)).body.exclusions.length, 5, 'a failed answer is not cached: the retry reads again');
+  resetExportCache();
+  const cut = await exportExclusions(h.env, fakeKv({ cutShort: true }));
+  assert.equal(cut.body.exclusionsIncomplete, true, 'more keys but no cursor');
   assert.match(failing.body.warnings.join(' '), /exclusion/i);
   const missing = await result(exportHandler({ httpMethod: 'GET', headers: { 'x-export-key': 'fake-export' }, env: h.env, queryStringParameters: { from: '2026-12-01', to: '2026-12-04', account: 'all', part: 'exclusions' } }));
-  assert.equal(missing.body.exclusionsComplete, false);
+  assert.equal(missing.body.exclusionsIncomplete, true);
   assert.equal(missing.body.exclusions, null);
   const damaged = fakeKv({ metadataless: [] });
   await putExclusion(damaged, { threadId: 'TD', account: 'lc1', agent: 'A', reason: 'No ID' });
   const dkey = exclusionKeys(damaged)[0];
   damaged.data.get(dkey).metadata = undefined;
   const partial = await exportExclusions(h.env, damaged);
-  assert.equal(partial.body.exclusionsComplete, false, 'a key without readable metadata makes the list incomplete');
-  assert.equal(partial.body.exclusionsError, true);
+  assert.equal(partial.body.exclusionsIncomplete, true, 'a key without readable metadata makes the list incomplete');
   assert.equal(writes(h.calls).length, 0, 'export writes nothing to Lark');
   assert.equal((await exportExclusions(h.env, kv, { exclusionsCursor: 'not-a-cursor' })).status, 400);
+});
+
+test('a full 45-day range with quiet days is paged to the end, and a failed list never hides the cases', async (t) => {
+  const h = fakeLark(t, { caRows: [{ record_id: 'r1', created_time: Date.now() - 1000, fields: { Username: 'u', 'LiveChat Account': 'lc1' } }] });
+  const kv = fakeKv();
+  for (const days of [40, 21, 0]) await putExclusion(kv, { threadId: `D${days}`, account: 'lc1', agent: 'A', reason: 'No ID' }, Date.now() - days * 86400000);
+  const seen = [];
+  let cursor;
+  for (let page = 0; page < 10; page += 1) {
+    const { body } = await exportExclusions(h.env, kv, { from: mytDayDash(Date.now() - 50 * 86400000), ...(cursor ? { exclusionsCursor: cursor } : {}) });
+    assert.equal(body.exclusionsIncomplete, false);
+    seen.push(...body.exclusions.map((e) => e.threadId));
+    cursor = body.exclusionsNext;
+    if (!cursor) break;
+  }
+  assert.equal(cursor, null);
+  assert.deepEqual(seen, ['D40', 'D21', 'D0']);
+  const failing = await exportExclusions(h.env, fakeKv({ failList: true }), { part: undefined });
+  assert.deepEqual([failing.status, failing.body.rows.length, failing.body.exclusions, failing.body.exclusionsIncomplete], [200, 1, null, true]);
 });
 
 test('the default export still returns the same case rows and now adds the exclusion list', async (t) => {
@@ -362,6 +385,23 @@ test('retention leaves exclusion keys to their TTL and does not fail on them', a
     assert.equal(res.body.eligible.kv, 0);
   }
   assert.equal(exclusionKeys(kv).length, 2);
+});
+
+test('many exclusion records do not use up the maintenance run: expired logs after them are still reached', async (t) => {
+  const { maintain } = await import('../scripts/qa-maintenance.mjs');
+  const h = fakeLark(t);
+  const kv = fakeKv();
+  for (let i = 0; i < 400; i += 1) await putExclusion(kv, { threadId: `M${i}`, account: 'lc1', agent: 'A', reason: 'No ID' });
+  const old = Date.now() - RETENTION_MS - 1000;
+  await kv.put('claim:OLD:a:x', '1', { metadata: { at: old } });
+  await kv.put('t:OLD:a', '1', { metadata: { at: old } });
+  await kv.put('t:NEW:a', '1', { metadata: { at: Date.now() } });
+  const env = { ...h.env, LARK_TABLE_BONUS_CLAIM_LOG: 'claims', UNKNOWN_TICKS: kv };
+  const fetcher = async (url, options) => { const r = await retention({ httpMethod: 'POST', headers: options.headers, env, body: options.body }); return { ok: r.statusCode === 200, status: r.statusCode, json: async () => JSON.parse(r.body) }; };
+  const done = await maintain({ origin: 'http://localhost', key: 'fake-admin', apply: true, fetcher, maxPages: 6, pause: async () => {} });
+  assert.equal(done.counts.kv, 2);
+  assert.ok(!kv.data.has('claim:OLD:a:x') && !kv.data.has('t:OLD:a') && kv.data.has('t:NEW:a'));
+  assert.equal(exclusionKeys(kv).length, 400);
 });
 
 test('QA chat check, the ticks step and the exclusions step recognise excluded chats', async (t) => {

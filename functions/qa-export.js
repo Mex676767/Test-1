@@ -48,7 +48,7 @@ function decodeExclusionCursor(value) {
 const encodeExclusionCursor = (d, c) => Buffer.from(JSON.stringify({ d, c: c || '' })).toString('base64url');
 export async function listExclusions(kv, q, floor) {
   const warnings = [];
-  if (!kv) return { exclusions: null, exclusionsNext: null, exclusionsComplete: false, exclusionsError: true, warnings: ['Exclusion records are unavailable (UNKNOWN_TICKS is not bound); treat the exclusion list as incomplete.'] };
+  if (!kv) return { exclusions: null, exclusionsNext: null, exclusionsIncomplete: true, warnings: ['Exclusion records are unavailable (UNKNOWN_TICKS is not bound); treat the exclusion list as incomplete.'] };
   const days = [];
   for (let at = floor; at < q.to; at += 86400000) days.push(mytDay(at));
   if (days.length && mytDay(q.to - 1) !== days.at(-1)) days.push(mytDay(q.to - 1));
@@ -57,7 +57,7 @@ export async function listExclusions(kv, q, floor) {
   let complete = true;
   // A cursor day that has since aged out of the window resumes at the first day still inside it.
   let index = start ? days.findIndex((d) => d >= start.d) : -1;
-  if (index < 0) return { exclusions, exclusionsNext: null, exclusionsComplete: true, warnings };
+  if (index < 0) return { exclusions, exclusionsNext: null, exclusionsIncomplete: false, warnings };
   let kvCursor = days[index] === start.d ? start.c : '';
   let calls = 0;
   try {
@@ -72,15 +72,19 @@ export async function listExclusions(kv, q, floor) {
         exclusions.push(item);
       }
       if (page.list_complete === false && page.cursor) kvCursor = page.cursor;
-      else { index += 1; kvCursor = ''; }
+      else {
+        // More keys but no cursor to reach them: the day is cut short.
+        if (page.list_complete === false) complete = false;
+        index += 1; kvCursor = '';
+      }
     }
   } catch (_) {
-    return { exclusions: null, exclusionsNext: null, exclusionsComplete: false, exclusionsError: true, warnings: ['Exclusion records could not be listed; treat the exclusion list as incomplete and retry.'] };
+    return { exclusions: null, exclusionsNext: null, exclusionsIncomplete: true, warnings: ['Exclusion records could not be listed; treat the exclusion list as incomplete and retry.'] };
   }
   if (!complete) warnings.push('Some exclusion records could not be read; treat the exclusion list as incomplete.');
   const exclusionsNext = index < days.length ? encodeExclusionCursor(days[index], kvCursor) : null;
-  // Complete only on the last page, and only when every record on it was readable.
-  return { exclusions, exclusionsNext, exclusionsComplete: complete && !exclusionsNext, ...(complete ? {} : { exclusionsError: true }), warnings };
+  // Incomplete means records are missing that paging will not return; more pages are announced by exclusionsNext alone.
+  return { exclusions, exclusionsNext, exclusionsIncomplete: !complete, warnings };
 }
 const nullable = value => text(value) || null;
 function numberOrNull(value) { return value === '' || value === null || value === undefined ? null : Number.isFinite(Number(value)) ? Number(value) : null; }
@@ -125,8 +129,10 @@ export async function handler(event) {
     if (!withCases) {
       const excl = await listExclusions(kv, q, floor);
       const body = { ok: true, ...excl, retentionDays: 45 };
-      if (cache.size >= 8) cache.delete(cache.keys().next().value);
-      cache.set(key, { at: Date.now(), body });
+      if (!excl.exclusionsIncomplete) {
+        if (cache.size >= 8) cache.delete(cache.keys().next().value);
+        cache.set(key, { at: Date.now(), body });
+      }
       return reply(200, body);
     }
     // KV lease is advisory across isolates, NOT an atomic/distributed lock.
