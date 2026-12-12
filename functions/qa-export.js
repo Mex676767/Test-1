@@ -5,11 +5,12 @@ import { text, RETENTION_MS } from './_lib/case-context.js';
 import { CLAIM_FIELDS, claimWarningKey } from './_lib/claim-history.js';
 import { EXCLUSION_PREFIX, exclusionItem, mytDay } from './_lib/exclusions.js';
 import { FOLLOW_UP_PREFIX, followUpItem } from './_lib/followups.js';
+import { decodeTicketsCursor, listTickets, resetTicketTimeline } from './_lib/ticket-timeline.js';
 
 const CASE_FIELDS = ['Username', 'Brand', 'Agent Name', 'Inquiry', 'Status', 'Released amount', 'Chat ID', 'Thread ID', 'LiveChat Account', 'VIP Status', 'Player Tier at Lookup', 'Customer Gave ID', 'Ticket ID', 'Agent Acknowledgment For Double Bonus'];
 const cache = new Map();
 let busy = false;
-export function resetExportCache() { cache.clear(); busy = false; }
+export function resetExportCache() { cache.clear(); busy = false; resetTicketTimeline(); }
 export function exportAuthorized(headers, key) {
   const supplied = Object.entries(headers || {}).find(([name]) => name.toLowerCase() === 'x-export-key')?.[1];
   if (!key || typeof supplied !== 'string') return false;
@@ -31,12 +32,14 @@ export function exportQuery(query = {}) {
   if (!Number.isInteger(size) || size < 1 || size > 100) throw Error('limit must be 1–100.');
   if (String(query.cursor || '').length > 4096) throw Error('Invalid cursor.');
   const part = query.part === undefined ? 'all' : query.part;
-  if (!['all', 'cases', 'exclusions', 'followUps'].includes(part)) throw Error('part must be all, cases, exclusions or followUps.');
+  if (!['all', 'cases', 'exclusions', 'followUps', 'tickets'].includes(part)) throw Error('part must be all, cases, exclusions, followUps or tickets.');
   const exclusionsCursor = String(query.exclusionsCursor || '');
   if (exclusionsCursor && !decodeDayCursor(exclusionsCursor)) throw Error('Invalid exclusionsCursor.');
   const followUpsCursor = String(query.followUpsCursor || '');
   if (followUpsCursor && !decodeDayCursor(followUpsCursor)) throw Error('Invalid followUpsCursor.');
-  return { from, to, account, size, cursor: String(query.cursor || ''), part, exclusionsCursor, followUpsCursor };
+  const ticketsCursor = String(query.ticketsCursor || '');
+  if (ticketsCursor && !decodeTicketsCursor(ticketsCursor)) throw Error('Invalid ticketsCursor.');
+  return { from, to, account, size, cursor: String(query.cursor || ''), part, exclusionsCursor, followUpsCursor, ticketsCursor };
 }
 
 // Exclusions (Non-VVIP / No ID chats kept out of the CA table) and ticket follow-ups live in KV under
@@ -136,7 +139,7 @@ export async function handler(event) {
   try {
     const floor = Math.max(q.from, Date.now() - RETENTION_MS);
     // Exclusion-only and follow-up-only pages are KV reads only: no Lark traffic, so no lease.
-    if (!withCases) {
+    if (!withCases && q.part !== 'tickets') {
       const list = q.part === 'followUps' ? await listFollowUps(kv, q, floor) : await listExclusions(kv, q, floor);
       const body = { ok: true, ...list, retentionDays: 45 };
       if (!(list.exclusionsIncomplete || list.followUpsIncomplete)) {
@@ -150,6 +153,15 @@ export async function handler(event) {
       if (await kv.get('qa-export:lease')) return reply(429, { ok: false, error: 'An export is already running.' });
       lease = crypto.randomUUID();
       await kv.put('qa-export:lease', lease, { expirationTtl: 60 });
+    }
+    if (q.part === 'tickets') {
+      const list = await listTickets(env, q, floor);
+      const body = { ok: true, ...list, retentionDays: 45 };
+      if (!list.ticketsIncomplete && !list.ticketsRetryAfter) {
+        if (cache.size >= 8) cache.delete(cache.keys().next().value);
+        cache.set(key, { at: Date.now(), body });
+      }
+      return reply(200, body);
     }
     const fields = await runWithRequestStart(() => listFields(TABLE_CUSTOMER_APPROACHING));
     const names = new Set(fields.map(f => f.field_name));
@@ -207,9 +219,15 @@ export async function handler(event) {
       const { warnings: followUpWarnings, ...followUps } = await listFollowUps(kv, q, floor);
       Object.assign(body, followUps);
       body.warnings.push(...followUpWarnings);
+      // Ticket times and status changes; paged separately with ticketsCursor.
+      const { warnings: ticketWarnings, ...tickets } = await listTickets(env, q, floor);
+      Object.assign(body, tickets);
+      body.warnings.push(...ticketWarnings);
     }
-    if (cache.size >= 8) cache.delete(cache.keys().next().value);
-    cache.set(key, { at: Date.now(), body });
+    if (!body.ticketsRetryAfter) {
+      if (cache.size >= 8) cache.delete(cache.keys().next().value);
+      cache.set(key, { at: Date.now(), body });
+    }
     return reply(200, body);
   } catch (_) { return reply(503, { ok: false, error: 'Export unavailable; retry off-peak. No full-table fallback was attempted.' }); }
   finally {
