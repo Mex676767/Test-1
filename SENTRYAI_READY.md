@@ -86,13 +86,13 @@ Training usernames/record IDs and read-only/preview requests are guarded before 
 - Only records within the 45-day window are returned. Ten-second in-memory caching, bounded sequential reads, and an advisory KV lease limit load. Each background read rejoins the shared queue with a fresh request age. KV is eventually consistent: the lease is not a distributed lock. The existing queue has no separate priority lane, so this reduces contention but cannot promise zero impact; Luna should poll off-peak and respect 429/Retry-After.
 - Export never edits Lark records. Its only KV changes are the short-lived coordination lease. There is no full-table fallback if field/filter configuration is invalid.
 
-### Non-VVIP / No ID exclusions and export extras — 12 December 2026 (branch `feature/exclusions-and-export-extras`, not deployed)
+### Non-VVIP / No ID exclusions and export extras — 12 December 2026 (live in main `73e1b24`)
 
 Owner decision: confirmed Non-VVIP chats and Unknown-player (no ID) chats are not stored in Customer Approaching. This replaces the "retain Non-VVIP cases" and "Customer Gave ID = No" points under Decisions above.
 
 Owner decision (12 December 2026): SentryAI reads Customer Approaching data from `GET /qa-export` only. Do not add database views or other read paths.
 
-**How to read it.** Same endpoint and key as the cases: `GET /qa-export` with header `x-export-key`. There is no database or view in this repository. `part=exclusions` returns only the exclusion list (KV reads, no Lark traffic); `part=cases` returns only the cases; without `part` both are returned.
+**How to read it.** Same endpoint and key as the cases: `GET /qa-export` with header `x-export-key`. There is no database or view in this repository. `part=exclusions` returns only the exclusion list (KV reads, no Lark traffic); `part=cases` returns only the cases; without `part` everything is returned.
 
 | `exclusions` item | Meaning |
 |---|---|
@@ -118,6 +118,30 @@ Owner decision (12 December 2026): SentryAI reads Customer Approaching data from
 - One chat's ticks are sent one after another, a lookup waits for a removal still running, and a lost answer is repeated once.
 - The QA scan, chat check, crosscheck, the agent's unrecorded list and stale records treat an excluded chat as intentionally not logged.
 - Rows written before this release are not removed or converted.
+
+### Ticket follow-up chats — 12 December 2026 (branch `feature/export-followups`, not deployed)
+
+A ticket follow-up (the agent reopens the customer's chat from a ticket to update them) needs no Customer Approaching case. The export lists these chats so SentryAI does not report them as not logged.
+
+`GET /qa-export` with the same key, `from`/`to` and `account`. `part=followUps` returns only this list (KV reads, no Lark traffic); without `part` it comes with the cases.
+
+| `followUps` item | Meaning |
+|---|---|
+| chatId | LiveChat chat ID; null if unknown |
+| threadId | LiveChat thread ID of the follow-up conversation; null if unknown |
+| account | lc1 or lc2 |
+| agent | Agent Name; null if unknown |
+| ticketRef | Ticket reference, such as TK2612120001 |
+| ticketId | The ticket system's ID, as text; null if it could not be read |
+| time | First follow-up in that conversation, epoch milliseconds (Malaysia days for `from`/`to`) |
+
+- `followUpsNext`: send it back as `followUpsCursor` until it is null, even when a page is empty.
+- `followUpsIncomplete`: always present; same meaning as `exclusionsIncomplete`. `followUps` is null when nothing could be read.
+- A bonus claimed in a follow-up chat is still logged as a case, so a chat can be in both `rows` and `followUps`.
+
+**How it is written.** `/ticket-comment` saves the record after the ticket system has accepted the widget's follow-up comment (`/ticket-followup` only opens the chat). The server recognises that comment by its fixed wording, so widgets need no refresh; a test keeps `followUpComment` in app.js and the server in step. It reads the ticket once for its ID and for the training check. A storage problem never fails the comment.
+
+KV binding `UNKNOWN_TICKS`: `followup:{YYYYMMDD MYT}:{lc1|lc2}:{threadId | c-chatId}`, metadata only, expiring 45 days after the first follow-up. `followupref:{account}:{threadId | c-chatId}` points to it so a conversation keeps one key; a later follow-up there updates the agent and ticket. Follow-ups made before this release have no record. `/qa-retention` leaves these keys to their expiry.
 
 ## Retention and recovery
 
