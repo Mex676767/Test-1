@@ -4,6 +4,7 @@ import { listFields, getFieldOptionMap, searchPage, runAsBackgroundCall as runWi
 import { text, RETENTION_MS } from './_lib/case-context.js';
 import { CLAIM_FIELDS, claimWarningKey } from './_lib/claim-history.js';
 import { EXCLUSION_PREFIX, exclusionItem, mytDay } from './_lib/exclusions.js';
+import { FOLLOW_UP_PREFIX, followUpItem } from './_lib/followups.js';
 
 const CASE_FIELDS = ['Username', 'Brand', 'Agent Name', 'Inquiry', 'Status', 'Released amount', 'Chat ID', 'Thread ID', 'LiveChat Account', 'VIP Status', 'Player Tier at Lookup', 'Customer Gave ID', 'Ticket ID', 'Agent Acknowledgment For Double Bonus'];
 const cache = new Map();
@@ -30,46 +31,48 @@ export function exportQuery(query = {}) {
   if (!Number.isInteger(size) || size < 1 || size > 100) throw Error('limit must be 1–100.');
   if (String(query.cursor || '').length > 4096) throw Error('Invalid cursor.');
   const part = query.part === undefined ? 'all' : query.part;
-  if (!['all', 'cases', 'exclusions'].includes(part)) throw Error('part must be all, cases or exclusions.');
+  if (!['all', 'cases', 'exclusions', 'followUps'].includes(part)) throw Error('part must be all, cases, exclusions or followUps.');
   const exclusionsCursor = String(query.exclusionsCursor || '');
-  if (exclusionsCursor && !decodeExclusionCursor(exclusionsCursor)) throw Error('Invalid exclusionsCursor.');
-  return { from, to, account, size, cursor: String(query.cursor || ''), part, exclusionsCursor };
+  if (exclusionsCursor && !decodeDayCursor(exclusionsCursor)) throw Error('Invalid exclusionsCursor.');
+  const followUpsCursor = String(query.followUpsCursor || '');
+  if (followUpsCursor && !decodeDayCursor(followUpsCursor)) throw Error('Invalid followUpsCursor.');
+  return { from, to, account, size, cursor: String(query.cursor || ''), part, exclusionsCursor, followUpsCursor };
 }
 
-// Exclusions (Non-VVIP / No ID chats kept out of the CA table) live in KV under excl:{YYYYMMDD MYT}:{account}:{chat}.
+// Exclusions (Non-VVIP / No ID chats kept out of the CA table) and ticket follow-ups live in KV under
+// {prefix}{YYYYMMDD MYT}:{account}:{chat}.
 // The cursor is the day being listed plus the KV cursor inside that day.
-const EXCLUSION_LIST_CALLS = 20;
-function decodeExclusionCursor(value) {
+const DAY_LIST_CALLS = 20;
+function decodeDayCursor(value) {
   try {
     const parsed = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'));
     return /^\d{8}$/.test(parsed?.d) && typeof (parsed.c ?? '') === 'string' && String(parsed.c ?? '').length <= 2048 ? { d: parsed.d, c: parsed.c || '' } : null;
   } catch (_) { return null; }
 }
-const encodeExclusionCursor = (d, c) => Buffer.from(JSON.stringify({ d, c: c || '' })).toString('base64url');
-export async function listExclusions(kv, q, floor) {
+const encodeDayCursor = (d, c) => Buffer.from(JSON.stringify({ d, c: c || '' })).toString('base64url');
+async function listByDay(kv, q, floor, { prefix, cursor, itemOf, label }) {
+  if (!kv) return { items: null, next: null, incomplete: true, warnings: [`${label} records are unavailable (UNKNOWN_TICKS is not bound); treat the ${label.toLowerCase()} list as incomplete.`] };
   const warnings = [];
-  if (!kv) return { exclusions: null, exclusionsNext: null, exclusionsIncomplete: true, warnings: ['Exclusion records are unavailable (UNKNOWN_TICKS is not bound); treat the exclusion list as incomplete.'] };
   const days = [];
   for (let at = floor; at < q.to; at += 86400000) days.push(mytDay(at));
   if (days.length && mytDay(q.to - 1) !== days.at(-1)) days.push(mytDay(q.to - 1));
-  const start = q.exclusionsCursor ? decodeExclusionCursor(q.exclusionsCursor) : { d: days[0], c: '' };
-  const exclusions = [];
+  const start = cursor ? decodeDayCursor(cursor) : { d: days[0], c: '' };
+  const items = [];
   let complete = true;
   // A cursor day that has since aged out of the window resumes at the first day still inside it.
   let index = start ? days.findIndex((d) => d >= start.d) : -1;
-  if (index < 0) return { exclusions, exclusionsNext: null, exclusionsIncomplete: false, warnings };
+  if (index < 0) return { items, next: null, incomplete: false, warnings };
   let kvCursor = days[index] === start.d ? start.c : '';
   let calls = 0;
   try {
-    while (index < days.length && exclusions.length < q.size) {
-      if (calls++ >= EXCLUSION_LIST_CALLS) break;
-      const prefix = `${EXCLUSION_PREFIX}${days[index]}:${q.account === 'all' ? '' : `${q.account}:`}`;
-      const page = await kv.list({ prefix, limit: q.size - exclusions.length, ...(kvCursor ? { cursor: kvCursor } : {}) });
+    while (index < days.length && items.length < q.size) {
+      if (calls++ >= DAY_LIST_CALLS) break;
+      const page = await kv.list({ prefix: `${prefix}${days[index]}:${q.account === 'all' ? '' : `${q.account}:`}`, limit: q.size - items.length, ...(kvCursor ? { cursor: kvCursor } : {}) });
       for (const key of page.keys || []) {
-        const item = exclusionItem(key);
+        const item = itemOf(key);
         if (!item) { complete = false; continue; }
         if (item.time < floor || item.time >= q.to) continue;
-        exclusions.push(item);
+        items.push(item);
       }
       if (page.list_complete === false && page.cursor) kvCursor = page.cursor;
       else {
@@ -79,12 +82,19 @@ export async function listExclusions(kv, q, floor) {
       }
     }
   } catch (_) {
-    return { exclusions: null, exclusionsNext: null, exclusionsIncomplete: true, warnings: ['Exclusion records could not be listed; treat the exclusion list as incomplete and retry.'] };
+    return { items: null, next: null, incomplete: true, warnings: [`${label} records could not be listed; treat the ${label.toLowerCase()} list as incomplete and retry.`] };
   }
-  if (!complete) warnings.push('Some exclusion records could not be read; treat the exclusion list as incomplete.');
-  const exclusionsNext = index < days.length ? encodeExclusionCursor(days[index], kvCursor) : null;
-  // Incomplete means records are missing that paging will not return; more pages are announced by exclusionsNext alone.
-  return { exclusions, exclusionsNext, exclusionsIncomplete: !complete, warnings };
+  if (!complete) warnings.push(`Some ${label.toLowerCase()} records could not be read; treat the ${label.toLowerCase()} list as incomplete.`);
+  // Incomplete means records are missing that paging will not return; more pages are announced by next alone.
+  return { items, next: index < days.length ? encodeDayCursor(days[index], kvCursor) : null, incomplete: !complete, warnings };
+}
+export async function listExclusions(kv, q, floor) {
+  const { items, next, incomplete, warnings } = await listByDay(kv, q, floor, { prefix: EXCLUSION_PREFIX, cursor: q.exclusionsCursor, itemOf: exclusionItem, label: 'Exclusion' });
+  return { exclusions: items, exclusionsNext: next, exclusionsIncomplete: incomplete, warnings };
+}
+export async function listFollowUps(kv, q, floor) {
+  const { items, next, incomplete, warnings } = await listByDay(kv, q, floor, { prefix: FOLLOW_UP_PREFIX, cursor: q.followUpsCursor, itemOf: followUpItem, label: 'Follow-up' });
+  return { followUps: items, followUpsNext: next, followUpsIncomplete: incomplete, warnings };
 }
 const nullable = value => text(value) || null;
 function numberOrNull(value) { return value === '' || value === null || value === undefined ? null : Number.isFinite(Number(value)) ? Number(value) : null; }
@@ -113,8 +123,8 @@ export async function handler(event) {
   try { q = exportQuery(event.queryStringParameters); } catch (error) { return reply(400, { ok: false, error: error.message }); }
   const env = event.env || {};
   const dateField = env.QA_EXPORT_CREATED_TIME_FIELD;
-  const withCases = q.part !== 'exclusions';
-  const withExclusions = q.part !== 'cases';
+  const withCases = q.part === 'all' || q.part === 'cases';
+  const withLists = q.part === 'all';
   if (withCases && (!dateField || !TABLE_CUSTOMER_APPROACHING)) return reply(503, { ok: false, error: 'Export table/date field is not configured.' });
   const key = JSON.stringify([env.LARK_BASE_APP_TOKEN, TABLE_CUSTOMER_APPROACHING, env.LARK_TABLE_BONUS_CLAIM_LOG, dateField, q]);
   const cached = cache.get(key);
@@ -125,11 +135,11 @@ export async function handler(event) {
   const kv = env.UNKNOWN_TICKS;
   try {
     const floor = Math.max(q.from, Date.now() - RETENTION_MS);
-    // Exclusion-only pages are KV reads only: no Lark traffic, so no lease.
+    // Exclusion-only and follow-up-only pages are KV reads only: no Lark traffic, so no lease.
     if (!withCases) {
-      const excl = await listExclusions(kv, q, floor);
-      const body = { ok: true, ...excl, retentionDays: 45 };
-      if (!excl.exclusionsIncomplete) {
+      const list = q.part === 'followUps' ? await listFollowUps(kv, q, floor) : await listExclusions(kv, q, floor);
+      const body = { ok: true, ...list, retentionDays: 45 };
+      if (!(list.exclusionsIncomplete || list.followUpsIncomplete)) {
         if (cache.size >= 8) cache.delete(cache.keys().next().value);
         cache.set(key, { at: Date.now(), body });
       }
@@ -188,11 +198,15 @@ export async function handler(event) {
     } catch (_) { /* Keep the case export available when inquiry metadata cannot load. */ }
     const body = { ok: true, rows, next: page.next || null, warnings: CASE_FIELDS.filter(f => !names.has(f)).map(f => `Missing field: ${f}`), retentionDays: 45,
       inquiryOptions, ...(inquiryOptions === null ? { inquiryOptionsError: true } : {}) };
-    if (withExclusions) {
+    if (withLists) {
       // Chats deliberately kept out of the CA table (Non-VVIP / No ID); paged separately with exclusionsCursor.
       const { warnings, ...excl } = await listExclusions(kv, q, floor);
       Object.assign(body, excl);
       body.warnings.push(...warnings);
+      // Ticket follow-up chats need no case either; paged separately with followUpsCursor.
+      const { warnings: followUpWarnings, ...followUps } = await listFollowUps(kv, q, floor);
+      Object.assign(body, followUps);
+      body.warnings.push(...followUpWarnings);
     }
     if (cache.size >= 8) cache.delete(cache.keys().next().value);
     cache.set(key, { at: Date.now(), body });
