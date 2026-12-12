@@ -90,6 +90,8 @@ Training usernames/record IDs and read-only/preview requests are guarded before 
 
 Owner decision: confirmed Non-VVIP chats and Unknown-player (no ID) chats are not stored in Customer Approaching. This replaces the "retain Non-VVIP cases" and "Customer Gave ID = No" points under Decisions above.
 
+Owner decision (12 December 2026): SentryAI reads Customer Approaching data from `GET /qa-export` only. Do not add database views or other read paths.
+
 **How to read it.** Same endpoint and key as the cases: `GET /qa-export` with header `x-export-key`. There is no database or view in this repository. `part=exclusions` returns only the exclusion list (KV reads, no Lark traffic); `part=cases` returns only the cases; without `part` both are returned.
 
 | `exclusions` item | Meaning |
@@ -103,8 +105,7 @@ Owner decision: confirmed Non-VVIP chats and Unknown-player (no ID) chats are no
 | time | First exclusion of the chat, epoch milliseconds. Filtered by `from`/`to` (Malaysia days) and `account` |
 
 - `exclusionsNext`: send it back as `exclusionsCursor` until it is null, even when a page is empty.
-- `exclusionsComplete`: true only on the last page, when every record on it was readable.
-- `exclusionsError: true`: the list could not be read, or a record on this page was damaged. `exclusions` is null when nothing could be read; it is never a silent empty list. Retry the range.
+- `exclusionsIncomplete`: always present. true means records are missing from this page that paging will not return (the list could not be read, was cut short, or a record was damaged): send the same request again. `exclusions` is null when nothing could be read; it is never a silent empty list. More pages to read are announced by `exclusionsNext` alone.
 - If a chat is both in `rows` and in `exclusions`, the case wins (KV can lag by about a minute).
 - `doubleBonusAck` (each case): the stored value of Agent Acknowledgment For Double Bonus, null if empty or the field is missing.
 - `inquiryOptions` (top level, with the cases): current Inquiry option names exactly as in Lark, cached for 10 seconds. On a load failure it is null and `inquiryOptionsError` is true.
@@ -113,7 +114,7 @@ Owner decision: confirmed Non-VVIP chats and Unknown-player (no ID) chats are no
 - The widget sends `forceVip: false` on a normal lookup. On a confirmed no-match it ticks Unknown; `/unknown-tick` removes the chat's case row and the agent's blank leftover rows for that chat, then writes the exclusion. A widget that has not been refreshed sends no `forceVip`, and its Non-VVIP rows are kept as before.
 - A chat with a claimed bonus (claim log, released amount, or the widget's claim state) keeps its row as before and gets no exclusion. So does a row that could not be deleted, or that belongs to another agent.
 - P&L unavailable (`VIP Status = Unknown`), Force lookup and VVIP matches keep the row and delete any exclusion of the chat. Unticking Unknown deletes it too.
-- KV binding `UNKNOWN_TICKS`: key `excl:{YYYYMMDD MYT}:{lc1|lc2}:{threadId | c-chatId}`, metadata only, expiring 45 days after the first exclusion. `exclref:{threadId | c-chatId}` points to it so a chat keeps one key. The per-agent `t:` tick is still written. Nothing is written when the LiveChat account is unknown (the response warns). `/qa-retention` leaves these keys to their expiry.
+- KV binding `UNKNOWN_TICKS`: key `excl:{YYYYMMDD MYT}:{lc1|lc2}:{threadId | c-chatId}`, metadata only, expiring 45 days after the first exclusion. `exclref:{threadId | c-chatId}` points to it so a chat keeps one key. The per-agent `t:` tick is still written. Nothing is written when the LiveChat account is unknown (the response warns). `/qa-retention` leaves these keys to their expiry and lists only its own key prefixes, so they cannot use up the maintenance run's page budget.
 - One chat's ticks are sent one after another, a lookup waits for a removal still running, and a lost answer is repeated once.
 - The QA scan, chat check, crosscheck, the agent's unrecorded list and stale records treat an excluded chat as intentionally not logged.
 - Rows written before this release are not removed or converted.
