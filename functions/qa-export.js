@@ -3,6 +3,7 @@ import { adapt } from './_lib/adapt.js';
 import { listFields, getFieldOptionMap, searchPage, runAsBackgroundCall as runWithRequestStart, TABLE_CUSTOMER_APPROACHING } from './_lib/lark.js';
 import { text, RETENTION_MS } from './_lib/case-context.js';
 import { CLAIM_FIELDS, claimWarningKey } from './_lib/claim-history.js';
+import { EXCLUSION_PREFIX, exclusionItem, mytDay } from './_lib/exclusions.js';
 
 const CASE_FIELDS = ['Username', 'Brand', 'Agent Name', 'Inquiry', 'Status', 'Released amount', 'Chat ID', 'Thread ID', 'LiveChat Account', 'VIP Status', 'Player Tier at Lookup', 'Customer Gave ID', 'Ticket ID', 'Agent Acknowledgment For Double Bonus'];
 const cache = new Map();
@@ -28,7 +29,58 @@ export function exportQuery(query = {}) {
   const size = query.limit === undefined ? 25 : Number(query.limit);
   if (!Number.isInteger(size) || size < 1 || size > 100) throw Error('limit must be 1–100.');
   if (String(query.cursor || '').length > 4096) throw Error('Invalid cursor.');
-  return { from, to, account, size, cursor: String(query.cursor || '') };
+  const part = query.part === undefined ? 'all' : query.part;
+  if (!['all', 'cases', 'exclusions'].includes(part)) throw Error('part must be all, cases or exclusions.');
+  const exclusionsCursor = String(query.exclusionsCursor || '');
+  if (exclusionsCursor && !decodeExclusionCursor(exclusionsCursor)) throw Error('Invalid exclusionsCursor.');
+  return { from, to, account, size, cursor: String(query.cursor || ''), part, exclusionsCursor };
+}
+
+// Exclusions (Non-VVIP / No ID chats kept out of the CA table) live in KV under excl:{YYYYMMDD MYT}:{account}:{chat}.
+// The cursor is the day being listed plus the KV cursor inside that day.
+const EXCLUSION_LIST_CALLS = 20;
+function decodeExclusionCursor(value) {
+  try {
+    const parsed = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'));
+    return /^\d{8}$/.test(parsed?.d) && typeof (parsed.c ?? '') === 'string' && String(parsed.c ?? '').length <= 2048 ? { d: parsed.d, c: parsed.c || '' } : null;
+  } catch (_) { return null; }
+}
+const encodeExclusionCursor = (d, c) => Buffer.from(JSON.stringify({ d, c: c || '' })).toString('base64url');
+export async function listExclusions(kv, q, floor) {
+  const warnings = [];
+  if (!kv) return { exclusions: null, exclusionsNext: null, exclusionsComplete: false, exclusionsError: true, warnings: ['Exclusion records are unavailable (UNKNOWN_TICKS is not bound); treat the exclusion list as incomplete.'] };
+  const days = [];
+  for (let at = floor; at < q.to; at += 86400000) days.push(mytDay(at));
+  if (days.length && mytDay(q.to - 1) !== days.at(-1)) days.push(mytDay(q.to - 1));
+  const start = q.exclusionsCursor ? decodeExclusionCursor(q.exclusionsCursor) : { d: days[0], c: '' };
+  const exclusions = [];
+  let complete = true;
+  // A cursor day that has since aged out of the window resumes at the first day still inside it.
+  let index = start ? days.findIndex((d) => d >= start.d) : -1;
+  if (index < 0) return { exclusions, exclusionsNext: null, exclusionsComplete: true, warnings };
+  let kvCursor = days[index] === start.d ? start.c : '';
+  let calls = 0;
+  try {
+    while (index < days.length && exclusions.length < q.size) {
+      if (calls++ >= EXCLUSION_LIST_CALLS) break;
+      const prefix = `${EXCLUSION_PREFIX}${days[index]}:${q.account === 'all' ? '' : `${q.account}:`}`;
+      const page = await kv.list({ prefix, limit: q.size - exclusions.length, ...(kvCursor ? { cursor: kvCursor } : {}) });
+      for (const key of page.keys || []) {
+        const item = exclusionItem(key);
+        if (!item) { complete = false; continue; }
+        if (item.time < floor || item.time >= q.to) continue;
+        exclusions.push(item);
+      }
+      if (page.list_complete === false && page.cursor) kvCursor = page.cursor;
+      else { index += 1; kvCursor = ''; }
+    }
+  } catch (_) {
+    return { exclusions: null, exclusionsNext: null, exclusionsComplete: false, exclusionsError: true, warnings: ['Exclusion records could not be listed; treat the exclusion list as incomplete and retry.'] };
+  }
+  if (!complete) warnings.push('Some exclusion records could not be read; treat the exclusion list as incomplete.');
+  const exclusionsNext = index < days.length ? encodeExclusionCursor(days[index], kvCursor) : null;
+  // Complete only on the last page, and only when every record on it was readable.
+  return { exclusions, exclusionsNext, exclusionsComplete: complete && !exclusionsNext, ...(complete ? {} : { exclusionsError: true }), warnings };
 }
 const nullable = value => text(value) || null;
 function numberOrNull(value) { return value === '' || value === null || value === undefined ? null : Number.isFinite(Number(value)) ? Number(value) : null; }
@@ -57,7 +109,9 @@ export async function handler(event) {
   try { q = exportQuery(event.queryStringParameters); } catch (error) { return reply(400, { ok: false, error: error.message }); }
   const env = event.env || {};
   const dateField = env.QA_EXPORT_CREATED_TIME_FIELD;
-  if (!dateField || !TABLE_CUSTOMER_APPROACHING) return reply(503, { ok: false, error: 'Export table/date field is not configured.' });
+  const withCases = q.part !== 'exclusions';
+  const withExclusions = q.part !== 'cases';
+  if (withCases && (!dateField || !TABLE_CUSTOMER_APPROACHING)) return reply(503, { ok: false, error: 'Export table/date field is not configured.' });
   const key = JSON.stringify([env.LARK_BASE_APP_TOKEN, TABLE_CUSTOMER_APPROACHING, env.LARK_TABLE_BONUS_CLAIM_LOG, dateField, q]);
   const cached = cache.get(key);
   if (cached && Date.now() - cached.at < 10000) return reply(200, cached.body);
@@ -66,6 +120,15 @@ export async function handler(event) {
   let lease;
   const kv = env.UNKNOWN_TICKS;
   try {
+    const floor = Math.max(q.from, Date.now() - RETENTION_MS);
+    // Exclusion-only pages are KV reads only: no Lark traffic, so no lease.
+    if (!withCases) {
+      const excl = await listExclusions(kv, q, floor);
+      const body = { ok: true, ...excl, retentionDays: 45 };
+      if (cache.size >= 8) cache.delete(cache.keys().next().value);
+      cache.set(key, { at: Date.now(), body });
+      return reply(200, body);
+    }
     // KV lease is advisory across isolates, NOT an atomic/distributed lock.
     if (kv) {
       if (await kv.get('qa-export:lease')) return reply(429, { ok: false, error: 'An export is already running.' });
@@ -76,7 +139,6 @@ export async function handler(event) {
     const names = new Set(fields.map(f => f.field_name));
     if (!fields.some(f => f.field_name === dateField && f.type === 1001)) return reply(503, { ok: false, error: 'Export needs the configured automatic Created time field.' });
     if (q.account !== 'all' && !names.has('LiveChat Account')) return reply(503, { ok: false, error: 'LiveChat Account field is missing; account-scoped export is unavailable.' });
-    const floor = Math.max(q.from, Date.now() - RETENTION_MS);
     const conditions = [
       { field_name: dateField, operator: 'isGreater', value: ['ExactDate', String(floor - 86400000)] },
       { field_name: dateField, operator: 'isLess', value: ['ExactDate', String(q.to)] },
@@ -120,6 +182,12 @@ export async function handler(event) {
     } catch (_) { /* Keep the case export available when inquiry metadata cannot load. */ }
     const body = { ok: true, rows, next: page.next || null, warnings: CASE_FIELDS.filter(f => !names.has(f)).map(f => `Missing field: ${f}`), retentionDays: 45,
       inquiryOptions, ...(inquiryOptions === null ? { inquiryOptionsError: true } : {}) };
+    if (withExclusions) {
+      // Chats deliberately kept out of the CA table (Non-VVIP / No ID); paged separately with exclusionsCursor.
+      const { warnings, ...excl } = await listExclusions(kv, q, floor);
+      Object.assign(body, excl);
+      body.warnings.push(...warnings);
+    }
     if (cache.size >= 8) cache.delete(cache.keys().next().value);
     cache.set(key, { at: Date.now(), body });
     return reply(200, body);

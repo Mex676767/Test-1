@@ -1,4 +1,5 @@
 import { adapt } from "./_lib/adapt.js";
+import { chatExclusion, exclusionItem, EXCLUSION_PREFIX } from "./_lib/exclusions.js";
 import { LIVECHAT_ACCOUNTS } from "./_lib/livechat.js";
 import { identifyAgent } from "./_lib/livechat-identity.js";
 import { searchPage, searchRecords, searchAllRecords, createRecord, toDisplay, TABLE_CUSTOMER_APPROACHING, TABLE_UNRECORDED, TABLE_AGENT_LOGINS } from "./_lib/lark.js";
@@ -157,7 +158,10 @@ export async function handler(event) {
       const claimed = kv ? await kv.list({ prefix: `claim:${threadId}:`, limit: 100 }) : { keys: [] };
       const claims = claimed.keys.map((key) => key.metadata).filter((meta) => meta && meta.agent);
       const claimsSince = kv ? Number(await kv.get("meta:claims-since")) || 0 : 0;
-      return reply(200, { ok: true, rows, ticks, claims, tracking: { configured: Boolean(kv), since, claimsSince } });
+      // Non-VVIP / No-ID chats are kept out of the CA table on purpose and have a KV exclusion record instead.
+      const excluded = kv ? await chatExclusion(kv, { threadId }) : null;
+      const exclusion = excluded?.source === "exclusion" ? { reason: excluded.reason, agent: excluded.agent, account: excluded.account, time: excluded.time } : null;
+      return reply(200, { ok: true, rows, ticks, claims, ...(exclusion ? { exclusion } : {}), tracking: { configured: Boolean(kv), since, claimsSince } });
     }
 
     if (body.step === "lastusername") {
@@ -178,6 +182,14 @@ export async function handler(event) {
       const ticks = listed.keys.map((key) => key.metadata).filter((meta) => meta && meta.agent);
       const since = Number(await kv.get("meta:since")) || 0;
       return reply(200, { ok: true, configured: true, ticks, next: listed.list_complete ? "" : clean(listed.cursor), since });
+    }
+
+    if (body.step === "exclusions") {
+      const kv = event.env?.UNKNOWN_TICKS;
+      if (!kv) return reply(200, { ok: true, configured: false, exclusions: [], next: "" });
+      const listed = await kv.list({ prefix: EXCLUSION_PREFIX, limit: 1000, ...(clean(body.cursor) ? { cursor: clean(body.cursor) } : {}) });
+      const exclusions = listed.keys.map(exclusionItem).filter(Boolean);
+      return reply(200, { ok: true, configured: true, exclusions, next: listed.list_complete ? "" : clean(listed.cursor) });
     }
 
     if (body.step === "agents") {
@@ -234,10 +246,14 @@ export async function handler(event) {
     if (body.step === "write") {
       const entries = Array.isArray(body.entries) ? body.entries.slice(0, 25) : [];
       let created = 0;
+      let skippedExcluded = 0;
       const failed = [];
+      const kv = event.env?.UNKNOWN_TICKS;
       for (const entry of entries) {
         const email = clean(entry.email).toLowerCase();
         if (!clean(entry.threadId) || !email) { failed.push({ threadId: entry.threadId, error: "threadId and email are required" }); continue; }
+        // An excluded (Non-VVIP / No ID) or Unknown-ticked chat never becomes a Needs-attention row.
+        if (await chatExclusion(kv, { threadId: clean(entry.threadId), chatId: clean(entry.chatId) })) { skippedExcluded += 1; continue; }
         try {
           await createRecord(TABLE_UNRECORDED, {
             [UNREC.thread]: clean(entry.threadId), [UNREC.chat]: clean(entry.chatId), [UNREC.account]: clean(entry.account), [UNREC.email]: email,
@@ -248,7 +264,7 @@ export async function handler(event) {
           failed.push({ threadId: entry.threadId, error: error.message });
         }
       }
-      return reply(200, { ok: true, created, failed });
+      return reply(200, { ok: true, created, failed, ...(skippedExcluded ? { skippedExcluded } : {}) });
     }
 
     return reply(400, { ok: false, error: "Unknown step" });
