@@ -46,7 +46,18 @@ const TICKET_UPLOAD_TIMEOUT_MS = 30_000;
 
 const DEFAULT_RETRY_AFTER_S = 20;
 const rateLimitedUntil = new Map();
-export function resetTicketRateLimit() { rateLimitedUntil.clear(); }
+const allowances = new Map();
+export function resetTicketRateLimit() { rateLimitedUntil.clear(); allowances.clear(); }
+// What the ticket system last said is left of this clock minute for the key a read would use; null if it did not say.
+export function ticketAllowance(env, path) {
+  const seen = allowances.get(config(env, { reads: true, path }).apiKey);
+  return seen && seen.minute === Math.floor(Date.now() / 60_000) ? { limit: seen.limit, remaining: seen.remaining } : null;
+}
+function noteAllowance(apiKey, response) {
+  const read = (name) => { const value = response.headers?.get?.(name); return value == null || value === "" ? NaN : Number(value); };
+  const limit = read("x-rate-limit"), remaining = read("x-rate-limit-remaining");
+  if (limit > 0 && remaining >= 0) allowances.set(apiKey, { limit, remaining, minute: Math.floor(Date.now() / 60_000) });
+}
 
 function busyError(seconds) {
   const wait = Math.max(1, Math.ceil(seconds));
@@ -88,6 +99,7 @@ export async function ticketRequest(env, path, options = {}) {
     throw error;
   }
 
+  noteAllowance(apiKey, response);
   if (response.status === 429) {
     const seconds = Number(response.headers?.get?.("retry-after"));
     const wait = Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 120) : DEFAULT_RETRY_AFTER_S;

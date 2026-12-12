@@ -6,7 +6,8 @@ import { isTrainingWrite, isTrainingRecord } from './_lib/training.js';
 import { persistClaimHistory } from './_lib/claim-history.js';
 import { IMAGE_KEY } from './_lib/ticket-images.js';
 
-// Listed one prefix at a time: the store also holds exclusion records (excl:, exclref:) that expire by themselves, and
+// Listed one prefix at a time: the store also holds exclusion records (excl:, exclref:) and ticket follow-ups
+// (followup:, followupref:) that expire by themselves, and
 // walking through those could use up the maintenance run's page budget before the keys below are reached.
 const LOG_PREFIXES = ['t:', 'claim:', 'blast-audit:', 'qa-ticket-link:', 'qa-claim-warning:', 'qa-claim-pending:'];
 async function nextLogPage(kv, cursor) {
