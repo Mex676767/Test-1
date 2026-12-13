@@ -29,49 +29,56 @@
     "provider": "JL",
     "type": "A",
     "familiar": true,
-    "icon": "icons/tc/super-ace.jpg"
+    "icon": "icons/tc/super-ace.jpg",
+    "hd": "hd/tc/super-ace.jpg"
    },
    {
     "name": "Fortune Garuda 1000",
     "provider": "JL",
     "type": "W",
     "familiar": false,
-    "icon": "icons/tc/fortune-garuda-1000.jpg"
+    "icon": "icons/tc/fortune-garuda-1000.jpg",
+    "hd": "hd/tc/fortune-garuda-1000.jpg"
    },
    {
     "name": "Legacy of Kong Maxways",
     "provider": "SG",
     "type": "W",
     "familiar": true,
-    "icon": "icons/tc/legacy-of-kong-maxways.jpg"
+    "icon": "icons/tc/legacy-of-kong-maxways.jpg",
+    "hd": "hd/tc/legacy-of-kong-maxways.jpg"
    },
    {
     "name": "Circus Joker 4096",
     "provider": "JL",
     "type": "W",
     "familiar": false,
-    "icon": "icons/tc/circus-joker-4096.jpg"
+    "icon": "icons/tc/circus-joker-4096.jpg",
+    "hd": "hd/tc/circus-joker-4096.jpg"
    },
    {
     "name": "Mahjong Wins 3 Black Scatter",
     "provider": "PP",
     "type": "M",
     "familiar": true,
-    "icon": "icons/tc/mahjong-wins-3-black-scatter.jpg"
+    "icon": "icons/tc/mahjong-wins-3-black-scatter.jpg",
+    "hd": "hd/tc/mahjong-wins-3-black-scatter.jpg"
    },
    {
     "name": "Fortune Garuda 500",
     "provider": "JL",
     "type": "W",
     "familiar": false,
-    "icon": "icons/tc/fortune-garuda-500.jpg"
+    "icon": "icons/tc/fortune-garuda-500.jpg",
+    "hd": "hd/tc/fortune-garuda-500.jpg"
    },
    {
     "name": "Gold Mine Express",
     "provider": "JL",
     "type": "C",
     "familiar": true,
-    "icon": "icons/tc/gold-mine-express.jpg"
+    "icon": "icons/tc/gold-mine-express.jpg",
+    "hd": "hd/tc/gold-mine-express.jpg"
    },
    {
     "name": "Dolphin Reef",
@@ -85,7 +92,8 @@
     "provider": "JL",
     "type": "R",
     "familiar": false,
-    "icon": "icons/tc/fortune-gems-2.jpg"
+    "icon": "icons/tc/fortune-gems-2.jpg",
+    "hd": "hd/tc/fortune-gems-2.jpg"
    },
    {
     "name": "Dragon Gems 500",
@@ -106,7 +114,8 @@
     "provider": "JL",
     "type": "A",
     "familiar": true,
-    "icon": "icons/tc/super-ace-deluxe.jpg"
+    "icon": "icons/tc/super-ace-deluxe.jpg",
+    "hd": "hd/tc/super-ace-deluxe.jpg"
    },
    {
     "name": "Sugar Teddy 1000",
@@ -134,42 +143,48 @@
     "provider": "JL",
     "type": "W",
     "familiar": false,
-    "icon": "icons/tc/pirate-queen-2.jpg"
+    "icon": "icons/tc/pirate-queen-2.jpg",
+    "hd": "hd/tc/pirate-queen-2.jpg"
    },
    {
     "name": "Boxing King",
     "provider": "JL",
     "type": "W",
     "familiar": false,
-    "icon": "icons/tc/boxing-king.jpg"
+    "icon": "icons/tc/boxing-king.jpg",
+    "hd": "hd/tc/boxing-king.jpg"
    },
    {
     "name": "Fortune Garuda 500 Jackpot",
     "provider": "JL",
     "type": "J",
     "familiar": false,
-    "icon": "icons/tc/fortune-garuda-500-jackpot.jpg"
+    "icon": "icons/tc/fortune-garuda-500-jackpot.jpg",
+    "hd": "hd/tc/fortune-garuda-500-jackpot.jpg"
    },
    {
     "name": "Mahjong Wins 2",
     "provider": "PP",
     "type": "M",
     "familiar": true,
-    "icon": "icons/tc/mahjong-wins-2.jpg"
+    "icon": "icons/tc/mahjong-wins-2.jpg",
+    "hd": "hd/tc/mahjong-wins-2.jpg"
    },
    {
     "name": "Cash God X4096",
     "provider": "VA",
     "type": "W",
     "familiar": false,
-    "icon": "icons/tc/cash-god-x4096.jpg"
+    "icon": "icons/tc/cash-god-x4096.jpg",
+    "hd": "hd/tc/cash-god-x4096.jpg"
    },
    {
     "name": "Fortune Gems 3",
     "provider": "JL",
     "type": "R",
     "familiar": false,
-    "icon": "icons/tc/fortune-gems-3.jpg"
+    "icon": "icons/tc/fortune-gems-3.jpg",
+    "hd": "hd/tc/fortune-gems-3.jpg"
    },
    {
     "name": "Frill Wanted",
@@ -190,7 +205,8 @@
     "provider": "JL",
     "type": "W",
     "familiar": false,
-    "icon": "icons/tc/golden-empire.jpg"
+    "icon": "icons/tc/golden-empire.jpg",
+    "hd": "hd/tc/golden-empire.jpg"
    },
    {
     "name": "Highway Kings JP",
@@ -218,14 +234,16 @@
     "provider": "PP",
     "type": "S",
     "familiar": false,
-    "icon": "icons/tc/gates-of-olympus-1000.jpg"
+    "icon": "icons/tc/gates-of-olympus-1000.jpg",
+    "hd": "hd/tc/gates-of-olympus-1000.jpg"
    },
    {
     "name": "Gates of Olympus Super Scatter",
     "provider": "PP",
     "type": "S",
     "familiar": true,
-    "icon": "icons/tc/gates-of-olympus-super-scatter.jpg"
+    "icon": "icons/tc/gates-of-olympus-super-scatter.jpg",
+    "hd": "hd/tc/gates-of-olympus-super-scatter.jpg"
    },
    {
     "name": "Adventure to the West",
@@ -267,7 +285,8 @@
     "provider": "FC",
     "type": "S",
     "familiar": false,
-    "icon": "icons/tc/super-elements-2.jpg"
+    "icon": "icons/tc/super-elements-2.jpg",
+    "hd": "hd/tc/super-elements-2.jpg"
    },
    {
     "name": "Great Blue",
@@ -351,7 +370,8 @@
     "provider": "PP",
     "type": "S",
     "familiar": false,
-    "icon": "icons/tc/sugar-rush-1000.jpg"
+    "icon": "icons/tc/sugar-rush-1000.jpg",
+    "hd": "hd/tc/sugar-rush-1000.jpg"
    },
    {
     "name": "Queen of Inca 2",
@@ -638,7 +658,8 @@
     "provider": "PP",
     "type": "R",
     "familiar": false,
-    "icon": "icons/tc/triple-tigers.jpg"
+    "icon": "icons/tc/triple-tigers.jpg",
+    "hd": "hd/tc/triple-tigers.jpg"
    },
    {
     "name": "Fiery Sevens Exclusive",

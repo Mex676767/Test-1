@@ -32,6 +32,14 @@ test('every game has a known type and an icon file that exists', () => {
   }
 });
 
+test('1080p pictures exist, are 1920 x 1080, and the Image button copies them', () => {
+  const jpegSize = (buf) => { for (let i = 2; i < buf.length;) { const m = buf[i + 1], len = buf.readUInt16BE(i + 2); if (m >= 0xc0 && m <= 0xc2) return [buf.readUInt16BE(i + 7), buf.readUInt16BE(i + 5)]; i += 2 + len; } return null; };
+  const hd = data.groups.TC.filter((g) => g.hd);
+  assert.ok(hd.length >= 21, `${hd.length} games with a 1080p picture`);
+  for (const g of hd) assert.deepEqual(jpegSize(fs.readFileSync(path.join(dir, g.hd))), [1920, 1080], g.name);
+  assert.match(source, /im\.src='game-tips\/'\+\(g\.hd\|\|g\.icon\)/);
+});
+
 test('no two games share an icon file', () => {
   for (const brand of ['TC', 'Zyra']) {
     const icons = data.groups[brand].map((g) => g.icon);
