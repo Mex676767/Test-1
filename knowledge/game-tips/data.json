@@ -1,0 +1,1148 @@
+{
+ "providers": {
+  "JL": "JILI",
+  "PP": "Pragmatic Play",
+  "SG": "Spadegaming",
+  "L365": "Lucky365",
+  "FC": "FA CHAI",
+  "JDB": "JDB",
+  "NS": "Nextspin",
+  "BNG": "BNG",
+  "PT": "Playtech",
+  "YB": "Yellow Bat",
+  "VX": "VertexPlay",
+  "VA": "Victory Ark",
+  "HG": "HooRay Gaming",
+  "FS": "Fastspin",
+  "AMG": "Amigo Gaming",
+  "MW": "Mega Win",
+  "FG": "Funky Games",
+  "PG": "PG Soft",
+  "ACEWIN": "AceWin",
+  "AA": "",
+  "MA": ""
+ },
+ "groups": {
+  "TC": [
+   {
+    "name": "Super Ace",
+    "provider": "JL",
+    "type": "A",
+    "familiar": true,
+    "icon": "icons/tc/super-ace.jpg"
+   },
+   {
+    "name": "Fortune Garuda 1000",
+    "provider": "JL",
+    "type": "W",
+    "familiar": false,
+    "icon": "icons/tc/fortune-garuda-1000.jpg"
+   },
+   {
+    "name": "Legacy of Kong Maxways",
+    "provider": "SG",
+    "type": "W",
+    "familiar": true,
+    "icon": "icons/tc/legacy-of-kong-maxways.jpg"
+   },
+   {
+    "name": "Circus Joker 4096",
+    "provider": "JL",
+    "type": "W",
+    "familiar": false,
+    "icon": "icons/tc/circus-joker-4096.jpg"
+   },
+   {
+    "name": "Mahjong Wins 3 Black Scatter",
+    "provider": "PP",
+    "type": "M",
+    "familiar": true,
+    "icon": "icons/tc/mahjong-wins-3-black-scatter.jpg"
+   },
+   {
+    "name": "Fortune Garuda 500",
+    "provider": "JL",
+    "type": "W",
+    "familiar": false,
+    "icon": "icons/tc/fortune-garuda-500.jpg"
+   },
+   {
+    "name": "Gold Mine Express",
+    "provider": "JL",
+    "type": "C",
+    "familiar": true,
+    "icon": "icons/tc/gold-mine-express.jpg"
+   },
+   {
+    "name": "Dolphin Reef",
+    "provider": "L365",
+    "type": "W",
+    "familiar": false,
+    "icon": "icons/tc/dolphin-reef.jpg"
+   },
+   {
+    "name": "Fortune Gems 2",
+    "provider": "JL",
+    "type": "R",
+    "familiar": false,
+    "icon": "icons/tc/fortune-gems-2.jpg"
+   },
+   {
+    "name": "Dragon Gems 500",
+    "provider": "YB",
+    "type": "R",
+    "familiar": false,
+    "icon": "icons/tc/dragon-gems-500.jpg"
+   },
+   {
+    "name": "Golden Mahjong",
+    "provider": "VX",
+    "type": "M",
+    "familiar": false,
+    "icon": "icons/tc/golden-mahjong.jpg"
+   },
+   {
+    "name": "Super Ace Deluxe",
+    "provider": "JL",
+    "type": "A",
+    "familiar": true,
+    "icon": "icons/tc/super-ace-deluxe.jpg"
+   },
+   {
+    "name": "Sugar Teddy 1000",
+    "provider": "BNG",
+    "type": "S",
+    "familiar": false,
+    "icon": "icons/tc/sugar-teddy-1000.jpg"
+   },
+   {
+    "name": "Mahjong Hit",
+    "provider": "MW",
+    "type": "M",
+    "familiar": false,
+    "icon": "icons/tc/mahjong-hit.jpg"
+   },
+   {
+    "name": "Clover Coins 3x3",
+    "provider": "JL",
+    "type": "C",
+    "familiar": false,
+    "icon": "icons/tc/clover-coins-3x3.jpg"
+   },
+   {
+    "name": "Pirate Queen 2",
+    "provider": "JL",
+    "type": "W",
+    "familiar": false,
+    "icon": "icons/tc/pirate-queen-2.jpg"
+   },
+   {
+    "name": "Boxing King",
+    "provider": "JL",
+    "type": "W",
+    "familiar": false,
+    "icon": "icons/tc/boxing-king.jpg"
+   },
+   {
+    "name": "Fortune Garuda 500 Jackpot",
+    "provider": "JL",
+    "type": "J",
+    "familiar": false,
+    "icon": "icons/tc/fortune-garuda-500-jackpot.jpg"
+   },
+   {
+    "name": "Mahjong Wins 2",
+    "provider": "PP",
+    "type": "M",
+    "familiar": true,
+    "icon": "icons/tc/mahjong-wins-2.jpg"
+   },
+   {
+    "name": "Cash God X4096",
+    "provider": "VA",
+    "type": "W",
+    "familiar": false,
+    "icon": "icons/tc/cash-god-x4096.jpg"
+   },
+   {
+    "name": "Fortune Gems 3",
+    "provider": "JL",
+    "type": "R",
+    "familiar": false,
+    "icon": "icons/tc/fortune-gems-3.jpg"
+   },
+   {
+    "name": "Frill Wanted",
+    "provider": "HG",
+    "type": "W",
+    "familiar": false,
+    "icon": "icons/tc/frill-wanted.jpg"
+   },
+   {
+    "name": "Fortune Coins Unlimited",
+    "provider": "JL",
+    "type": "C",
+    "familiar": false,
+    "icon": "icons/tc/fortune-coins-unlimited.jpg"
+   },
+   {
+    "name": "Golden Empire",
+    "provider": "JL",
+    "type": "W",
+    "familiar": false,
+    "icon": "icons/tc/golden-empire.jpg"
+   },
+   {
+    "name": "Highway Kings JP",
+    "provider": "L365",
+    "type": "J",
+    "familiar": false,
+    "icon": "icons/tc/highway-kings-jp.jpg"
+   },
+   {
+    "name": "3 Super Ace",
+    "provider": "JL",
+    "type": "A",
+    "familiar": false,
+    "icon": "icons/tc/3-super-ace.jpg"
+   },
+   {
+    "name": "Fortune Coins 2",
+    "provider": "JL",
+    "type": "C",
+    "familiar": false,
+    "icon": "icons/tc/fortune-coins-2.jpg"
+   },
+   {
+    "name": "Gates of Olympus 1000",
+    "provider": "PP",
+    "type": "S",
+    "familiar": false,
+    "icon": "icons/tc/gates-of-olympus-1000.jpg"
+   },
+   {
+    "name": "Gates of Olympus Super Scatter",
+    "provider": "PP",
+    "type": "S",
+    "familiar": true,
+    "icon": "icons/tc/gates-of-olympus-super-scatter.jpg"
+   },
+   {
+    "name": "Adventure to the West",
+    "provider": "FS",
+    "type": "W",
+    "familiar": false,
+    "icon": "icons/tc/adventure-to-the-west.jpg"
+   },
+   {
+    "name": "Super Ace II",
+    "provider": "JL",
+    "type": "A",
+    "familiar": false,
+    "icon": "icons/tc/super-ace-ii.jpg"
+   },
+   {
+    "name": "Double Ace Multi X",
+    "provider": "VX",
+    "type": "A",
+    "familiar": false,
+    "icon": "icons/tc/double-ace-multi-x.jpg"
+   },
+   {
+    "name": "Archer",
+    "provider": "PT",
+    "type": "W",
+    "familiar": false,
+    "icon": "icons/tc/archer.jpg"
+   },
+   {
+    "name": "Super Ace Speed",
+    "provider": "JL",
+    "type": "A",
+    "familiar": false,
+    "icon": "icons/tc/super-ace-speed.jpg"
+   },
+   {
+    "name": "Super Elements 2",
+    "provider": "FC",
+    "type": "S",
+    "familiar": false,
+    "icon": "icons/tc/super-elements-2.jpg"
+   },
+   {
+    "name": "Great Blue",
+    "provider": "L365",
+    "type": "W",
+    "familiar": false,
+    "icon": "icons/tc/great-blue.jpg"
+   },
+   {
+    "name": "Chinese New Year Moreways",
+    "provider": "FC",
+    "type": "W",
+    "familiar": false,
+    "icon": "icons/tc/chinese-new-year-moreways.jpg"
+   },
+   {
+    "name": "Party Ape",
+    "provider": "JL",
+    "type": "W",
+    "familiar": false,
+    "icon": "icons/tc/party-ape.jpg"
+   },
+   {
+    "name": "Mahjong Hit+",
+    "provider": "MW",
+    "type": "M",
+    "familiar": false,
+    "icon": "icons/tc/mahjong-hit.jpg"
+   },
+   {
+    "name": "Jin Qian Wa",
+    "provider": "MA",
+    "type": "W",
+    "familiar": false,
+    "icon": "icons/tc/jin-qian-wa.jpg"
+   },
+   {
+    "name": "Poker Win",
+    "provider": "FC",
+    "type": "A",
+    "familiar": false,
+    "icon": "icons/tc/poker-win.jpg"
+   },
+   {
+    "name": "Fortune Gems 500",
+    "provider": "JL",
+    "type": "R",
+    "familiar": false,
+    "icon": "icons/tc/fortune-gems-500.jpg"
+   },
+   {
+    "name": "X7 Hot",
+    "provider": "JL",
+    "type": "R",
+    "familiar": false,
+    "icon": "icons/tc/x7-hot.jpg"
+   },
+   {
+    "name": "Charge Buffalo Ascent",
+    "provider": "JL",
+    "type": "W",
+    "familiar": false,
+    "icon": "icons/tc/charge-buffalo-ascent.jpg"
+   },
+   {
+    "name": "Mahjong Phoenix",
+    "provider": "NS",
+    "type": "M",
+    "familiar": false,
+    "icon": "icons/tc/mahjong-phoenix.jpg"
+   },
+   {
+    "name": "Super Mahjong",
+    "provider": "JL",
+    "type": "M",
+    "familiar": false,
+    "icon": "icons/tc/super-mahjong.jpg"
+   },
+   {
+    "name": "Sugar Rush 1000",
+    "provider": "PP",
+    "type": "S",
+    "familiar": false,
+    "icon": "icons/tc/sugar-rush-1000.jpg"
+   },
+   {
+    "name": "Queen of Inca 2",
+    "provider": "FC",
+    "type": "W",
+    "familiar": true,
+    "icon": "icons/tc/queen-of-inca-2.jpg"
+   },
+   {
+    "name": "Lucky Jaguar 500",
+    "provider": "JL",
+    "type": "C",
+    "familiar": false,
+    "icon": "icons/tc/lucky-jaguar-500.jpg"
+   },
+   {
+    "name": "Fortune Gems",
+    "provider": "JL",
+    "type": "R",
+    "familiar": true,
+    "icon": "icons/tc/fortune-gems.jpg"
+   },
+   {
+    "name": "Olympus Rivals",
+    "provider": "AMG",
+    "type": "S",
+    "familiar": false,
+    "icon": "icons/tc/olympus-rivals.jpg"
+   },
+   {
+    "name": "Sweet Magic",
+    "provider": "JL",
+    "type": "S",
+    "familiar": false,
+    "icon": "icons/tc/sweet-magic.jpg"
+   },
+   {
+    "name": "Treasure Bowl Xhuge",
+    "provider": "JDB",
+    "type": "C",
+    "familiar": false,
+    "icon": "icons/tc/treasure-bowl-xhuge.jpg"
+   },
+   {
+    "name": "Charge Buffalo",
+    "provider": "JL",
+    "type": "W",
+    "familiar": false,
+    "icon": "icons/tc/charge-buffalo.jpg"
+   },
+   {
+    "name": "Royale House",
+    "provider": "SG",
+    "type": "R",
+    "familiar": false,
+    "icon": "icons/tc/royale-house.jpg"
+   },
+   {
+    "name": "Wild Coin Plunder",
+    "provider": "VX",
+    "type": "C",
+    "familiar": false,
+    "icon": "icons/tc/wild-coin-plunder.jpg"
+   },
+   {
+    "name": "Fortune Coins",
+    "provider": "JL",
+    "type": "C",
+    "familiar": false,
+    "icon": "icons/tc/fortune-coins.jpg"
+   },
+   {
+    "name": "3 Lucky Lion",
+    "provider": "JL",
+    "type": "C",
+    "familiar": false,
+    "icon": "icons/tc/3-lucky-lion.jpg"
+   },
+   {
+    "name": "Devil Fire Bonus Coin",
+    "provider": "JL",
+    "type": "C",
+    "familiar": false,
+    "icon": "icons/tc/devil-fire-bonus-coin.jpg"
+   },
+   {
+    "name": "DJ Boom Boom",
+    "provider": "FC",
+    "type": "W",
+    "familiar": true,
+    "icon": "icons/tc/dj-boom-boom.jpg"
+   },
+   {
+    "name": "Apollo",
+    "provider": "FC",
+    "type": "W",
+    "familiar": false,
+    "icon": "icons/tc/apollo.jpg"
+   },
+   {
+    "name": "Golden Empire 2",
+    "provider": "JL",
+    "type": "W",
+    "familiar": false,
+    "icon": "icons/tc/golden-empire-2.jpg"
+   },
+   {
+    "name": "3 Combo Mahjong",
+    "provider": "FG",
+    "type": "M",
+    "familiar": false,
+    "icon": "icons/tc/3-combo-mahjong.jpg"
+   },
+   {
+    "name": "Wild Ace",
+    "provider": "JL",
+    "type": "A",
+    "familiar": false,
+    "icon": "icons/tc/wild-ace.jpg"
+   },
+   {
+    "name": "Boxing King Title Match",
+    "provider": "JL",
+    "type": "W",
+    "familiar": false,
+    "icon": "icons/tc/boxing-king-title-match.jpg"
+   },
+   {
+    "name": "Magic Ace Wild Lock",
+    "provider": "JDB",
+    "type": "A",
+    "familiar": false,
+    "icon": "icons/tc/magic-ace-wild-lock.jpg"
+   },
+   {
+    "name": "Blazing Fiesta X1024",
+    "provider": "VA",
+    "type": "W",
+    "familiar": false,
+    "icon": "icons/tc/blazing-fiesta-x1024.jpg"
+   },
+   {
+    "name": "Joker Coins",
+    "provider": "JL",
+    "type": "C",
+    "familiar": false,
+    "icon": "icons/tc/joker-coins.jpg"
+   },
+   {
+    "name": "Feng Shen",
+    "provider": "JL",
+    "type": "W",
+    "familiar": false,
+    "icon": "icons/tc/feng-shen.jpg"
+   },
+   {
+    "name": "Ali Baba",
+    "provider": "JL",
+    "type": "W",
+    "familiar": false,
+    "icon": "icons/tc/ali-baba.jpg"
+   },
+   {
+    "name": "Starlight Princess 1000",
+    "provider": "PP",
+    "type": "S",
+    "familiar": false,
+    "icon": "icons/tc/starlight-princess-1000.jpg"
+   },
+   {
+    "name": "Money Bags Man 2",
+    "provider": "JDB",
+    "type": "W",
+    "familiar": false,
+    "icon": "icons/tc/money-bags-man-2.jpg"
+   },
+   {
+    "name": "Dragon Gems Wheel",
+    "provider": "YB",
+    "type": "R",
+    "familiar": false,
+    "icon": "icons/tc/dragon-gems-wheel.jpg"
+   },
+   {
+    "name": "Wild Wild West Bounty Scatter",
+    "provider": "AA",
+    "type": "S",
+    "familiar": false,
+    "icon": "icons/tc/wild-wild-west-bounty-scatter.jpg"
+   },
+   {
+    "name": "Lucky Coin Hot",
+    "provider": "JL",
+    "type": "C",
+    "familiar": false,
+    "icon": "icons/tc/lucky-coin-hot.jpg"
+   },
+   {
+    "name": "Iceland",
+    "provider": "MA",
+    "type": "W",
+    "familiar": false,
+    "icon": "icons/tc/iceland.jpg"
+   },
+   {
+    "name": "The Great Safari",
+    "provider": "FS",
+    "type": "W",
+    "familiar": false,
+    "icon": "icons/tc/the-great-safari.jpg"
+   },
+   {
+    "name": "Mahjong Wins Triple Pot",
+    "provider": "PP",
+    "type": "M",
+    "familiar": false,
+    "icon": "icons/tc/mahjong-wins-triple-pot.jpg"
+   },
+   {
+    "name": "Athena Rising 2048",
+    "provider": "VA",
+    "type": "W",
+    "familiar": false,
+    "icon": "icons/tc/athena-rising-2048.jpg"
+   },
+   {
+    "name": "Crystal 777 Deluxe",
+    "provider": "JL",
+    "type": "R",
+    "familiar": false,
+    "icon": "icons/tc/crystal-777-deluxe.jpg"
+   },
+   {
+    "name": "Aztec Treasure X1000",
+    "provider": "VA",
+    "type": "W",
+    "familiar": false,
+    "icon": "icons/tc/aztec-treasure-x1000.jpg"
+   },
+   {
+    "name": "Going Bananas",
+    "provider": "SG",
+    "type": "W",
+    "familiar": false,
+    "icon": "icons/tc/going-bananas.jpg"
+   },
+   {
+    "name": "Sugar Rush Super Scatter",
+    "provider": "PP",
+    "type": "S",
+    "familiar": false,
+    "icon": "icons/tc/sugar-rush-super-scatter.jpg"
+   },
+   {
+    "name": "Koi Trio",
+    "provider": "JDB",
+    "type": "C",
+    "familiar": false,
+    "icon": "icons/tc/koi-trio.jpg"
+   },
+   {
+    "name": "Money Pot",
+    "provider": "JL",
+    "type": "R",
+    "familiar": false,
+    "icon": "icons/tc/money-pot.jpg"
+   },
+   {
+    "name": "Royal Katt",
+    "provider": "SG",
+    "type": "W",
+    "familiar": false,
+    "icon": "icons/tc/royal-katt.jpg"
+   },
+   {
+    "name": "Wukong Moreways",
+    "provider": "FC",
+    "type": "W",
+    "familiar": false,
+    "icon": "icons/tc/wukong-moreways.jpg"
+   },
+   {
+    "name": "Triple Tigers",
+    "provider": "PP",
+    "type": "R",
+    "familiar": false,
+    "icon": "icons/tc/triple-tigers.jpg"
+   },
+   {
+    "name": "Fiery Sevens Exclusive",
+    "provider": "SG",
+    "type": "R",
+    "familiar": false,
+    "icon": "icons/tc/fiery-sevens-exclusive.jpg"
+   },
+   {
+    "name": "Triple Twister",
+    "provider": "MA",
+    "type": "R",
+    "familiar": false,
+    "icon": "icons/tc/triple-twister.jpg"
+   }
+  ],
+  "Zyra": [
+   {
+    "name": "Mahjong Wins",
+    "provider": "PP",
+    "type": "M",
+    "familiar": true,
+    "icon": "icons/zyra/mahjong-wins.jpg"
+   },
+   {
+    "name": "Gates of Olympus 1000",
+    "provider": "PP",
+    "type": "S",
+    "familiar": false,
+    "icon": "icons/zyra/gates-of-olympus-1000.jpg"
+   },
+   {
+    "name": "Dolphin Reef",
+    "provider": "L365",
+    "type": "W",
+    "familiar": false,
+    "icon": "icons/zyra/dolphin-reef.jpg"
+   },
+   {
+    "name": "Super Ace",
+    "provider": "JL",
+    "type": "A",
+    "familiar": true,
+    "icon": "icons/zyra/super-ace.jpg"
+   },
+   {
+    "name": "Mahjong Wins 2",
+    "provider": "PP",
+    "type": "M",
+    "familiar": true,
+    "icon": "icons/zyra/mahjong-wins-2.jpg"
+   },
+   {
+    "name": "Highway Kings JP",
+    "provider": "L365",
+    "type": "J",
+    "familiar": false,
+    "icon": "icons/zyra/highway-kings-jp.jpg"
+   },
+   {
+    "name": "Mahjong Coming",
+    "provider": "L365",
+    "type": "M",
+    "familiar": false,
+    "icon": "icons/zyra/mahjong-coming.jpg"
+   },
+   {
+    "name": "Gates of Olympus Super Scatter",
+    "provider": "PP",
+    "type": "S",
+    "familiar": true,
+    "icon": "icons/zyra/gates-of-olympus-super-scatter.jpg"
+   },
+   {
+    "name": "Super Acewin",
+    "provider": "ACEWIN",
+    "type": "A",
+    "familiar": false,
+    "icon": "icons/zyra/super-acewin.jpg"
+   },
+   {
+    "name": "Zeus",
+    "provider": "L365",
+    "type": "W",
+    "familiar": false,
+    "icon": "icons/zyra/zeus.jpg"
+   },
+   {
+    "name": "Great Blue",
+    "provider": "L365",
+    "type": "W",
+    "familiar": false,
+    "icon": "icons/zyra/great-blue.jpg"
+   },
+   {
+    "name": "Mahjong Ways",
+    "provider": "PG",
+    "type": "M",
+    "familiar": true,
+    "icon": "icons/zyra/mahjong-ways.jpg"
+   },
+   {
+    "name": "Mahjong Ways 2",
+    "provider": "PG",
+    "type": "M",
+    "familiar": true,
+    "icon": "icons/zyra/mahjong-ways-2.jpg"
+   },
+   {
+    "name": "Mahjong Phoenix",
+    "provider": "NS",
+    "type": "M",
+    "familiar": false,
+    "icon": "icons/zyra/mahjong-phoenix.jpg"
+   },
+   {
+    "name": "Fortune Gems",
+    "provider": "JL",
+    "type": "R",
+    "familiar": true,
+    "icon": "icons/zyra/fortune-gems.jpg"
+   },
+   {
+    "name": "Sugar Rush",
+    "provider": "PP",
+    "type": "S",
+    "familiar": false,
+    "icon": "icons/zyra/sugar-rush.jpg"
+   },
+   {
+    "name": "Starlight Princess 1000",
+    "provider": "PP",
+    "type": "S",
+    "familiar": false,
+    "icon": "icons/zyra/starlight-princess-1000.jpg"
+   },
+   {
+    "name": "Legacy of Kong Maxways",
+    "provider": "SG",
+    "type": "W",
+    "familiar": true,
+    "icon": "icons/zyra/legacy-of-kong-maxways.jpg"
+   },
+   {
+    "name": "Fortune Gems 3",
+    "provider": "JL",
+    "type": "R",
+    "familiar": false,
+    "icon": "icons/zyra/fortune-gems-3.jpg"
+   },
+   {
+    "name": "Panther Moon",
+    "provider": "L365",
+    "type": "W",
+    "familiar": false,
+    "icon": "icons/zyra/panther-moon.jpg"
+   },
+   {
+    "name": "Hot Shot",
+    "provider": "ACEWIN",
+    "type": "R",
+    "familiar": false,
+    "icon": "icons/zyra/hot-shot.jpg"
+   },
+   {
+    "name": "Charge Buffalo Ascent",
+    "provider": "JL",
+    "type": "W",
+    "familiar": false,
+    "icon": "icons/zyra/charge-buffalo-ascent.jpg"
+   },
+   {
+    "name": "Trees of Treasure",
+    "provider": "PP",
+    "type": "W",
+    "familiar": false,
+    "icon": "icons/zyra/trees-of-treasure.jpg"
+   },
+   {
+    "name": "Gates of Olympus",
+    "provider": "PP",
+    "type": "S",
+    "familiar": true,
+    "icon": "icons/zyra/gates-of-olympus.jpg"
+   },
+   {
+    "name": "Mahjong Wins - Gong Xi Fa Cai",
+    "provider": "PP",
+    "type": "M",
+    "familiar": false,
+    "icon": "icons/zyra/mahjong-wins-gong-xi-fa-cai.jpg"
+   },
+   {
+    "name": "Money Coming Expand Bets",
+    "provider": "JL",
+    "type": "R",
+    "familiar": false,
+    "icon": "icons/zyra/money-coming-expand-bets.jpg"
+   },
+   {
+    "name": "Super Ace Deluxe",
+    "provider": "JL",
+    "type": "A",
+    "familiar": true,
+    "icon": "icons/zyra/super-ace-deluxe.jpg"
+   },
+   {
+    "name": "Sweet Bonanza 1000",
+    "provider": "PP",
+    "type": "S",
+    "familiar": false,
+    "icon": "icons/zyra/sweet-bonanza-1000.jpg"
+   },
+   {
+    "name": "Boxing King",
+    "provider": "JL",
+    "type": "W",
+    "familiar": false,
+    "icon": "icons/zyra/boxing-king.jpg"
+   },
+   {
+    "name": "Fortune Coins",
+    "provider": "JL",
+    "type": "C",
+    "familiar": false,
+    "icon": "icons/zyra/fortune-coins.jpg"
+   }
+  ]
+ },
+ "tips": {
+  "en": {
+   "M": [
+    "When you win, the winning tiles disappear and new ones drop in. If they match again, you win again in the same spin.",
+    "Look out for the gold tiles. When they are part of a win, they turn into a wild that can match anything.",
+    "Every time you win again in the same spin, the prize gets bigger.",
+    "Get 3 of the special scatter tiles and you get free spins. During free spins, the prize grows even faster.",
+    "The win multiplier is shown at the top, so you can watch it go up during one spin."
+   ],
+   "A": [
+    "Watch for the gold cards. When they win, they turn into Jokers, and a Joker can match any card.",
+    "When you win, the cards drop and new ones fall in. Each extra win in the same spin pays more than the last.",
+    "Free spins pay double compared with normal spins, so that is where the bigger wins come from.",
+    "A big Joker can fill a whole column, which helps you win on many lines at once.",
+    "Big wins usually come from many wins in a row in one spin, not from a single line."
+   ],
+   "S": [
+    "You do not need lines here. If 8 or more of the same picture show up anywhere on the screen, you win.",
+    "Get 4 of the special scatter pictures and you get free spins.",
+    "During free spins, every multiplier bomb you collect adds up, so the prize keeps growing.",
+    "After a win, the pictures fall away and new ones drop in, so one spin can win more than once.",
+    "The multiplier bombs only add up when the spin ends with a win."
+   ],
+   "C": [
+    "Collect 6 or more coins and you start a bonus round.",
+    "In the bonus round, every new coin gives you your chances back, so it can go on for a long time.",
+    "Fill the whole screen with coins and you get the biggest prize.",
+    "Some coins are special. They can add extra money or double the other coins.",
+    "Every coin shows its value, so you can watch your prize grow as you go."
+   ],
+   "R": [
+    "This one is simple: 3 reels and one special reel on the right. That reel decides how much your win is multiplied.",
+    "It is easy to follow, good if you are new or just want a relaxed game.",
+    "The wild picture can stand in for any other picture to help you win.",
+    "If the bonus wheel shows up, it can give you an extra prize on top.",
+    "The best hit is 3 of the top picture with a big number on the special reel."
+   ],
+   "W": [
+    "No need to line things up. If the same picture shows up on reels next to each other, starting from the left, you win.",
+    "The wild usually shows up in the middle reels and can match any picture.",
+    "In free spins, the game gives you more ways to win, or the prize keeps growing.",
+    "The more pictures on each reel, the more ways you can win in that spin.",
+    "Sometimes one picture fills a whole reel. When that happens, you can win many times in one spin."
+   ],
+   "J": [
+    "The jackpot can drop on any spin, even with a small bet.",
+    "The jackpot keeps growing until somebody takes it.",
+    "The bonus round gives you extra chances at the jackpot.",
+    "Just play it like a normal game. The jackpot is an extra on top.",
+    "The jackpot amount is shown at the top of the screen, so you can see how big it is right now."
+   ]
+  },
+  "ms": {
+   "M": [
+    "Bila menang, jubin yang menang hilang dan jubin baru turun. Kalau sama lagi, boss menang lagi dalam spin yang sama.",
+    "Tengok jubin emas. Bila jubin emas masuk dalam kemenangan, dia jadi wild yang boleh ganti apa-apa jubin.",
+    "Setiap kali menang lagi dalam spin yang sama, hadiah jadi makin besar.",
+    "Dapat 3 jubin scatter, boss dapat free spin. Masa free spin, hadiah naik lagi laju.",
+    "Gandaan kemenangan ada di atas skrin, jadi boss boleh tengok dia naik dalam satu spin."
+   ],
+   "A": [
+    "Tengok kad emas. Bila kad emas menang, dia jadi Joker, dan Joker boleh ganti apa-apa kad.",
+    "Bila menang, kad jatuh dan kad baru turun. Setiap kali menang lagi dalam spin yang sama, bayaran lagi tinggi.",
+    "Free spin bayar dua kali ganda berbanding spin biasa, jadi menang besar selalu datang dari situ.",
+    "Joker besar boleh penuh satu lajur, jadi boleh menang banyak line sekali gus.",
+    "Menang besar biasanya datang dari banyak kemenangan berturut-turut dalam satu spin, bukan satu line saja."
+   ],
+   "S": [
+    "Game ni tak guna line. Kalau 8 atau lebih gambar sama keluar di mana-mana pada skrin, boss menang.",
+    "Dapat 4 gambar scatter, boss dapat free spin.",
+    "Masa free spin, setiap bom gandaan yang boss kumpul akan dicampur, jadi hadiah terus naik.",
+    "Lepas menang, gambar jatuh dan gambar baru turun, jadi satu spin boleh menang lebih dari sekali.",
+    "Bom gandaan cuma dikira bila spin tu habis dengan kemenangan."
+   ],
+   "C": [
+    "Kumpul 6 atau lebih syiling, boss masuk pusingan bonus.",
+    "Dalam pusingan bonus, setiap syiling baru bagi balik peluang boss, jadi boleh pergi lama.",
+    "Penuhkan seluruh skrin dengan syiling, boss dapat hadiah paling besar.",
+    "Ada syiling yang istimewa. Dia boleh tambah duit atau gandakan syiling lain.",
+    "Setiap syiling tunjuk nilai dia, jadi boss boleh nampak hadiah naik sikit demi sikit."
+   ],
+   "R": [
+    "Yang ni senang: 3 reel dan satu reel istimewa di kanan. Reel tu yang tentukan kemenangan digandakan berapa.",
+    "Senang nak faham, sesuai kalau boss baru atau nak main santai.",
+    "Gambar wild boleh ganti apa-apa gambar lain untuk bantu boss menang.",
+    "Kalau roda bonus keluar, dia boleh bagi hadiah tambahan.",
+    "Menang paling best ialah 3 gambar paling tinggi dengan nombor besar di reel istimewa."
+   ],
+   "W": [
+    "Tak perlu susun dalam line. Kalau gambar sama keluar di reel sebelah-menyebelah dari kiri, boss menang.",
+    "Wild selalunya keluar di reel tengah dan boleh ganti apa-apa gambar.",
+    "Masa free spin, game bagi lebih banyak cara untuk menang, atau hadiah terus naik.",
+    "Lagi banyak gambar dalam setiap reel, lagi banyak cara boleh menang dalam spin tu.",
+    "Kadang-kadang satu gambar penuh satu reel. Bila jadi macam tu, boleh menang banyak kali dalam satu spin."
+   ],
+   "J": [
+    "Jackpot boleh jatuh pada mana-mana spin, walaupun bet kecil.",
+    "Jackpot terus naik sampai ada orang yang ambil.",
+    "Pusingan bonus bagi peluang tambahan untuk jackpot.",
+    "Main macam game biasa saja. Jackpot tu bonus tambahan.",
+    "Jumlah jackpot ada di atas skrin, jadi boss boleh nampak berapa besar sekarang."
+   ]
+  },
+  "zh": {
+   "M": [
+    "赢了之后，中奖的牌会消失，新的牌会掉下来。如果又连上，同一转可以再赢一次。",
+    "留意金色的牌。金牌参与中奖后会变成百搭，可以代替任何牌。",
+    "同一转里每多赢一次，奖金就会变得更大。",
+    "拿到3个夺宝符号就有免费旋转。免费旋转时，奖金涨得更快。",
+    "中奖倍数显示在画面上方，可以看到同一转里倍数往上涨。"
+   ],
+   "A": [
+    "留意金色的牌。金牌中奖后会变成小丑，小丑可以代替任何牌。",
+    "赢了之后牌会掉下来，新的牌补上。同一转每多赢一次，赔得比上一次更多。",
+    "免费旋转的赔率是普通旋转的两倍，所以大奖多数出在这里。",
+    "大小丑可以占满整列，一次帮你连上很多条线。",
+    "大奖通常来自同一转里的连续中奖，而不是单单一条线。"
+   ],
+   "S": [
+    "这款不用连线。只要画面上任何地方出现8个或以上相同图案，就算赢。",
+    "拿到4个夺宝图案就有免费旋转。",
+    "免费旋转时，收集到的倍数炸弹会累加，所以奖金会一直涨。",
+    "赢了之后图案会掉走，新的补上，所以一转可以赢不止一次。",
+    "倍数炸弹只有在这一转最后有中奖时才会算进去。"
+   ],
+   "C": [
+    "集到6个或以上的金币，就会进入奖励回合。",
+    "在奖励回合里，每出一个新金币，你的机会就会重新补满，所以可以玩很久。",
+    "整个画面集满金币，就能拿到最大奖。",
+    "有些金币是特别的，可以加钱或者把其他金币翻倍。",
+    "每个金币都会显示金额，你可以看着奖金一点一点涨上去。"
+   ],
+   "R": [
+    "这款很简单：3个转轴，右边多一个特别转轴。那个转轴决定奖金翻几倍。",
+    "很容易看懂，适合新手或想轻松玩的人。",
+    "百搭图案可以代替任何图案帮你中奖。",
+    "如果出现奖励转盘，还可以多拿一份奖金。",
+    "最好的一手是3个最高图案，加上特别转轴出大倍数。"
+   ],
+   "W": [
+    "不用排成一条线。只要相同图案从左边开始出现在相邻的转轴上，就算赢。",
+    "百搭通常出现在中间的转轴，可以代替任何图案。",
+    "免费旋转时，游戏会给你更多中奖方式，或者奖金一直涨。",
+    "每个转轴的图案越多，那一转的中奖方式就越多。",
+    "有时一个图案会占满整个转轴，这时一转就能赢很多次。"
+   ],
+   "J": [
+    "头奖在任何一转都可能出现，小注也可以。",
+    "头奖会一直累积，直到有人拿走。",
+    "奖励回合会给你额外的头奖机会。",
+    "当普通游戏来玩就好，头奖是额外的惊喜。",
+    "头奖金额就显示在画面上方，可以看到现在有多大。"
+   ]
+  }
+ },
+ "parts": {
+  "en": {
+   "open": [
+    "Boss, quick tip for you.",
+    "Hi boss, one game tip for today.",
+    "Boss, sharing a small tip.",
+    "If you're playing today, try this one.",
+    "Boss, this one is worth a try today.",
+    "Boss, I've got one for you today.",
+    "",
+    ""
+   ],
+   "pick": [
+    "If you want to try something today, I'd go with {game}.",
+    "My pick for you today is {game}.",
+    "Today I'd suggest {game}, quite fun to play.",
+    "Try {game} today, I think you'll like it."
+   ],
+   "bridge": [
+    "If you like {anchor}, try {game} today. It plays the same way.",
+    "You know {anchor}? {game} is quite similar, worth a try today.",
+    "Since {anchor} is a favourite, today I'd suggest {game}. Same style of game."
+   ],
+   "tip": [
+    "How it works: {tip}",
+    "Small tip: {tip}",
+    "{tip}",
+    "One thing to know: {tip}",
+    "Good to know: {tip}"
+   ],
+   "close": [
+    "Good luck boss!",
+    "Try a few spins and see.",
+    "Let me know how it goes ya.",
+    "Take it easy and enjoy.",
+    "",
+    "",
+    ""
+   ],
+   "from": "{game} from {prov}"
+  },
+  "ms": {
+   "open": [
+    "Boss, ada satu tip untuk boss.",
+    "Hai boss, tip game hari ini.",
+    "Boss, kongsi sikit tip.",
+    "Kalau boss main hari ini, cuba yang ni.",
+    "Boss, yang ni berbaloi cuba hari ini.",
+    "Boss, saya ada satu untuk boss hari ini.",
+    "",
+    ""
+   ],
+   "pick": [
+    "Kalau boss nak cuba sesuatu hari ini, saya cadang {game}.",
+    "Pilihan saya untuk boss hari ini: {game}.",
+    "Hari ini saya suggest {game}, best main.",
+    "Cuba {game} hari ini, rasa boss mesti suka."
+   ],
+   "bridge": [
+    "Kalau boss suka {anchor}, cuba {game} hari ini. Cara main sama.",
+    "Boss tahu {anchor}? {game} lebih kurang sama, berbaloi cuba hari ini.",
+    "Sebab {anchor} memang game kegemaran, hari ini saya cadang {game}. Gaya game sama."
+   ],
+   "tip": [
+    "Cara dia: {tip}",
+    "Tip kecil: {tip}",
+    "{tip}",
+    "Satu benda boss kena tahu: {tip}",
+    "Senang cerita: {tip}"
+   ],
+   "close": [
+    "Good luck boss!",
+    "Cuba beberapa spin dulu.",
+    "Nanti bagitahu saya macam mana ya.",
+    "Main santai-santai ya.",
+    "",
+    "",
+    ""
+   ],
+   "from": "{game} dari {prov}"
+  },
+  "zh": {
+   "open": [
+    "老板，给你一个小贴士。",
+    "老板你好，今天的游戏小贴士。",
+    "老板，分享一个小技巧。",
+    "今天要玩的话，可以试试这个。",
+    "老板，这个今天值得一试。",
+    "老板，今天有一个想推荐给你。",
+    "",
+    ""
+   ],
+   "pick": [
+    "今天想试新的话，我推荐{game}。",
+    "今天我给你推荐{game}。",
+    "今天可以玩{game}，挺好玩的。",
+    "今天试试{game}吧，你应该会喜欢。"
+   ],
+   "bridge": [
+    "如果你喜欢{anchor}，今天可以试试{game}，玩法差不多。",
+    "你知道{anchor}吧？{game}很像，今天值得一试。",
+    "既然{anchor}是大家的最爱，今天我推荐{game}，同一种玩法。"
+   ],
+   "tip": [
+    "玩法是这样的：{tip}",
+    "小贴士：{tip}",
+    "{tip}",
+    "要知道一点：{tip}",
+    "小提醒：{tip}"
+   ],
+   "close": [
+    "祝你好运老板！",
+    "先试几转看看。",
+    "玩了跟我说说怎么样哦。",
+    "轻松玩就好。",
+    "",
+    "",
+    ""
+   ],
+   "from": "{prov}的{game}"
+  }
+ }
+}
