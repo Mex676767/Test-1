@@ -85,7 +85,8 @@
     "provider": "L365",
     "type": "W",
     "familiar": false,
-    "icon": "icons/tc/dolphin-reef.jpg"
+    "icon": "icons/tc/dolphin-reef.jpg",
+    "hd": "hd/tc/dolphin-reef.jpg"
    },
    {
     "name": "Fortune Gems 2",
@@ -100,14 +101,16 @@
     "provider": "YB",
     "type": "R",
     "familiar": false,
-    "icon": "icons/tc/dragon-gems-500.jpg"
+    "icon": "icons/tc/dragon-gems-500.jpg",
+    "hd": "hd/tc/dragon-gems-500.jpg"
    },
    {
     "name": "Golden Mahjong",
     "provider": "VX",
     "type": "M",
     "familiar": false,
-    "icon": "icons/tc/golden-mahjong.jpg"
+    "icon": "icons/tc/golden-mahjong.jpg",
+    "hd": "hd/tc/golden-mahjong.jpg"
    },
    {
     "name": "Super Ace Deluxe",
@@ -122,21 +125,24 @@
     "provider": "BNG",
     "type": "S",
     "familiar": false,
-    "icon": "icons/tc/sugar-teddy-1000.jpg"
+    "icon": "icons/tc/sugar-teddy-1000.jpg",
+    "hd": "hd/tc/sugar-teddy-1000.jpg"
    },
    {
     "name": "Mahjong Hit",
     "provider": "MW",
     "type": "M",
     "familiar": false,
-    "icon": "icons/tc/mahjong-hit.jpg"
+    "icon": "icons/tc/mahjong-hit.jpg",
+    "hd": "hd/tc/mahjong-hit.jpg"
    },
    {
     "name": "Clover Coins 3x3",
     "provider": "JL",
     "type": "C",
     "familiar": false,
-    "icon": "icons/tc/clover-coins-3x3.jpg"
+    "icon": "icons/tc/clover-coins-3x3.jpg",
+    "hd": "hd/tc/clover-coins-3x3.jpg"
    },
    {
     "name": "Pirate Queen 2",
@@ -213,21 +219,24 @@
     "provider": "L365",
     "type": "J",
     "familiar": false,
-    "icon": "icons/tc/highway-kings-jp.jpg"
+    "icon": "icons/tc/highway-kings-jp.jpg",
+    "hd": "hd/tc/highway-kings-jp.jpg"
    },
    {
     "name": "3 Super Ace",
     "provider": "JL",
     "type": "A",
     "familiar": false,
-    "icon": "icons/tc/3-super-ace.jpg"
+    "icon": "icons/tc/3-super-ace.jpg",
+    "hd": "hd/tc/3-super-ace.jpg"
    },
    {
     "name": "Fortune Coins 2",
     "provider": "JL",
     "type": "C",
     "familiar": false,
-    "icon": "icons/tc/fortune-coins-2.jpg"
+    "icon": "icons/tc/fortune-coins-2.jpg",
+    "hd": "hd/tc/fortune-coins-2.jpg"
    },
    {
     "name": "Gates of Olympus 1000",
@@ -250,35 +259,40 @@
     "provider": "FS",
     "type": "W",
     "familiar": false,
-    "icon": "icons/tc/adventure-to-the-west.jpg"
+    "icon": "icons/tc/adventure-to-the-west.jpg",
+    "hd": "hd/tc/adventure-to-the-west.jpg"
    },
    {
     "name": "Super Ace II",
     "provider": "JL",
     "type": "A",
     "familiar": false,
-    "icon": "icons/tc/super-ace-ii.jpg"
+    "icon": "icons/tc/super-ace-ii.jpg",
+    "hd": "hd/tc/super-ace-ii.jpg"
    },
    {
     "name": "Double Ace Multi X",
     "provider": "VX",
     "type": "A",
     "familiar": false,
-    "icon": "icons/tc/double-ace-multi-x.jpg"
+    "icon": "icons/tc/double-ace-multi-x.jpg",
+    "hd": "hd/tc/double-ace-multi-x.jpg"
    },
    {
     "name": "Archer",
     "provider": "PT",
     "type": "W",
     "familiar": false,
-    "icon": "icons/tc/archer.jpg"
+    "icon": "icons/tc/archer.jpg",
+    "hd": "hd/tc/archer.jpg"
    },
    {
     "name": "Super Ace Speed",
     "provider": "JL",
     "type": "A",
     "familiar": false,
-    "icon": "icons/tc/super-ace-speed.jpg"
+    "icon": "icons/tc/super-ace-speed.jpg",
+    "hd": "hd/tc/super-ace-speed.jpg"
    },
    {
     "name": "Super Elements 2",
@@ -293,49 +307,56 @@
     "provider": "L365",
     "type": "W",
     "familiar": false,
-    "icon": "icons/tc/great-blue.jpg"
+    "icon": "icons/tc/great-blue.jpg",
+    "hd": "hd/tc/great-blue.jpg"
    },
    {
     "name": "Chinese New Year Moreways",
     "provider": "FC",
     "type": "W",
     "familiar": false,
-    "icon": "icons/tc/chinese-new-year-moreways.jpg"
+    "icon": "icons/tc/chinese-new-year-moreways.jpg",
+    "hd": "hd/tc/chinese-new-year-moreways.jpg"
    },
    {
     "name": "Party Ape",
     "provider": "JL",
     "type": "W",
     "familiar": false,
-    "icon": "icons/tc/party-ape.jpg"
+    "icon": "icons/tc/party-ape.jpg",
+    "hd": "hd/tc/party-ape.jpg"
    },
    {
     "name": "Mahjong Hit+",
     "provider": "MW",
     "type": "M",
     "familiar": false,
-    "icon": "icons/tc/mahjong-hit-plus.jpg"
+    "icon": "icons/tc/mahjong-hit-plus.jpg",
+    "hd": "hd/tc/mahjong-hit-plus.jpg"
    },
    {
     "name": "Jin Qian Wa",
     "provider": "MA",
     "type": "W",
     "familiar": false,
-    "icon": "icons/tc/jin-qian-wa.jpg"
+    "icon": "icons/tc/jin-qian-wa.jpg",
+    "hd": "hd/tc/jin-qian-wa.jpg"
    },
    {
     "name": "Poker Win",
     "provider": "FC",
     "type": "A",
     "familiar": false,
-    "icon": "icons/tc/poker-win.jpg"
+    "icon": "icons/tc/poker-win.jpg",
+    "hd": "hd/tc/poker-win.jpg"
    },
    {
     "name": "Fortune Gems 500",
     "provider": "JL",
     "type": "R",
     "familiar": false,
-    "icon": "icons/tc/fortune-gems-500.jpg"
+    "icon": "icons/tc/fortune-gems-500.jpg",
+    "hd": "hd/tc/fortune-gems-500.jpg"
    },
    {
     "name": "X7 Hot",
@@ -356,7 +377,8 @@
     "provider": "NS",
     "type": "M",
     "familiar": false,
-    "icon": "icons/tc/mahjong-phoenix.jpg"
+    "icon": "icons/tc/mahjong-phoenix.jpg",
+    "hd": "hd/tc/mahjong-phoenix.jpg"
    },
    {
     "name": "Super Mahjong",
@@ -378,42 +400,48 @@
     "provider": "FC",
     "type": "W",
     "familiar": true,
-    "icon": "icons/tc/queen-of-inca-2.jpg"
+    "icon": "icons/tc/queen-of-inca-2.jpg",
+    "hd": "hd/tc/queen-of-inca-2.jpg"
    },
    {
     "name": "Lucky Jaguar 500",
     "provider": "JL",
     "type": "C",
     "familiar": false,
-    "icon": "icons/tc/lucky-jaguar-500.jpg"
+    "icon": "icons/tc/lucky-jaguar-500.jpg",
+    "hd": "hd/tc/lucky-jaguar-500.jpg"
    },
    {
     "name": "Fortune Gems",
     "provider": "JL",
     "type": "R",
     "familiar": true,
-    "icon": "icons/tc/fortune-gems.jpg"
+    "icon": "icons/tc/fortune-gems.jpg",
+    "hd": "hd/tc/fortune-gems.jpg"
    },
    {
     "name": "Olympus Rivals",
     "provider": "AMG",
     "type": "S",
     "familiar": false,
-    "icon": "icons/tc/olympus-rivals.jpg"
+    "icon": "icons/tc/olympus-rivals.jpg",
+    "hd": "hd/tc/olympus-rivals.jpg"
    },
    {
     "name": "Sweet Magic",
     "provider": "JL",
     "type": "S",
     "familiar": false,
-    "icon": "icons/tc/sweet-magic.jpg"
+    "icon": "icons/tc/sweet-magic.jpg",
+    "hd": "hd/tc/sweet-magic.jpg"
    },
    {
     "name": "Treasure Bowl Xhuge",
     "provider": "JDB",
     "type": "C",
     "familiar": false,
-    "icon": "icons/tc/treasure-bowl-xhuge.jpg"
+    "icon": "icons/tc/treasure-bowl-xhuge.jpg",
+    "hd": "hd/tc/treasure-bowl-xhuge.jpg"
    },
    {
     "name": "Charge Buffalo",
@@ -427,28 +455,32 @@
     "provider": "SG",
     "type": "R",
     "familiar": false,
-    "icon": "icons/tc/royale-house.jpg"
+    "icon": "icons/tc/royale-house.jpg",
+    "hd": "hd/tc/royale-house.jpg"
    },
    {
     "name": "Wild Coin Plunder",
     "provider": "VX",
     "type": "C",
     "familiar": false,
-    "icon": "icons/tc/wild-coin-plunder.jpg"
+    "icon": "icons/tc/wild-coin-plunder.jpg",
+    "hd": "hd/tc/wild-coin-plunder.jpg"
    },
    {
     "name": "Fortune Coins",
     "provider": "JL",
     "type": "C",
     "familiar": false,
-    "icon": "icons/tc/fortune-coins.jpg"
+    "icon": "icons/tc/fortune-coins.jpg",
+    "hd": "hd/tc/fortune-coins.jpg"
    },
    {
     "name": "3 Lucky Lion",
     "provider": "JL",
     "type": "C",
     "familiar": false,
-    "icon": "icons/tc/3-lucky-lion.jpg"
+    "icon": "icons/tc/3-lucky-lion.jpg",
+    "hd": "hd/tc/3-lucky-lion.jpg"
    },
    {
     "name": "Devil Fire Bonus Coin",
@@ -462,98 +494,112 @@
     "provider": "FC",
     "type": "W",
     "familiar": true,
-    "icon": "icons/tc/dj-boom-boom.jpg"
+    "icon": "icons/tc/dj-boom-boom.jpg",
+    "hd": "hd/tc/dj-boom-boom.jpg"
    },
    {
     "name": "Apollo",
     "provider": "FC",
     "type": "W",
     "familiar": false,
-    "icon": "icons/tc/apollo.jpg"
+    "icon": "icons/tc/apollo.jpg",
+    "hd": "hd/tc/apollo.jpg"
    },
    {
     "name": "Golden Empire 2",
     "provider": "JL",
     "type": "W",
     "familiar": false,
-    "icon": "icons/tc/golden-empire-2.jpg"
+    "icon": "icons/tc/golden-empire-2.jpg",
+    "hd": "hd/tc/golden-empire-2.jpg"
    },
    {
     "name": "3 Combo Mahjong",
     "provider": "FG",
     "type": "M",
     "familiar": false,
-    "icon": "icons/tc/3-combo-mahjong.jpg"
+    "icon": "icons/tc/3-combo-mahjong.jpg",
+    "hd": "hd/tc/3-combo-mahjong.jpg"
    },
    {
     "name": "Wild Ace",
     "provider": "JL",
     "type": "A",
     "familiar": false,
-    "icon": "icons/tc/wild-ace.jpg"
+    "icon": "icons/tc/wild-ace.jpg",
+    "hd": "hd/tc/wild-ace.jpg"
    },
    {
     "name": "Boxing King Title Match",
     "provider": "JL",
     "type": "W",
     "familiar": false,
-    "icon": "icons/tc/boxing-king-title-match.jpg"
+    "icon": "icons/tc/boxing-king-title-match.jpg",
+    "hd": "hd/tc/boxing-king-title-match.jpg"
    },
    {
     "name": "Magic Ace Wild Lock",
     "provider": "JDB",
     "type": "A",
     "familiar": false,
-    "icon": "icons/tc/magic-ace-wild-lock.jpg"
+    "icon": "icons/tc/magic-ace-wild-lock.jpg",
+    "hd": "hd/tc/magic-ace-wild-lock.jpg"
    },
    {
     "name": "Blazing Fiesta X1024",
     "provider": "VA",
     "type": "W",
     "familiar": false,
-    "icon": "icons/tc/blazing-fiesta-x1024.jpg"
+    "icon": "icons/tc/blazing-fiesta-x1024.jpg",
+    "hd": "hd/tc/blazing-fiesta-x1024.jpg"
    },
    {
     "name": "Joker Coins",
     "provider": "JL",
     "type": "C",
     "familiar": false,
-    "icon": "icons/tc/joker-coins.jpg"
+    "icon": "icons/tc/joker-coins.jpg",
+    "hd": "hd/tc/joker-coins.jpg"
    },
    {
     "name": "Feng Shen",
     "provider": "JL",
     "type": "W",
     "familiar": false,
-    "icon": "icons/tc/feng-shen.jpg"
+    "icon": "icons/tc/feng-shen.jpg",
+    "hd": "hd/tc/feng-shen.jpg"
    },
    {
     "name": "Ali Baba",
     "provider": "JL",
     "type": "W",
     "familiar": false,
-    "icon": "icons/tc/ali-baba.jpg"
+    "icon": "icons/tc/ali-baba.jpg",
+    "hd": "hd/tc/ali-baba.jpg"
    },
    {
     "name": "Starlight Princess 1000",
     "provider": "PP",
     "type": "S",
     "familiar": false,
-    "icon": "icons/tc/starlight-princess-1000.jpg"
+    "icon": "icons/tc/starlight-princess-1000.jpg",
+    "hd": "hd/tc/starlight-princess-1000.jpg"
    },
    {
     "name": "Money Bags Man 2",
     "provider": "JDB",
     "type": "W",
     "familiar": false,
-    "icon": "icons/tc/money-bags-man-2.jpg"
+    "icon": "icons/tc/money-bags-man-2.jpg",
+    "hd": "hd/tc/money-bags-man-2.jpg"
    },
    {
     "name": "Dragon Gems Wheel",
     "provider": "YB",
     "type": "R",
     "familiar": false,
-    "icon": "icons/tc/dragon-gems-wheel.jpg"
+    "icon": "icons/tc/dragon-gems-wheel.jpg",
+    "hd": "hd/tc/dragon-gems-wheel.jpg"
    },
    {
     "name": "Wild Wild West Bounty Scatter",
@@ -574,84 +620,96 @@
     "provider": "MA",
     "type": "W",
     "familiar": false,
-    "icon": "icons/tc/iceland.jpg"
+    "icon": "icons/tc/iceland.jpg",
+    "hd": "hd/tc/iceland.jpg"
    },
    {
     "name": "The Great Safari",
     "provider": "FS",
     "type": "W",
     "familiar": false,
-    "icon": "icons/tc/the-great-safari.jpg"
+    "icon": "icons/tc/the-great-safari.jpg",
+    "hd": "hd/tc/the-great-safari.jpg"
    },
    {
     "name": "Mahjong Wins Triple Pot",
     "provider": "PP",
     "type": "M",
     "familiar": false,
-    "icon": "icons/tc/mahjong-wins-triple-pot.jpg"
+    "icon": "icons/tc/mahjong-wins-triple-pot.jpg",
+    "hd": "hd/tc/mahjong-wins-triple-pot.jpg"
    },
    {
     "name": "Athena Rising 2048",
     "provider": "VA",
     "type": "W",
     "familiar": false,
-    "icon": "icons/tc/athena-rising-2048.jpg"
+    "icon": "icons/tc/athena-rising-2048.jpg",
+    "hd": "hd/tc/athena-rising-2048.jpg"
    },
    {
     "name": "Crystal 777 Deluxe",
     "provider": "JL",
     "type": "R",
     "familiar": false,
-    "icon": "icons/tc/crystal-777-deluxe.jpg"
+    "icon": "icons/tc/crystal-777-deluxe.jpg",
+    "hd": "hd/tc/crystal-777-deluxe.jpg"
    },
    {
     "name": "Aztec Treasure X1000",
     "provider": "VA",
     "type": "W",
     "familiar": false,
-    "icon": "icons/tc/aztec-treasure-x1000.jpg"
+    "icon": "icons/tc/aztec-treasure-x1000.jpg",
+    "hd": "hd/tc/aztec-treasure-x1000.jpg"
    },
    {
     "name": "Going Bananas",
     "provider": "SG",
     "type": "W",
     "familiar": false,
-    "icon": "icons/tc/going-bananas.jpg"
+    "icon": "icons/tc/going-bananas.jpg",
+    "hd": "hd/tc/going-bananas.jpg"
    },
    {
     "name": "Sugar Rush Super Scatter",
     "provider": "PP",
     "type": "S",
     "familiar": false,
-    "icon": "icons/tc/sugar-rush-super-scatter.jpg"
+    "icon": "icons/tc/sugar-rush-super-scatter.jpg",
+    "hd": "hd/tc/sugar-rush-super-scatter.jpg"
    },
    {
     "name": "Koi Trio",
     "provider": "JDB",
     "type": "C",
     "familiar": false,
-    "icon": "icons/tc/koi-trio.jpg"
+    "icon": "icons/tc/koi-trio.jpg",
+    "hd": "hd/tc/koi-trio.jpg"
    },
    {
     "name": "Money Pot",
     "provider": "JL",
     "type": "R",
     "familiar": false,
-    "icon": "icons/tc/money-pot.jpg"
+    "icon": "icons/tc/money-pot.jpg",
+    "hd": "hd/tc/money-pot.jpg"
    },
    {
     "name": "Royal Katt",
     "provider": "SG",
     "type": "W",
     "familiar": false,
-    "icon": "icons/tc/royal-katt.jpg"
+    "icon": "icons/tc/royal-katt.jpg",
+    "hd": "hd/tc/royal-katt.jpg"
    },
    {
     "name": "Wukong Moreways",
     "provider": "FC",
     "type": "W",
     "familiar": false,
-    "icon": "icons/tc/wukong-moreways.jpg"
+    "icon": "icons/tc/wukong-moreways.jpg",
+    "hd": "hd/tc/wukong-moreways.jpg"
    },
    {
     "name": "Triple Tigers",
@@ -666,14 +724,16 @@
     "provider": "SG",
     "type": "R",
     "familiar": false,
-    "icon": "icons/tc/fiery-sevens-exclusive.jpg"
+    "icon": "icons/tc/fiery-sevens-exclusive.jpg",
+    "hd": "hd/tc/fiery-sevens-exclusive.jpg"
    },
    {
     "name": "Triple Twister",
     "provider": "MA",
     "type": "R",
     "familiar": false,
-    "icon": "icons/tc/triple-twister.jpg"
+    "icon": "icons/tc/triple-twister.jpg",
+    "hd": "hd/tc/triple-twister.jpg"
    }
   ],
   "Zyra": [
@@ -682,42 +742,48 @@
     "provider": "PP",
     "type": "M",
     "familiar": true,
-    "icon": "icons/zyra/mahjong-wins.jpg"
+    "icon": "icons/zyra/mahjong-wins.jpg",
+    "hd": "hd/zyra/mahjong-wins.jpg"
    },
    {
     "name": "Gates of Olympus 1000",
     "provider": "PP",
     "type": "S",
     "familiar": false,
-    "icon": "icons/zyra/gates-of-olympus-1000.jpg"
+    "icon": "icons/zyra/gates-of-olympus-1000.jpg",
+    "hd": "hd/zyra/gates-of-olympus-1000.jpg"
    },
    {
     "name": "Dolphin Reef",
     "provider": "L365",
     "type": "W",
     "familiar": false,
-    "icon": "icons/zyra/dolphin-reef.jpg"
+    "icon": "icons/zyra/dolphin-reef.jpg",
+    "hd": "hd/zyra/dolphin-reef.jpg"
    },
    {
     "name": "Super Ace",
     "provider": "JL",
     "type": "A",
     "familiar": true,
-    "icon": "icons/zyra/super-ace.jpg"
+    "icon": "icons/zyra/super-ace.jpg",
+    "hd": "hd/zyra/super-ace.jpg"
    },
    {
     "name": "Mahjong Wins 2",
     "provider": "PP",
     "type": "M",
     "familiar": true,
-    "icon": "icons/zyra/mahjong-wins-2.jpg"
+    "icon": "icons/zyra/mahjong-wins-2.jpg",
+    "hd": "hd/zyra/mahjong-wins-2.jpg"
    },
    {
     "name": "Highway Kings JP",
     "provider": "L365",
     "type": "J",
     "familiar": false,
-    "icon": "icons/zyra/highway-kings-jp.jpg"
+    "icon": "icons/zyra/highway-kings-jp.jpg",
+    "hd": "hd/zyra/highway-kings-jp.jpg"
    },
    {
     "name": "Mahjong Coming",
@@ -731,14 +797,16 @@
     "provider": "PP",
     "type": "S",
     "familiar": true,
-    "icon": "icons/zyra/gates-of-olympus-super-scatter.jpg"
+    "icon": "icons/zyra/gates-of-olympus-super-scatter.jpg",
+    "hd": "hd/zyra/gates-of-olympus-super-scatter.jpg"
    },
    {
     "name": "Super Acewin",
     "provider": "ACEWIN",
     "type": "A",
     "familiar": false,
-    "icon": "icons/zyra/super-acewin.jpg"
+    "icon": "icons/zyra/super-acewin.jpg",
+    "hd": "hd/zyra/super-acewin.jpg"
    },
    {
     "name": "Zeus",
@@ -752,70 +820,80 @@
     "provider": "L365",
     "type": "W",
     "familiar": false,
-    "icon": "icons/zyra/great-blue.jpg"
+    "icon": "icons/zyra/great-blue.jpg",
+    "hd": "hd/zyra/great-blue.jpg"
    },
    {
     "name": "Mahjong Ways",
     "provider": "PG",
     "type": "M",
     "familiar": true,
-    "icon": "icons/zyra/mahjong-ways.jpg"
+    "icon": "icons/zyra/mahjong-ways.jpg",
+    "hd": "hd/zyra/mahjong-ways.jpg"
    },
    {
     "name": "Mahjong Ways 2",
     "provider": "PG",
     "type": "M",
     "familiar": true,
-    "icon": "icons/zyra/mahjong-ways-2.jpg"
+    "icon": "icons/zyra/mahjong-ways-2.jpg",
+    "hd": "hd/zyra/mahjong-ways-2.jpg"
    },
    {
     "name": "Mahjong Phoenix",
     "provider": "NS",
     "type": "M",
     "familiar": false,
-    "icon": "icons/zyra/mahjong-phoenix.jpg"
+    "icon": "icons/zyra/mahjong-phoenix.jpg",
+    "hd": "hd/zyra/mahjong-phoenix.jpg"
    },
    {
     "name": "Fortune Gems",
     "provider": "JL",
     "type": "R",
     "familiar": true,
-    "icon": "icons/zyra/fortune-gems.jpg"
+    "icon": "icons/zyra/fortune-gems.jpg",
+    "hd": "hd/zyra/fortune-gems.jpg"
    },
    {
     "name": "Sugar Rush",
     "provider": "PP",
     "type": "S",
     "familiar": false,
-    "icon": "icons/zyra/sugar-rush.jpg"
+    "icon": "icons/zyra/sugar-rush.jpg",
+    "hd": "hd/zyra/sugar-rush.jpg"
    },
    {
     "name": "Starlight Princess 1000",
     "provider": "PP",
     "type": "S",
     "familiar": false,
-    "icon": "icons/zyra/starlight-princess-1000.jpg"
+    "icon": "icons/zyra/starlight-princess-1000.jpg",
+    "hd": "hd/zyra/starlight-princess-1000.jpg"
    },
    {
     "name": "Legacy of Kong Maxways",
     "provider": "SG",
     "type": "W",
     "familiar": true,
-    "icon": "icons/zyra/legacy-of-kong-maxways.jpg"
+    "icon": "icons/zyra/legacy-of-kong-maxways.jpg",
+    "hd": "hd/zyra/legacy-of-kong-maxways.jpg"
    },
    {
     "name": "Fortune Gems 3",
     "provider": "JL",
     "type": "R",
     "familiar": false,
-    "icon": "icons/zyra/fortune-gems-3.jpg"
+    "icon": "icons/zyra/fortune-gems-3.jpg",
+    "hd": "hd/zyra/fortune-gems-3.jpg"
    },
    {
     "name": "Panther Moon",
     "provider": "L365",
     "type": "W",
     "familiar": false,
-    "icon": "icons/zyra/panther-moon.jpg"
+    "icon": "icons/zyra/panther-moon.jpg",
+    "hd": "hd/zyra/panther-moon.jpg"
    },
    {
     "name": "Hot Shot",
@@ -836,56 +914,64 @@
     "provider": "PP",
     "type": "W",
     "familiar": false,
-    "icon": "icons/zyra/trees-of-treasure.jpg"
+    "icon": "icons/zyra/trees-of-treasure.jpg",
+    "hd": "hd/zyra/trees-of-treasure.jpg"
    },
    {
     "name": "Gates of Olympus",
     "provider": "PP",
     "type": "S",
     "familiar": true,
-    "icon": "icons/zyra/gates-of-olympus.jpg"
+    "icon": "icons/zyra/gates-of-olympus.jpg",
+    "hd": "hd/zyra/gates-of-olympus.jpg"
    },
    {
     "name": "Mahjong Wins - Gong Xi Fa Cai",
     "provider": "PP",
     "type": "M",
     "familiar": false,
-    "icon": "icons/zyra/mahjong-wins-gong-xi-fa-cai.jpg"
+    "icon": "icons/zyra/mahjong-wins-gong-xi-fa-cai.jpg",
+    "hd": "hd/zyra/mahjong-wins-gong-xi-fa-cai.jpg"
    },
    {
     "name": "Money Coming Expand Bets",
     "provider": "JL",
     "type": "R",
     "familiar": false,
-    "icon": "icons/zyra/money-coming-expand-bets.jpg"
+    "icon": "icons/zyra/money-coming-expand-bets.jpg",
+    "hd": "hd/zyra/money-coming-expand-bets.jpg"
    },
    {
     "name": "Super Ace Deluxe",
     "provider": "JL",
     "type": "A",
     "familiar": true,
-    "icon": "icons/zyra/super-ace-deluxe.jpg"
+    "icon": "icons/zyra/super-ace-deluxe.jpg",
+    "hd": "hd/zyra/super-ace-deluxe.jpg"
    },
    {
     "name": "Sweet Bonanza 1000",
     "provider": "PP",
     "type": "S",
     "familiar": false,
-    "icon": "icons/zyra/sweet-bonanza-1000.jpg"
+    "icon": "icons/zyra/sweet-bonanza-1000.jpg",
+    "hd": "hd/zyra/sweet-bonanza-1000.jpg"
    },
    {
     "name": "Boxing King",
     "provider": "JL",
     "type": "W",
     "familiar": false,
-    "icon": "icons/zyra/boxing-king.jpg"
+    "icon": "icons/zyra/boxing-king.jpg",
+    "hd": "hd/zyra/boxing-king.jpg"
    },
    {
     "name": "Fortune Coins",
     "provider": "JL",
     "type": "C",
     "familiar": false,
-    "icon": "icons/zyra/fortune-coins.jpg"
+    "icon": "icons/zyra/fortune-coins.jpg",
+    "hd": "hd/zyra/fortune-coins.jpg"
    }
   ]
  },
