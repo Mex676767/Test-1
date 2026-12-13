@@ -292,6 +292,7 @@ select.f-input{appearance:auto}
 .gt-controls{display:flex;flex-direction:column;gap:8px}
 .gt-ctl{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.gt-ctl>.muted{width:64px}
 .gt-list{display:flex;flex-direction:column}
+.gt-shuffle{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding-bottom:8px;border-bottom:1px solid var(--border)}
 .gt-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;padding:8px 0;min-width:0}
 .gt-btns{display:flex;gap:6px;margin-left:auto;flex:none}
 .gt-row+.gt-row{border-top:1px solid var(--border)}

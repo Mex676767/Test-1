@@ -11,7 +11,7 @@ const data = JSON.parse(fs.readFileSync(path.join(dir, 'data.json'), 'utf8'));
 const source = fs.readFileSync(path.join(root, 'knowledge', 'game-tips.js'), 'utf8');
 const sandbox = { module: { exports: {} } };
 vm.runInNewContext(source, sandbox);
-const { gtDay, gtPool, gtToday, gtCompose, gtSentences, GT_TYPES, GT_LANGS, GT_FOOTER } = sandbox.module.exports;
+const { gtNextSpin, gtDay, gtPool, gtToday, gtCompose, gtSentences, GT_TYPES, GT_LANGS, GT_FOOTER } = sandbox.module.exports;
 
 const LANGS = ['en', 'ms', 'zh'];
 const EMOJI = /\p{Extended_Pictographic}/gu;
@@ -38,6 +38,26 @@ test('1080p pictures exist, are 1920 x 1080, and the Image button copies them', 
   assert.ok(hd.length >= 21, `${hd.length} games with a 1080p picture`);
   for (const g of hd) assert.deepEqual(jpegSize(fs.readFileSync(path.join(dir, g.hd))), [1920, 1080], g.name);
   assert.match(source, /im\.src='game-tips\/'\+\(g\.hd\|\|g\.icon\)/);
+});
+
+test('Shuffle shows other games; spin 0 stays the shared daily pick', () => {
+  for (const brand of ['TC', 'Zyra']) {
+    const day = '2026-12-13', base = gtToday(data, {}, brand, day);
+    assert.deepEqual(gtToday(data, {}, brand, day, 0).list.map((g) => g.name), base.list.map((g) => g.name));
+    const seen = new Set([base.pick.name]);
+    let spin = 0;
+    for (let i = 0; i < 10; i++) {
+      const next = gtNextSpin(data, {}, brand, day, spin), t = gtToday(data, {}, brand, day, next);
+      assert.ok(next > spin);
+      assert.notEqual(t.pick.name, gtToday(data, {}, brand, day, spin).pick.name, `${brand} shuffle ${i} repeated the pick`);
+      assert.equal(t.spin, next);
+      assert.equal(new Set(t.list.map((g) => g.name)).size, t.list.length, 'no game twice in one list');
+      if (t.anchor) assert.equal(t.anchor.type, t.pick.type);
+      seen.add(t.pick.name); spin = next;
+    }
+    assert.ok(seen.size >= 6, `${brand}: ${seen.size} different picks in 10 shuffles`);
+  }
+  assert.match(source, /button\('g-shuffle','Shuffle'/);
 });
 
 test('no two games share an icon file', () => {

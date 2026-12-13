@@ -204,7 +204,8 @@
     "provider": "JL",
     "type": "C",
     "familiar": false,
-    "icon": "icons/tc/fortune-coins-unlimited.jpg"
+    "icon": "icons/tc/fortune-coins-unlimited.jpg",
+    "hd": "hd/tc/fortune-coins-unlimited.jpg"
    },
    {
     "name": "Golden Empire",
@@ -363,14 +364,16 @@
     "provider": "JL",
     "type": "R",
     "familiar": false,
-    "icon": "icons/tc/x7-hot.jpg"
+    "icon": "icons/tc/x7-hot.jpg",
+    "hd": "hd/tc/x7-hot.jpg"
    },
    {
     "name": "Charge Buffalo Ascent",
     "provider": "JL",
     "type": "W",
     "familiar": false,
-    "icon": "icons/tc/charge-buffalo-ascent.jpg"
+    "icon": "icons/tc/charge-buffalo-ascent.jpg",
+    "hd": "hd/tc/charge-buffalo-ascent.jpg"
    },
    {
     "name": "Mahjong Phoenix",
@@ -385,7 +388,8 @@
     "provider": "JL",
     "type": "M",
     "familiar": false,
-    "icon": "icons/tc/super-mahjong.jpg"
+    "icon": "icons/tc/super-mahjong.jpg",
+    "hd": "hd/tc/super-mahjong.jpg"
    },
    {
     "name": "Sugar Rush 1000",
@@ -448,7 +452,8 @@
     "provider": "JL",
     "type": "W",
     "familiar": false,
-    "icon": "icons/tc/charge-buffalo.jpg"
+    "icon": "icons/tc/charge-buffalo.jpg",
+    "hd": "hd/tc/charge-buffalo.jpg"
    },
    {
     "name": "Royale House",
@@ -487,7 +492,8 @@
     "provider": "JL",
     "type": "C",
     "familiar": false,
-    "icon": "icons/tc/devil-fire-bonus-coin.jpg"
+    "icon": "icons/tc/devil-fire-bonus-coin.jpg",
+    "hd": "hd/tc/devil-fire-bonus-coin.jpg"
    },
    {
     "name": "DJ Boom Boom",
@@ -613,7 +619,8 @@
     "provider": "JL",
     "type": "C",
     "familiar": false,
-    "icon": "icons/tc/lucky-coin-hot.jpg"
+    "icon": "icons/tc/lucky-coin-hot.jpg",
+    "hd": "hd/tc/lucky-coin-hot.jpg"
    },
    {
     "name": "Iceland",
@@ -790,7 +797,8 @@
     "provider": "L365",
     "type": "M",
     "familiar": false,
-    "icon": "icons/zyra/mahjong-coming.jpg"
+    "icon": "icons/zyra/mahjong-coming.jpg",
+    "hd": "hd/zyra/mahjong-coming.jpg"
    },
    {
     "name": "Gates of Olympus Super Scatter",
@@ -813,7 +821,8 @@
     "provider": "L365",
     "type": "W",
     "familiar": false,
-    "icon": "icons/zyra/zeus.jpg"
+    "icon": "icons/zyra/zeus.jpg",
+    "hd": "hd/zyra/zeus.jpg"
    },
    {
     "name": "Great Blue",
@@ -900,14 +909,16 @@
     "provider": "ACEWIN",
     "type": "R",
     "familiar": false,
-    "icon": "icons/zyra/hot-shot.jpg"
+    "icon": "icons/zyra/hot-shot.jpg",
+    "hd": "hd/zyra/hot-shot.jpg"
    },
    {
     "name": "Charge Buffalo Ascent",
     "provider": "JL",
     "type": "W",
     "familiar": false,
-    "icon": "icons/zyra/charge-buffalo-ascent.jpg"
+    "icon": "icons/zyra/charge-buffalo-ascent.jpg",
+    "hd": "hd/zyra/charge-buffalo-ascent.jpg"
    },
    {
     "name": "Trees of Treasure",

@@ -11,7 +11,7 @@ const GT_EMOJI=['🙂','👍','🍀','😊'];
 /* Agents reply only in BM, English or Chinese; a BM reply to an Indonesian player is allowed. */
 const GT_LANGS=[['en','EN'],['ms','BM'],['zh','中文']];
 const GT_FOOTER='Reply in BM, English or Chinese. Never promise a win.';
-const GT={data:null,config:{games:[],providers:{}},loading:null,error:'',brand:'TC',view:'list',lang:'en',message:null,saving:false,form:{brand:'TC',name:'',provider:'',type:'',familiar:false},provDraft:{}};
+const GT={data:null,config:{games:[],providers:{}},loading:null,error:'',brand:'TC',spin:{TC:0,Zyra:0},view:'list',lang:'en',message:null,saving:false,form:{brand:'TC',name:'',provider:'',type:'',familiar:false},provDraft:{}};
 const gameTipsShown=()=>ADMIN||GAME_TIPS_LIVE;
 
 /* ---- pure helpers (also used by the tests) ---- */
@@ -30,11 +30,12 @@ function gtPool(data,config,brand,day){
   return base;
 }
 /* Today's pick: half the time a well-known game, half the time a lesser-known game of the same type as a well-known
-   one ("If you like X, try Y"). The link is made only when both games really are the same type. */
-function gtToday(data,config,brand,day){
+   one ("If you like X, try Y"). The link is made only when both games really are the same type.
+   spin 0 is the day's shared pick; Shuffle asks for spin 1, 2, … to get other games. */
+function gtToday(data,config,brand,day,spin=0){
   const pool=gtPool(data,config,brand,day),fams=pool.filter(g=>g.familiar),others=pool.filter(g=>!g.familiar);
   if(!pool.length)return null;
-  const r=gtRng(brand+'|pick|'+day);
+  const r=gtRng(brand+'|pick|'+day+(spin?'|'+spin:''));
   let pick=null,anchor=null;
   if(fams.length&&r()<0.5)pick=gtPick(r,fams);
   else if(fams.length){
@@ -44,7 +45,13 @@ function gtToday(data,config,brand,day){
   }else pick=gtPick(r,pool);
   const more=fams.filter(g=>g!==pick&&g!==anchor),extra=[];
   while(more.length&&extra.length<2)extra.push(more.splice(Math.floor(r()*more.length),1)[0]);
-  return{pick,anchor,list:[pick,...(anchor?[anchor]:[]),...extra].slice(0,3)};
+  return{pick,anchor,spin,list:[pick,...(anchor?[anchor]:[]),...extra].slice(0,3)};
+}
+/* The next shuffle after `spin` whose pick differs from the current one (a few tries; small pools may repeat). */
+function gtNextSpin(data,config,brand,day,spin){
+  const now=gtToday(data,config,brand,day,spin)?.pick?.name;
+  let s=spin+1;for(let i=0;i<20&&gtToday(data,config,brand,day,s)?.pick?.name===now;i++)s++;
+  return s;
 }
 function gtSentences(text,lang){const parts=lang==='zh'?text.split(/(?<=[。！？])/):text.split(/(?<=[.!?])\s+(?=[A-Z“"0-9])/);return parts.map(x=>x.trim()).filter(Boolean)}
 /* A ready message: one sentence per bubble, at most one emoji in the whole message, never a win promise. */
@@ -92,11 +99,12 @@ function gtIcon(g){
 }
 const gtLine=g=>{const prov=gtProvider(GT.data,GT.config,g.provider);return g.name+(prov?` (${prov})`:'')};
 function gtListView(today){
-  const LBL={en:{pick:"Today's pick",known:'Well-known',like:'plays like',tip:'Tip idea'},ms:{pick:'Pilihan hari ini',known:'Popular',like:'cara main macam',tip:'Idea tip'},zh:{pick:'今日推荐',known:'热门',like:'玩法像',tip:'小贴士'}}[GT.lang];
-  const rows=today.list.map((g,i)=>{const sub=[gtProvider(GT.data,GT.config,g.provider),i===0?LBL.pick+(today.anchor?` · ${LBL.like} ${today.anchor.name}`:''):g===today.anchor?LBL.known:''].filter(Boolean).join(' · ');
+  const LBL={en:{pick:"Today's pick",shuf:'Suggestion',known:'Well-known',like:'plays like',tip:'Tip idea'},ms:{pick:'Pilihan hari ini',shuf:'Cadangan',known:'Popular',like:'cara main macam',tip:'Idea tip'},zh:{pick:'今日推荐',shuf:'推荐',known:'热门',like:'玩法像',tip:'小贴士'}}[GT.lang];
+  const rows=today.list.map((g,i)=>{const sub=[gtProvider(GT.data,GT.config,g.provider),i===0?(today.spin?LBL.shuf:LBL.pick)+(today.anchor?` · ${LBL.like} ${today.anchor.name}`:''):g===today.anchor?LBL.known:''].filter(Boolean).join(' · ');
     return `<div class="gt-row">${gtIcon(g)}<span class="gt-name"><strong>${esc(g.name)}</strong><span>${esc(sub)}</span></span><span class="gt-btns">${g.icon?button('g-image','Image','btn gt-small',`data-i="${i}" aria-label="Copy the ${esc(g.name)} icon"`):''}${button('g-copy-one','Copy','btn gt-small',`data-i="${i}" aria-label="Copy ${esc(g.name)}"`)}</span></div>`}).join('');
   if(!GT.tipFor||GT.tipFor!==today.pick.name+GT.lang){GT.tipFor=today.pick.name+GT.lang;GT.tip=gtPick(Math.random,GT.data.tips[GT.lang][today.pick.type]||GT.data.tips[GT.lang].W)}
-  return `<section class="doc-card"><div class="gt-list">${rows}</div><p class="gt-tip"><b>${esc(LBL.tip)} (${esc(today.pick.name)}):</b> ${esc(GT.tip)}${button('g-new-tip','Another tip','text-button')}</p></section>`;
+  const shuffle=`<div class="gt-shuffle"><span class="muted small">${today.spin?`Shuffled · ${today.spin===1?'1 time':today.spin+' times'}`:'Same 3 games for every agent today'}</span><span class="gt-btns">${today.spin?button('g-unshuffle',"Today's pick",'btn gt-small'):''}${button('g-shuffle','Shuffle','btn gt-small',`aria-label="Shuffle: show 3 other games"`)}</span></div>`;
+  return `<section class="doc-card">${shuffle}<div class="gt-list">${rows}</div><p class="gt-tip"><b>${esc(LBL.tip)} (${esc(today.pick.name)}):</b> ${esc(GT.tip)}${button('g-new-tip','Another tip','text-button')}</p></section>`;
 }
 function gtMessageView(today){
   if(!GT.message)return `<section class="doc-card"><p class="doc-tip">Select Generate for a ready message about ${esc(today.pick.name)}. Use it at most once per chat and mix it with your own replies.</p></section>`;
@@ -123,7 +131,7 @@ function gameTipsView(){
   const nav=`<div class="guide-navigation">${button('back',icon('back')+' Library','btn ghost')}</div>`;
   const head=`<header class="document-heading"><div class="document-badges"><span class="category-name">Game Tips</span>${GAME_TIPS_LIVE?'':'<span class="draft-mark">Admin preview · agents cannot see it</span>'}</div><h1 tabindex="-1">Game Tips</h1><p>One game for today and a tip on how it works. Write to the player in your own words.</p></header>`;
   if(!GT.data)return nav+scrolling(`<article class="guide-document">${head}<p class="muted">${GT.error?esc(GT.error)+' Go back and open it again.':'Loading games…'}</p></article>`);
-  const today=gtToday(GT.data,GT.config,GT.brand,gtDay());
+  const today=gtToday(GT.data,GT.config,GT.brand,gtDay(),GT.spin[GT.brand]||0);
   const controls=`<section class="doc-card gt-controls"><div class="gt-ctl"><span class="muted small">Brand</span>${gtSeg('g-brand',GT_BRANDS.map(b=>[b,b]),GT.brand,'Brand')}</div><div class="gt-ctl"><span class="muted small">View</span>${gtSeg('g-view',[['list','List'],['msg','Message']],GT.view,'View')}</div><div class="gt-ctl"><span class="muted small">Language</span>${gtSeg('g-lang',GT_LANGS,GT.lang,'Language')}</div></section>`;
   const body=!today?'<section class="doc-card"><p class="muted">No games for this brand yet.</p></section>':GT.view==='list'?gtListView(today):gtMessageView(today);
   const rules=`<p class="gt-footer">${esc(GT_FOOTER)}</p>`;
@@ -160,8 +168,10 @@ async function gtSave(body){
   finally{GT.saving=false;render({keepScroll:true})}
 }
 async function gameTipsAction(a,b){
-  const today=GT.data&&gtToday(GT.data,GT.config,GT.brand,gtDay());
+  const today=GT.data&&gtToday(GT.data,GT.config,GT.brand,gtDay(),GT.spin[GT.brand]||0);
   if(a==='g-open')return openGameTips();
+  if(a==='g-shuffle'&&GT.data){GT.spin[GT.brand]=gtNextSpin(GT.data,GT.config,GT.brand,gtDay(),GT.spin[GT.brand]||0);GT.message=null}
+  if(a==='g-unshuffle'){GT.spin[GT.brand]=0;GT.message=null}
   if(a==='g-brand'){GT.brand=b.dataset.value;GT.message=null}
   if(a==='g-view')GT.view=b.dataset.value;
   if(a==='g-lang'){GT.lang=b.dataset.value;GT.message=null}
@@ -183,4 +193,4 @@ function gameTipsInput(t){
   if(t.dataset.gProv){GT.provDraft[t.dataset.gProv]=t.value;return true}
   return false;
 }
-if(typeof module!=='undefined')module.exports={gtDay,gtNextDay,gtPool,gtToday,gtCompose,gtSentences,GT_TYPES,GT_LANGS,GT_FOOTER};
+if(typeof module!=='undefined')module.exports={gtNextSpin,gtDay,gtNextDay,gtPool,gtToday,gtCompose,gtSentences,GT_TYPES,GT_LANGS,GT_FOOTER};
