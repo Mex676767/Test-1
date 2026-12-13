@@ -288,3 +288,21 @@ select.f-input{appearance:auto}
 .coming-soon-icon svg{width:22px;height:22px}
 .coming-soon-card h3{font-size:16px}
 .coming-soon-card p{color:var(--muted);font-size:12px;line-height:1.6}
+/* Game Tips card */
+.gt-controls{display:flex;flex-direction:column;gap:8px}
+.gt-ctl{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.gt-ctl>.muted{width:64px}
+.gt-list{display:flex;flex-direction:column}
+.gt-row{display:flex;align-items:center;gap:10px;padding:8px 0;min-width:0}
+.gt-row+.gt-row{border-top:1px solid var(--border)}
+.gt-icon{width:36px;height:36px;border-radius:8px;flex:none;object-fit:cover;background:var(--raised)}
+.gt-initials{display:grid;place-items:center;font-size:11px;font-weight:700;color:var(--muted);border:1px solid var(--border)}
+.gt-name{flex:1;min-width:0;display:flex;flex-direction:column}
+.gt-name strong{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gt-name span{color:var(--muted);font-size:11px}
+.btn.gt-small{min-height:28px;padding:3px 9px;font-size:11px;flex:none}
+.gt-tip{margin:8px 0 0;padding-top:10px;border-top:1px solid var(--border);color:var(--muted);font-size:12px}
+.gt-tip b{color:var(--text);font-weight:600}.gt-tip .text-button{margin-left:6px}
+.gt-form{display:flex;flex-direction:column;gap:10px;margin-top:10px}
+.gt-check{display:flex;align-items:center;gap:8px;font-size:12px}
+.gt-sub{font-size:13px;font-weight:600;margin:16px 0 4px}
+.gt-admin .f-add-row{margin-top:6px}
