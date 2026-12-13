@@ -84,6 +84,14 @@ test('Message view makes the message on opening, with Generate again to change i
   assert.match(source, /button\('g-generate','Generate again'/);
 });
 
+test('every game type has at least 15 different tips in each language', () => {
+  for (const lang of ['en', 'ms', 'zh']) for (const type of Object.keys(GT_TYPES)) {
+    const list = data.tips[lang][type];
+    assert.ok(list.length >= 15, `${lang} ${type}: ${list.length} tips`);
+    assert.equal(new Set(list).size, list.length, `${lang} ${type} has a repeated tip`);
+  }
+});
+
 test('no line promises a win', () => {
   assert.doesNotMatch(allText(), /sure win|confirm menang|pasti menang|guarantee|jamin|保证|一定赢|稳赢/i);
 });
