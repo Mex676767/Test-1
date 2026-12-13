@@ -32,6 +32,14 @@ test('every game has a known type and an icon file that exists', () => {
   }
 });
 
+test('no two games share an icon file', () => {
+  for (const brand of ['TC', 'Zyra']) {
+    const icons = data.groups[brand].map((g) => g.icon);
+    assert.equal(new Set(icons).size, icons.length, brand);
+  }
+  assert.notEqual(data.groups.TC.find((g) => g.name === 'Mahjong Hit').icon, data.groups.TC.find((g) => g.name === 'Mahjong Hit+').icon);
+});
+
 test('every game type has tips in all three languages', () => {
   for (const lang of LANGS) for (const type of Object.keys(GT_TYPES)) assert.ok(data.tips[lang][type]?.length >= 5, `${lang} ${type}`);
 });
