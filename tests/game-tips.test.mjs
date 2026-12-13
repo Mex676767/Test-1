@@ -106,6 +106,7 @@ test('the provider is named whenever it is known', () => {
   assert.ok(gtCompose(data, { providers: { AA: 'Advant Play' } }, unnamed, 'en', seq(7)).bubbles.some((b) => b.includes('Odd Game from Advant Play')));
 });
 
-test('agents do not see the card until it is switched on', () => {
-  assert.match(source, /const GAME_TIPS_LIVE=false;/);
+test('agents see the card (switched on 13 Dec 2026) and the release was bumped with it', () => {
+  assert.match(source, /const GAME_TIPS_LIVE=true;/);
+  assert.ok(JSON.parse(fs.readFileSync(path.join(root, 'widget-release.json'), 'utf8')).release >= '20261213-1');
 });
