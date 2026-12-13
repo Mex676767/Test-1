@@ -31,10 +31,20 @@ function gtPool(data,config,brand,day){
 }
 /* Today's pick: half the time a well-known game, half the time a lesser-known game of the same type as a well-known
    one ("If you like X, try Y"). The link is made only when both games really are the same type.
-   spin 0 is the day's shared pick; Shuffle asks for spin 1, 2, … to get other games. */
+   spin 0 is the day's shared pick; Shuffle asks for spin 1, 2, … to get other games: each shuffle shows the next
+   3 games of the whole list in a mixed order for the day, so every game comes up before any game repeats. */
 function gtToday(data,config,brand,day,spin=0){
   const pool=gtPool(data,config,brand,day),fams=pool.filter(g=>g.familiar),others=pool.filter(g=>!g.familiar);
   if(!pool.length)return null;
+  if(spin>0){
+    const order=[...pool],rs=gtRng(brand+'|order|'+day);
+    for(let i=order.length-1;i>0;i--){const j=Math.floor(rs()*(i+1));[order[i],order[j]]=[order[j],order[i]]}
+    const n=Math.min(3,order.length),list=Array.from({length:n},(_,i)=>order[((spin-1)*n+i)%order.length]);
+    const pick=list[0],same=pick.familiar?[]:fams.filter(g=>g.type===pick.type);
+    /* "plays like" a well-known game of the same type, shown as a label only */
+    const anchor=same.length?same[Math.floor(gtRng(brand+'|anchor|'+day+'|'+spin)()*same.length)]:null;
+    return{pick,anchor,spin,list};
+  }
   const r=gtRng(brand+'|pick|'+day+(spin?'|'+spin:''));
   let pick=null,anchor=null;
   if(fams.length&&r()<0.5)pick=gtPick(r,fams);
