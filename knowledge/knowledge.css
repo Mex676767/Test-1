@@ -306,3 +306,4 @@ select.f-input{appearance:auto}
 .gt-check{display:flex;align-items:center;gap:8px;font-size:12px}
 .gt-sub{font-size:13px;font-weight:600;margin:16px 0 4px}
 .gt-admin .f-add-row{margin-top:6px}
+.gt-footer{margin:0;color:var(--muted);font-size:12px;text-align:center}

@@ -8,6 +8,9 @@ const GT_ID='__game-tips';
 const GT_BRANDS=['TC','Zyra'];
 const GT_TYPES={M:'Mahjong',A:'Ace',S:'Scatter tumble',C:'Coin',R:'Classic 3-reel',W:'Ways',J:'Jackpot'};
 const GT_EMOJI=['🙂','👍','🍀','😊'];
+/* Agents reply only in BM, English or Chinese; a BM reply to an Indonesian player is allowed. */
+const GT_LANGS=[['en','EN'],['ms','BM'],['zh','中文']];
+const GT_FOOTER='Reply in BM, English or Chinese. Never promise a win.';
 const GT={data:null,config:{games:[],providers:{}},loading:null,error:'',brand:'TC',view:'list',lang:'en',message:null,saving:false,form:{brand:'TC',name:'',provider:'',type:'',familiar:false},provDraft:{}};
 const gameTipsShown=()=>ADMIN||GAME_TIPS_LIVE;
 
@@ -121,9 +124,9 @@ function gameTipsView(){
   const head=`<header class="document-heading"><div class="document-badges"><span class="category-name">Game Tips</span>${GAME_TIPS_LIVE?'':'<span class="draft-mark">Admin preview · agents cannot see it</span>'}</div><h1 tabindex="-1">Game Tips</h1><p>One game for today and a tip on how it works. Write to the player in your own words.</p></header>`;
   if(!GT.data)return nav+scrolling(`<article class="guide-document">${head}<p class="muted">${GT.error?esc(GT.error)+' Go back and open it again.':'Loading games…'}</p></article>`);
   const today=gtToday(GT.data,GT.config,GT.brand,gtDay());
-  const controls=`<section class="doc-card gt-controls"><div class="gt-ctl"><span class="muted small">Brand</span>${gtSeg('g-brand',GT_BRANDS.map(b=>[b,b]),GT.brand,'Brand')}</div><div class="gt-ctl"><span class="muted small">View</span>${gtSeg('g-view',[['list','List'],['msg','Message']],GT.view,'View')}</div><div class="gt-ctl"><span class="muted small">Language</span>${gtSeg('g-lang',[['en','EN'],['ms','BM'],['zh','中文']],GT.lang,'Language')}</div></section>`;
+  const controls=`<section class="doc-card gt-controls"><div class="gt-ctl"><span class="muted small">Brand</span>${gtSeg('g-brand',GT_BRANDS.map(b=>[b,b]),GT.brand,'Brand')}</div><div class="gt-ctl"><span class="muted small">View</span>${gtSeg('g-view',[['list','List'],['msg','Message']],GT.view,'View')}</div><div class="gt-ctl"><span class="muted small">Language</span>${gtSeg('g-lang',GT_LANGS,GT.lang,'Language')}</div></section>`;
   const body=!today?'<section class="doc-card"><p class="muted">No games for this brand yet.</p></section>':GT.view==='list'?gtListView(today):gtMessageView(today);
-  const rules=`<aside class="doc-warning"><strong>${icon('warn')} Before you send</strong>Reply in the player's language (BM is not for Indonesian players). Never promise a win and never add amounts, winners or a bonus list to a tip.</aside>`;
+  const rules=`<p class="gt-footer">${esc(GT_FOOTER)}</p>`;
   const bar=`<div class="actionbar"><div class="actions">${GT.view==='msg'?button('g-generate',GT.message?'Generate again':'Generate','btn')+(GT.message?button('g-copy-all',icon('copy')+' Copy all','btn primary copy'):''):button('g-copy-list',icon('copy')+' Copy list','btn primary copy')}</div></div>`;
   return nav+scrolling(`<article class="guide-document">${head}${controls}${body}${rules}${gtAdmin()}</article>`)+(today?bar:'');
 }
@@ -171,4 +174,4 @@ function gameTipsInput(t){
   if(t.dataset.gProv){GT.provDraft[t.dataset.gProv]=t.value;return true}
   return false;
 }
-if(typeof module!=='undefined')module.exports={gtDay,gtNextDay,gtPool,gtToday,gtCompose,gtSentences,GT_TYPES};
+if(typeof module!=='undefined')module.exports={gtDay,gtNextDay,gtPool,gtToday,gtCompose,gtSentences,GT_TYPES,GT_LANGS,GT_FOOTER};
