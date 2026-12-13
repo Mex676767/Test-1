@@ -61,6 +61,19 @@ test('Shuffle shows other games; spin 0 stays the shared daily pick', () => {
   assert.match(source, /button\('g-shuffle','Shuffle'/);
 });
 
+test('Shuffle goes through every game of the brand before any game repeats', () => {
+  for (const brand of ['TC', 'Zyra']) {
+    const day = '2026-12-13', pool = data.groups[brand], rounds = Math.floor(pool.length / 3);
+    const seen = [];
+    for (let s = 1; s <= rounds; s++) seen.push(...gtToday(data, {}, brand, day, s).list.map((g) => g.name));
+    assert.equal(new Set(seen).size, seen.length, `${brand}: a game repeated before the list ran out`);
+    let s = rounds + 1;
+    while (seen.length < pool.length) { for (const g of gtToday(data, {}, brand, day, s++).list) if (!seen.includes(g.name)) seen.push(g.name); }
+    assert.equal(new Set(seen).size, pool.length, `${brand}: every game comes up`);
+    assert.notDeepEqual(gtToday(data, {}, brand, '2026-12-14', 1).list.map((g) => g.name), gtToday(data, {}, brand, day, 1).list.map((g) => g.name), 'a new order each day');
+  }
+});
+
 test('no two games share an icon file', () => {
   for (const brand of ['TC', 'Zyra']) {
     const icons = data.groups[brand].map((g) => g.icon);
