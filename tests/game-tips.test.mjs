@@ -11,7 +11,7 @@ const data = JSON.parse(fs.readFileSync(path.join(dir, 'data.json'), 'utf8'));
 const source = fs.readFileSync(path.join(root, 'knowledge', 'game-tips.js'), 'utf8');
 const sandbox = { module: { exports: {} } };
 vm.runInNewContext(source, sandbox);
-const { gtDay, gtPool, gtToday, gtCompose, gtSentences, GT_TYPES } = sandbox.module.exports;
+const { gtDay, gtPool, gtToday, gtCompose, gtSentences, GT_TYPES, GT_LANGS, GT_FOOTER } = sandbox.module.exports;
 
 const LANGS = ['en', 'ms', 'zh'];
 const EMOJI = /\p{Extended_Pictographic}/gu;
@@ -104,6 +104,24 @@ test('the provider is named whenever it is known', () => {
   assert.ok(bubbles.some((b) => b.includes('Super Ace from JILI')));
   const unnamed = { pick: { name: 'Odd Game', provider: 'AA', type: 'A' }, anchor: null, list: [] };
   assert.ok(gtCompose(data, { providers: { AA: 'Advant Play' } }, unnamed, 'en', seq(7)).bubbles.some((b) => b.includes('Odd Game from Advant Play')));
+});
+
+test('the card offers only BM, English and Chinese', () => {
+  assert.deepEqual(JSON.parse(JSON.stringify(GT_LANGS)), [['en', 'EN'], ['ms', 'BM'], ['zh', '中文']]);
+  for (const part of [data.tips, data.parts]) assert.deepEqual(Object.keys(part).sort(), ['en', 'ms', 'zh']);
+  assert.doesNotMatch(JSON.stringify(data), /indonesia|bahasa indonesia|\bid-ID\b/i);
+  const knowledge = fs.readFileSync(path.join(root, 'knowledge', 'knowledge.js'), 'utf8');
+  assert.match(knowledge, /const LANG_LABELS=\{en:'EN',ms:'BM',zh:'中文'\};/);
+});
+
+test('the footer reads "Reply in BM, English or Chinese. Never promise a win."', () => {
+  assert.equal(GT_FOOTER, 'Reply in BM, English or Chinese. Never promise a win.');
+  assert.match(source, /class="gt-footer">\$\{esc\(GT_FOOTER\)\}/);
+  assert.doesNotMatch(source.replace(/\/\*[\s\S]*?\*\//g, ''), /indonesia/i, 'no Indonesian rule or option in the card');
+});
+
+test('every message bubble has its own Copy button', () => {
+  assert.match(source, /GT\.message\.bubbles\.map\(\(s,i\)=>`<button type="button" class="reply-bubble" data-action="g-copy-bubble" data-i="\$\{i\}"/);
 });
 
 test('agents see the card (switched on 13 Dec 2026) and the release was bumped with it', () => {
