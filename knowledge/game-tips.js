@@ -132,13 +132,22 @@ function gameTipsView(){
 }
 
 /* ---- actions ---- */
+/* Copies the game's 1920 x 1080 picture when it has one, otherwise its icon. */
 async function gtCopyImage(g){
   try{
-    const im=new Image();im.src='game-tips/'+g.icon;await im.decode();
+    const im=new Image();im.src='game-tips/'+(g.hd||g.icon);await im.decode();
     const c=document.createElement('canvas');c.width=im.naturalWidth;c.height=im.naturalHeight;c.getContext('2d').drawImage(im,0,0);
     const blob=await new Promise(r=>c.toBlob(r,'image/png'));
-    await navigator.clipboard.write([new ClipboardItem({'image/png':blob})]);toast('Icon copied. Paste it into the chat.');
-  }catch(e){toast('Image copy is blocked here. Right-click the icon and choose Copy image.')}
+    await navigator.clipboard.write([new ClipboardItem({'image/png':blob})]);toast(g.hd?'Picture copied (1080p). Paste it into the chat.':'Icon copied. Paste it into the chat.');
+  }catch(e){gtShowPicture(g);toast('Copy is blocked here. Right-click the picture and choose Copy image.')}
+}
+/* Opens the picture full size in the Knowledge picture viewer, where it can be right-clicked and copied. */
+function gtShowPicture(g){
+  const dlg=app.querySelector('dialog.picture-modal');if(!dlg)return;
+  const im=dlg.querySelector('img');S.zoom=1;im.removeAttribute('style');dlg.querySelector('.image-window').classList.remove('zoomed');
+  dlg.querySelector('#picture-title').textContent='Game picture';dlg.querySelector('#picture-subtitle').textContent=g.name;
+  im.onload=()=>{fitWidth=im.getBoundingClientRect().width;zoomControls()};
+  im.alt=g.name;im.src='game-tips/'+(g.hd||g.icon);if(!dlg.open)dlg.showModal();
 }
 async function gtSave(body){
   GT.saving=true;render({keepScroll:true});
