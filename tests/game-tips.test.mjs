@@ -79,6 +79,26 @@ test('tips only: no payout, winner or player-count lines, no amounts', () => {
   assert.doesNotMatch(text, /\bRM\s?\d|\{(bet|win|w|p|x)\}/);
 });
 
+test('Message view makes the message on opening, with Generate again to change it', () => {
+  assert.match(source, /function gtMessageView\(today\)\{[\s\S]{0,200}if\(!GT\.message\)GT\.message=gtCompose\(/);
+  assert.match(source, /button\('g-generate','Generate again'/);
+});
+
+test('every game type has at least 15 different tips in each language', () => {
+  for (const lang of ['en', 'ms', 'zh']) for (const type of Object.keys(GT_TYPES)) {
+    const list = data.tips[lang][type];
+    assert.ok(list.length >= 15, `${lang} ${type}: ${list.length} tips`);
+    assert.equal(new Set(list).size, list.length, `${lang} ${type} has a repeated tip`);
+  }
+});
+
+test('QA rules: every tip is one sentence, and no line has luck talk', () => {
+  for (const lang of ['en', 'ms', 'zh']) {
+    for (const type of Object.keys(GT_TYPES)) for (const t of data.tips[lang][type]) assert.equal(gtSentences(t, lang).length, 1, `${lang} ${type}: ${t}`);
+    for (const list of Object.values(data.parts[lang])) for (const s of [].concat(list)) assert.doesNotMatch(s, /\bluck|rezeki|好运|运气|转运/i, s);
+  }
+});
+
 test('no line promises a win', () => {
   assert.doesNotMatch(allText(), /sure win|confirm menang|pasti menang|guarantee|jamin|保证|一定赢|稳赢/i);
 });
