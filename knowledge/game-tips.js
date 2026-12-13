@@ -3,7 +3,7 @@
    amounts, winner counts or player counts, because it has no real figures to show (decision of 13 Dec 2026).
    Uses the helpers of knowledge.js (esc, button, icon, scrolling, render, copy, toast, ADMIN, S). */
 /* Agents see the card only once this is true; the admin preview always shows it. */
-const GAME_TIPS_LIVE=false;
+const GAME_TIPS_LIVE=true;
 const GT_ID='__game-tips';
 const GT_BRANDS=['TC','Zyra'];
 const GT_TYPES={M:'Mahjong',A:'Ace',S:'Scatter tumble',C:'Coin',R:'Classic 3-reel',W:'Ways',J:'Jackpot'};
