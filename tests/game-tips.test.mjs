@@ -79,6 +79,11 @@ test('tips only: no payout, winner or player-count lines, no amounts', () => {
   assert.doesNotMatch(text, /\bRM\s?\d|\{(bet|win|w|p|x)\}/);
 });
 
+test('Message view makes the message on opening, with Generate again to change it', () => {
+  assert.match(source, /function gtMessageView\(today\)\{[\s\S]{0,200}if\(!GT\.message\)GT\.message=gtCompose\(/);
+  assert.match(source, /button\('g-generate','Generate again'/);
+});
+
 test('no line promises a win', () => {
   assert.doesNotMatch(allText(), /sure win|confirm menang|pasti menang|guarantee|jamin|保证|一定赢|稳赢/i);
 });

@@ -107,7 +107,8 @@ function gtListView(today){
   return `<section class="doc-card">${shuffle}<div class="gt-list">${rows}</div><p class="gt-tip"><b>${esc(LBL.tip)} (${esc(today.pick.name)}):</b> ${esc(GT.tip)}${button('g-new-tip','Another tip','text-button')}</p></section>`;
 }
 function gtMessageView(today){
-  if(!GT.message)return `<section class="doc-card"><p class="doc-tip">Select Generate for a ready message about ${esc(today.pick.name)}. Use it at most once per chat and mix it with your own replies.</p></section>`;
+  /* The message is made as soon as the view opens (and again after a brand, language or shuffle change). */
+  if(!GT.message)GT.message=gtCompose(GT.data,GT.config,today,GT.lang);
   return `<section class="doc-card reply-card"><div class="doc-card-head"><h2>Message</h2></div><div class="reply-bubbles">${GT.message.bubbles.map((s,i)=>`<button type="button" class="reply-bubble" data-action="g-copy-bubble" data-i="${i}" aria-label="Copy bubble ${i+1}"><span>${esc(s)}</span>${icon('copy')}</button>`).join('')}</div><p class="doc-tip">Send each bubble on its own. Use Message view at most once per chat.</p></section>`;
 }
 function gtAdmin(){
@@ -135,7 +136,7 @@ function gameTipsView(){
   const controls=`<section class="doc-card gt-controls"><div class="gt-ctl"><span class="muted small">Brand</span>${gtSeg('g-brand',GT_BRANDS.map(b=>[b,b]),GT.brand,'Brand')}</div><div class="gt-ctl"><span class="muted small">View</span>${gtSeg('g-view',[['list','List'],['msg','Message']],GT.view,'View')}</div><div class="gt-ctl"><span class="muted small">Language</span>${gtSeg('g-lang',GT_LANGS,GT.lang,'Language')}</div></section>`;
   const body=!today?'<section class="doc-card"><p class="muted">No games for this brand yet.</p></section>':GT.view==='list'?gtListView(today):gtMessageView(today);
   const rules=`<p class="gt-footer">${esc(GT_FOOTER)}</p>`;
-  const bar=`<div class="actionbar"><div class="actions">${GT.view==='msg'?button('g-generate',GT.message?'Generate again':'Generate','btn')+(GT.message?button('g-copy-all',icon('copy')+' Copy all','btn primary copy'):''):button('g-copy-list',icon('copy')+' Copy list','btn primary copy')}</div></div>`;
+  const bar=`<div class="actionbar"><div class="actions">${GT.view==='msg'?button('g-generate','Generate again','btn')+(GT.message?button('g-copy-all',icon('copy')+' Copy all','btn primary copy'):''):button('g-copy-list',icon('copy')+' Copy list','btn primary copy')}</div></div>`;
   return nav+scrolling(`<article class="guide-document">${head}${controls}${body}${rules}${gtAdmin()}</article>`)+(today?bar:'');
 }
 
