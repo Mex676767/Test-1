@@ -193,13 +193,6 @@
     "hd": "hd/tc/fortune-gems-3.jpg"
    },
    {
-    "name": "Frill Wanted",
-    "provider": "HG",
-    "type": "W",
-    "familiar": false,
-    "icon": "icons/tc/frill-wanted.jpg"
-   },
-   {
     "name": "Fortune Coins Unlimited",
     "provider": "JL",
     "type": "C",
@@ -606,13 +599,6 @@
     "familiar": false,
     "icon": "icons/tc/dragon-gems-wheel.jpg",
     "hd": "hd/tc/dragon-gems-wheel.jpg"
-   },
-   {
-    "name": "Wild Wild West Bounty Scatter",
-    "provider": "AA",
-    "type": "S",
-    "familiar": false,
-    "icon": "icons/tc/wild-wild-west-bounty-scatter.jpg"
    },
    {
     "name": "Lucky Coin Hot",

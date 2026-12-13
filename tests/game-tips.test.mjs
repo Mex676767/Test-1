@@ -20,7 +20,8 @@ const days = Array.from({ length: 60 }, (_, i) => new Date(Date.UTC(2026, 11, 1 
 const seq = (seed) => { let x = seed; return () => { x = (x * 16807) % 2147483647; return (x - 1) / 2147483646; }; };
 
 test('the game lists match the proposal', () => {
-  assert.equal(data.groups.TC.length, 90);
+  assert.equal(data.groups.TC.length, 88);
+  for (const brand of ['TC', 'Zyra']) for (const g of data.groups[brand]) assert.ok(g.hd, `${brand} ${g.name} has a 1080p picture`);
   assert.equal(data.groups.Zyra.length, 30);
   for (const brand of ['TC', 'Zyra']) assert.equal(data.groups[brand].filter((g) => g.familiar).length, 10);
 });
