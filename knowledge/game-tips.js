@@ -94,7 +94,7 @@ const gtLine=g=>{const prov=gtProvider(GT.data,GT.config,g.provider);return g.na
 function gtListView(today){
   const LBL={en:{pick:"Today's pick",known:'Well-known',like:'plays like',tip:'Tip idea'},ms:{pick:'Pilihan hari ini',known:'Popular',like:'cara main macam',tip:'Idea tip'},zh:{pick:'今日推荐',known:'热门',like:'玩法像',tip:'小贴士'}}[GT.lang];
   const rows=today.list.map((g,i)=>{const sub=[gtProvider(GT.data,GT.config,g.provider),i===0?LBL.pick+(today.anchor?` · ${LBL.like} ${today.anchor.name}`:''):g===today.anchor?LBL.known:''].filter(Boolean).join(' · ');
-    return `<div class="gt-row">${gtIcon(g)}<span class="gt-name"><strong>${esc(g.name)}</strong><span>${esc(sub)}</span></span>${g.icon?button('g-image','Image','btn gt-small',`data-i="${i}" aria-label="Copy the ${esc(g.name)} icon"`):''}${button('g-copy-one','Copy','btn gt-small',`data-i="${i}" aria-label="Copy ${esc(g.name)}"`)}</div>`}).join('');
+    return `<div class="gt-row">${gtIcon(g)}<span class="gt-name"><strong>${esc(g.name)}</strong><span>${esc(sub)}</span></span><span class="gt-btns">${g.icon?button('g-image','Image','btn gt-small',`data-i="${i}" aria-label="Copy the ${esc(g.name)} icon"`):''}${button('g-copy-one','Copy','btn gt-small',`data-i="${i}" aria-label="Copy ${esc(g.name)}"`)}</span></div>`}).join('');
   if(!GT.tipFor||GT.tipFor!==today.pick.name+GT.lang){GT.tipFor=today.pick.name+GT.lang;GT.tip=gtPick(Math.random,GT.data.tips[GT.lang][today.pick.type]||GT.data.tips[GT.lang].W)}
   return `<section class="doc-card"><div class="gt-list">${rows}</div><p class="gt-tip"><b>${esc(LBL.tip)} (${esc(today.pick.name)}):</b> ${esc(GT.tip)}${button('g-new-tip','Another tip','text-button')}</p></section>`;
 }
