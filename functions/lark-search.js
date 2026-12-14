@@ -1,6 +1,7 @@
 import { isPositiveBonusStatus, isUnavailableBonusStatus } from "./_lib/bonus-status.js";
 import { saveCaseContext, vipSnapshot } from "./_lib/case-context.js";
 import { clearExclusion } from "./_lib/exclusions.js";
+import { handler as unknownTick } from "./unknown-tick.js";
 import { adapt } from "./_lib/adapt.js";
 import {
   searchRecords, createRecord, toDisplay, getFieldOptionMap, findOldestClaimableRow, expiryEpoch, malaysiaMidnight, runWithRequestStart, noteCounter,
@@ -530,8 +531,17 @@ async function lookupHandler(event, hardEnd) {
     for (const source of new Set(lookupWarnings)) noteCounter(`lookupWarning:${source}`);
     const access = await accessP;
     // forceVip === false: the widget will tick Unknown on this confirmed no-match, which removes the fresh row and writes a
-    // KV exclusion record, so nothing is written here. A widget not yet refreshed sends no forceVip and keeps its Non-VVIP row.
-    const excludedNotVip = notVip === true && lookupBody.forceVip === false;
+    // KV exclusion record, so nothing is written here. A widget not yet refreshed sends no forceVip: the server then does the
+    // same tick itself, so a Non-VVIP chat never stays in the CA table whatever widget version the agent runs.
+    const legacyNotVip = notVip === true && lookupBody.forceVip === undefined;
+    const excludedNotVip = notVip === true && (lookupBody.forceVip === false || legacyNotVip);
+    if (legacyNotVip && !preview && !access.readOnly && caRecordId && event.env?.UNKNOWN_TICKS) {
+      const ids = parseChatLink(chatLink);
+      try {
+        await unknownTick({ env: event.env, body: JSON.stringify({ threadId: ids.threadId, chatId: ids.chatId, agentName: agentVal, recordId: caRecordId,
+          source: "auto", reason: "Non-VVIP", accountKey: chatAccess?.accountKey, brand: brandVal, username: uname }) });
+      } catch (error) { console.warn("Non-VVIP row not removed", String(error?.message || error).slice(0, 160)); }
+    }
     const contextWarnings = !access.readOnly && caRecordId && !excludedNotVip ? await saveCaseContext({ ...lookupBody, recordId: caRecordId, agentName: agentVal }, { snapshot: vipSnapshot(pnlInfo), customerGaveId: "Yes" }) : [];
     lookupWarnings.push(...contextWarnings);
     if (!preview && !access.readOnly && caRecordId && !excludedNotVip && event.env?.UNKNOWN_TICKS) {

@@ -159,10 +159,27 @@ test('a chat with a claimed bonus keeps its row exactly as today (No ID still wr
   assert.deepEqual([h.store.recN.fields['VIP Status'], h.store.recN.fields['Customer Gave ID']], ['Non-VVIP', 'Yes'], 'a claimed Non-VVIP row is marked as today');
 });
 
-test('a widget that has not been refreshed (no forceVip) keeps its Non-VVIP row marked as before, so it is never an unexplained blank row', async (t) => {
+test('a widget that has not been refreshed (no forceVip): the server removes the Non-VVIP row itself, and a later write to it is a quiet skip', async (t) => {
   const h = fakeLark(t, { pnl: 'none' });
-  const looked = await lookup(h.env, fakeKv(), { forceVip: undefined });
-  assert.equal(h.store[looked.body.caRecordId].fields['VIP Status'], 'Non-VVIP');
+  const kv = fakeKv();
+  const looked = await lookup(h.env, kv, { forceVip: undefined });
+  assert.equal(looked.body.notVip, true);
+  assert.equal(h.store[looked.body.caRecordId], undefined, 'no Non-VVIP row is left in the CA table');
+  assert.ok(!writes(h.calls).some((c) => c.method === 'PUT' && 'VIP Status' in (c.body.fields || {})), 'nothing marked Non-VVIP');
+  assert.ok(kv.data.has('t:THREAD1:96 alice'), 'ticked like the widget would');
+
+  await putExclusion(kv, { threadId: 'THREAD1', chatId: 'CHAT1', account: 'lc1', agent: '96 Alice', reason: 'Non-VVIP' });
+  const { handler: recordHandler } = await import('./lark-record.js');
+  const logged = await result(recordHandler({ env: { ...h.env, UNKNOWN_TICKS: kv }, body: JSON.stringify({ recordId: looked.body.caRecordId, agentName: '96 Alice', username: 'player1', brand: 'PP', inquiry: ['Unknown'], status: 'Done', chatLink: LINK }) }));
+  assert.equal(logged.status, 200);
+  assert.deepEqual([logged.body.ok, logged.body.excluded], [true, true]);
+  assert.equal(Object.keys(h.store).length, 0, 'the row is not re-created');
+});
+
+test('a forced lookup (Force lookup) still keeps the row as a VIP', async (t) => {
+  const h = fakeLark(t, { pnl: 'none' });
+  const looked = await lookup(h.env, fakeKv(), { forceVip: true });
+  assert.ok(h.store[looked.body.caRecordId], 'the row is kept');
 });
 
 test('a repeated tick whose row is already gone still writes the exclusion; a row that cannot be deleted is kept, marked and not excluded', async (t) => {
