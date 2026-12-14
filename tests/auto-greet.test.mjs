@@ -450,7 +450,7 @@ test('a refused login is not retried; a dropped connection is, with a growing wa
   refused.sockets[0].receive({ action: 'login', type: 'response', success: false, payload: { error: { type: 'seats_limit_exceeded', message: 'x' } } });
   refused.advance(120_000); await refused.greeter.tick();
   assert.equal(refused.sockets.length, 1);
-  assert.match(refused.greeter.readLog()[0].msg, /seats_limit_exceeded/);
+  assert.match(refused.greeter.readLog()[0].msg, /seats_limit_exceeded: x/, 'the log carries LiveChat\'s own explanation');
 
   const h = harness({ settings: LIVE, chats: () => [], chatDetail: detail() });
   await h.greeter.tick();
@@ -483,4 +483,30 @@ test('only one tab of the browser holds the live connection; switching it off cl
   await a.greeter.tick();
   assert.equal(a.sockets[0].closed, true);
   assert.equal(a.greeter.liveState(), 'off');
+});
+
+test('a login refused as "validation" is tried once more with nothing optional (still away); a second refusal stops it', async () => {
+  const invalid = { action: 'login', type: 'response', success: false, payload: { error: { type: 'validation', message: 'wrong format of request' } } };
+  const h = harness({ settings: LIVE, chats: () => [], chatDetail: detail() });
+  await h.greeter.tick();
+  h.sockets[0].open();
+  assert.ok(!h.sockets[0].sent[0].payload.pushes['3.6'].includes('agent_disconnected'));
+  assert.equal(h.sockets[0].sent[0].payload.application, undefined);
+  h.sockets[0].receive(invalid);
+  assert.equal(h.sockets[0].closed, true);
+  await h.greeter.tick();
+  assert.equal(h.sockets.length, 2, 'the simpler login is tried at the next check');
+  h.sockets[1].open();
+  assert.deepEqual(h.sockets[1].sent[0].payload, { token: 'Bearer agent-token', away: true });
+  h.sockets[1].receive({ action: 'login', type: 'response', success: true, payload: {} });
+  assert.equal(h.greeter.liveState(), 'live');
+
+  const twice = harness({ settings: LIVE, chats: () => [], chatDetail: detail() });
+  await twice.greeter.tick();
+  twice.sockets[0].open(); twice.sockets[0].receive(invalid);
+  await twice.greeter.tick();
+  twice.sockets[1].open(); twice.sockets[1].receive(invalid);
+  twice.advance(120_000); await twice.greeter.tick();
+  assert.equal(twice.sockets.length, 2, 'no third attempt, and never one without away');
+  assert.match(twice.greeter.readLog()[0].msg, /Live connection unavailable \(login refused: validation: wrong format of request\)/);
 });
