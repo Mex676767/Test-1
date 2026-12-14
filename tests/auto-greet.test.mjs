@@ -54,27 +54,32 @@ test('picks the returning greeting only for returning customers, falling back to
   assert.equal(core.pickMessage({ messageNew: '', messageReturning: 'Welcome back' }, { isReturning: false }), 'Welcome back');
 });
 
-test('candidates are only active, recent threads this agent is in and no agent answered', () => {
+test('candidates are active threads this agent is in and has not written in yet (transfers included, any age)', () => {
   const ids = new Set([ME]);
   const chats = [
     summary({ id: 'mine' }),
     summary({ id: 'other', thread: 'T2', agents: ['someone@example.test'] }),
-    summary({ id: 'old', thread: 'T3', createdAt: NOW - core.MAX_THREAD_AGE_MS - 1 }),
-    summary({ id: 'answered', thread: 'T4', lastMessageBy: 'someone@example.test' }),
+    summary({ id: 'old-thread', thread: 'T3', createdAt: NOW - 6 * 3600_000 }),
+    summary({ id: 'transferred', thread: 'T4', lastMessageBy: 'someone@example.test' }),
     summary({ id: 'customer-wrote', thread: 'T5', lastMessageBy: 'cust-1' }),
     summary({ id: 'closed', thread: 'T6', active: false }),
+    summary({ id: 'i-replied', thread: 'T7', lastMessageBy: ME }),
   ];
-  assert.deepEqual([...core.pickCandidates(chats, ids, NOW)].map((c) => c.chatId), ['mine', 'customer-wrote']);
+  assert.deepEqual([...core.pickCandidates(chats, ids, NOW)].map((c) => c.chatId), ['mine', 'old-thread', 'transferred', 'customer-wrote']);
 });
 
-test('a thread with our custom_id or a human agent message counts as answered; a bot message does not', () => {
+test('only my own message or my own greeting counts as answered; a colleague, bot or customer does not', () => {
+  const ids = new Set([ME]);
   const users = [{ id: 'cust-1', type: 'customer' }, { id: ME, type: 'agent' }];
   const withEvents = (events) => ({ users, thread: { events } });
-  assert.equal(core.threadAnswered(withEvents([{ type: 'message', author_id: 'cust-1' }]), 'T1'), false);
-  assert.equal(core.threadAnswered(withEvents([{ type: 'message', author_id: 'b0t1d' }]), 'T1'), false);
-  assert.equal(core.threadAnswered(withEvents([{ type: 'system_message', author_id: 'system' }]), 'T1'), false);
-  assert.equal(core.threadAnswered(withEvents([{ type: 'message', author_id: 'other@example.test' }]), 'T1'), true);
-  assert.equal(core.threadAnswered(withEvents([{ type: 'message', author_id: 'x', custom_id: 'frt-T1' }]), 'T1'), true);
+  assert.equal(core.threadAnswered(withEvents([{ type: 'message', author_id: 'cust-1' }]), 'T1', ids), false);
+  assert.equal(core.threadAnswered(withEvents([{ type: 'message', author_id: 'b0t1d' }]), 'T1', ids), false);
+  assert.equal(core.threadAnswered(withEvents([{ type: 'system_message', author_id: 'system' }]), 'T1', ids), false);
+  assert.equal(core.threadAnswered(withEvents([{ type: 'message', author_id: 'other@example.test' }]), 'T1', ids), false, 'the agent who transferred the chat');
+  assert.equal(core.threadAnswered(withEvents([{ type: 'message', author_id: 'Agent.One@Example.test' }]), 'T1', ids), true);
+  const greeted = (customId) => core.threadAnswered(withEvents([{ type: 'message', author_id: 'other@example.test', custom_id: customId }]), 'T1', ids);
+  assert.equal(greeted(core.greetIdFor('T1', ids)), true, 'my own greeting');
+  assert.equal(greeted(core.greetIdFor('T1', new Set(['other@example.test']))), false, "another agent's auto greeting before the transfer");
 });
 
 test('settings are clamped and default to off', () => {
@@ -131,7 +136,8 @@ test('greets a new assigned chat once, with the returning template and a custom_
   const sends = h.sends();
   assert.equal(sends.length, 1);
   assert.equal(sends[0].auth, 'Bearer agent-token');
-  assert.deepEqual(sends[0].body, { chat_id: 'C1', event: { type: 'message', text: 'Welcome back', visibility: 'all', custom_id: 'frt-T1' } });
+  assert.match(sends[0].body.event.custom_id, /^frt-T1-[0-9a-z]+$/);
+  assert.deepEqual(sends[0].body, { chat_id: 'C1', event: { type: 'message', text: 'Welcome back', visibility: 'all', custom_id: sends[0].body.event.custom_id } });
   assert.equal(h.calls.filter((c) => c.action === 'identity').length, 1);
 });
 
@@ -145,9 +151,21 @@ test('another tab of the same browser does not greet a thread already greeted', 
   assert.equal(a.sends().length + b.sends().length, 1);
 });
 
-test('skips a thread that already has an agent reply', async () => {
+test('greets a chat transferred to me even though the previous agent already wrote in it', async () => {
+  const h = harness({ settings: { enabled: true, messageNew: 'Hi new', messageReturning: 'Welcome back' },
+    chats: () => [summary({ lastMessageBy: 'ursula@example.test', createdAt: NOW - 2 * 3600_000 })],
+    chatDetail: detail([
+      { type: 'message', author_id: 'ursula@example.test', text: 'Hi Boss! Ursula here' },
+      { type: 'message', author_id: 'cust-1', text: 'thx' },
+      { type: 'system_message', author_id: 'system', text: 'Transferred' },
+    ]) });
+  assert.deepEqual([...await h.greeter.tick()], ['greeted']);
+  assert.equal(h.sends().length, 1);
+});
+
+test('skips a thread I already replied in', async () => {
   const h = harness({ settings: { enabled: true, messageNew: 'Hi' }, chats: () => [summary()],
-    chatDetail: detail([{ type: 'message', author_id: 'colleague@example.test' }]) });
+    chatDetail: detail([{ type: 'message', author_id: ME }]) });
   assert.deepEqual([...await h.greeter.tick()], ['answered']);
   await h.greeter.tick();
   assert.equal(h.sends().length, 0);

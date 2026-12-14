@@ -19,7 +19,6 @@
   const LOG_KEY = "ca-autogreet-log";
   const IDENTITY_KEY = "ca-autogreet-identity";
   const POLL_MS = 3000;
-  const MAX_THREAD_AGE_MS = 30 * 60_000;
   const CLAIM_TTL_MS = 60_000;
   const GREETED_TTL_MS = 24 * 60 * 60_000;
   const MAX_SEND_FAILURES = 3;
@@ -31,7 +30,13 @@
   const lower = (value) => String(value ?? "").trim().toLowerCase();
   const toMs = (value) => { const time = Date.parse(value || ""); return Number.isFinite(time) ? time : 0; };
   const validAccount = (value) => (/^lc[12]$/.test(String(value || "")) ? String(value) : "");
-  const greetIdFor = (threadId) => `frt-${threadId}`;
+  const agentTag = (myIds) => {
+    const key = [...(myIds || [])].sort()[0] || "";
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < key.length; i += 1) { hash ^= key.charCodeAt(i); hash = Math.imul(hash, 0x01000193) >>> 0; }
+    return hash.toString(36);
+  };
+  const greetIdFor = (threadId, myIds) => `frt-${threadId}-${agentTag(myIds)}`;
 
   // ---- pure decisions (exported for tests) ----
 
@@ -75,13 +80,11 @@
   const isMe = (user, myIds) => user?.type === "agent"
     && (myIds.has(lower(user.id)) || (user.email && myIds.has(lower(user.email))));
 
-  // LiveChat agent ids are e-mail logins; customers and bots have opaque ids.
-  const isHumanAgentId = (id, customerIds) => {
-    const value = lower(id);
-    return value.includes("@") && !customerIds.has(value);
-  };
+  // Only YOUR messages count: a chat transferred to you still gets your greeting even though the previous agent
+  // (or a bot) already wrote in it, exactly like the extension, which greeted every chat that newly reached you.
+  const writtenByMe = (event, myIds) => MESSAGE_TYPES.has(event?.type) && myIds.has(lower(event?.author_id));
 
-  // Active threads this agent is in, not obviously answered, and not ancient.
+  // Active threads this agent is in where this agent has not written yet.
   function pickCandidates(chats, myIds, now) {
     const candidates = [];
     for (const chat of Array.isArray(chats) ? chats : []) {
@@ -90,24 +93,18 @@
       const users = Array.isArray(chat.users) ? chat.users : [];
       const me = users.find((user) => isMe(user, myIds));
       if (!me || me.present === false) continue;
-      const createdAt = toMs(thread.created_at);
-      if (createdAt && now - createdAt > MAX_THREAD_AGE_MS) continue;
-      const customerIds = new Set(users.filter((user) => user?.type === "customer").map((user) => lower(user.id)));
       const lastMessage = chat.last_event_per_type?.message;
-      if (lastMessage?.thread_id === thread.id && isHumanAgentId(lastMessage.event?.author_id, customerIds)) continue;
-      candidates.push({ chatId: String(chat.id), threadId: String(thread.id), createdAt: createdAt || now });
+      if (lastMessage?.thread_id === thread.id && myIds.has(lower(lastMessage.event?.author_id))) continue;
+      candidates.push({ chatId: String(chat.id), threadId: String(thread.id), createdAt: toMs(thread.created_at) || now });
     }
     return candidates;
   }
 
-  // True when the thread already has our greeting or any message from a human agent (so it needs no first response).
-  function threadAnswered(chat, threadId) {
-    const users = Array.isArray(chat?.users) ? chat.users : [];
-    const customerIds = new Set(users.filter((user) => user?.type === "customer").map((user) => lower(user.id)));
+  // True when this thread already has your greeting or any message you wrote.
+  function threadAnswered(chat, threadId, myIds) {
     const events = Array.isArray(chat?.thread?.events) ? chat.thread.events : [];
-    const greetId = greetIdFor(threadId);
-    return events.some((event) => event?.custom_id === greetId
-      || (MESSAGE_TYPES.has(event?.type) && isHumanAgentId(event?.author_id, customerIds)));
+    const greetId = greetIdFor(threadId, myIds);
+    return events.some((event) => event?.custom_id === greetId || writtenByMe(event, myIds));
   }
 
   function normalizeSettings(raw) {
@@ -266,7 +263,7 @@
       return chats;
     }
 
-    async function greet(candidate, token) {
+    async function greet(candidate, token, myIds) {
       const { chatId, threadId } = candidate;
       if (!claim(threadId)) return "claimed-elsewhere";
       try {
@@ -274,9 +271,9 @@
         if (!stillClaimed(threadId)) return "claimed-elsewhere";
         const chat = await api(token, "get_chat", { chat_id: chatId, thread_id: threadId });
         if (chat?.thread?.active === false) { settled.set(threadId, "closed"); return "closed"; }
-        if (threadAnswered(chat, threadId)) {
+        if (threadAnswered(chat, threadId, myIds)) {
           settled.set(threadId, "answered");
-          log(`Skipped ${chatId}: already answered.`, "info");
+          log(`Skipped ${chatId}: you already replied in this chat.`, "info");
           return "answered";
         }
         const settings = getSettings();
@@ -287,7 +284,7 @@
         if (!text) return "no-message";
         await api(token, "send_event", {
           chat_id: chatId,
-          event: { type: "message", text, visibility: "all", custom_id: greetIdFor(threadId) },
+          event: { type: "message", text, visibility: "all", custom_id: greetIdFor(threadId, myIds) },
         });
         markGreeted(threadId);
         settled.set(threadId, "greeted");
@@ -326,7 +323,7 @@
           else warnOnce(`list:${error.message}`, `Could not list chats (${error.message}).`);
           return [];
         }
-        warned.delete("list-401");
+        for (const key of [...warned]) if (key.startsWith("list")) warned.delete(key);
         const time = now();
         const due = [];
         for (const candidate of pickCandidates(chats, ids, time)) {
@@ -338,7 +335,7 @@
         if (firstSeen.size > 500) {
           for (const key of [...firstSeen.keys()].slice(0, firstSeen.size - 500)) firstSeen.delete(key);
         }
-        return await Promise.all(due.map((candidate) => greet(candidate, token)));
+        return await Promise.all(due.map((candidate) => greet(candidate, token, ids)));
       } finally {
         ticking = false;
       }
@@ -545,7 +542,7 @@
 
   // ---- boot ----
 
-  const exported = { classifyCustomer, pickMessage, pickCandidates, threadAnswered, normalizeSettings, createAutoGreeter, settingsCardHtml, bindSettingsCard, mountButton, openPanel, POLL_MS, MAX_THREAD_AGE_MS };
+  const exported = { classifyCustomer, pickMessage, pickCandidates, threadAnswered, normalizeSettings, greetIdFor, createAutoGreeter, settingsCardHtml, bindSettingsCard, mountButton, openPanel, POLL_MS };
   root.AutoGreetCore = exported;
 
   if (root.__AUTO_GREET_NO_BOOT || typeof root.document === "undefined" || typeof root.fetch !== "function") return;
