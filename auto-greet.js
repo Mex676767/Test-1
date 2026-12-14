@@ -18,19 +18,18 @@
   const CLAIM_PREFIX = "ca-autogreet-claim:";
   const LOG_KEY = "ca-autogreet-log";
   const IDENTITY_KEY = "ca-autogreet-identity";
-  const POLL_MS = 1500;
+  const POLL_MS = 1000;
   // LiveChat reloads the widget when a chat opens after the agent had none. A chat that reached the agent (started, or
   // was transferred) less than this long ago has its Send Delay counted from that moment, so the reload time is not
   // added on top of the delay.
   const FRESH_THREAD_MS = 60_000;
-  // A waiting greeting is prepared (claimed, chat read, customer classified) this long before its Send Delay ends, so
-  // the only thing left at that moment is the send itself.
-  const PREPARE_LEAD_MS = 400;
+  // LiveChat asked us to slow down (HTTP 429): no calls for this long.
+  const RATE_LIMIT_PAUSE_MS = 10_000;
   const CLAIM_TTL_MS = 60_000;
   const GREETED_TTL_MS = 24 * 60 * 60_000;
   const MAX_SEND_FAILURES = 3;
   // The same for every agent: the greeting goes out this long after the chat reaches them. Not adjustable.
-  const SEND_DELAY_MS = 3000;
+  const SEND_DELAY_MS = 1000;
   const LOG_LIMIT = 60;
   const DEFAULTS = Object.freeze({ enabled: false, messageNew: "", messageReturning: "", delayMs: SEND_DELAY_MS });
   const MESSAGE_TYPES = new Set(["message", "file", "rich_message"]);
@@ -102,6 +101,17 @@
   }
 
   // Active threads this agent is in where this agent has not written yet.
+  // When the chat reached the agent, read from the conversation itself. The chat list does not always carry the
+  // transfer time, but the conversation has a system entry ("Transferred", "Assigned") stamped with it. Any system entry
+  // counts: at worst a greeting for a chat that was already waiting goes out a little sooner.
+  function arrivedAtFromChat(chat) {
+    let latest = arrivedAt(chat?.thread);
+    for (const event of Array.isArray(chat?.thread?.events) ? chat.thread.events : []) {
+      if (event?.type === "system_message") latest = Math.max(latest, toMs(event.created_at));
+    }
+    return latest;
+  }
+
   function pickCandidates(chats, myIds, now) {
     const candidates = [];
     for (const chat of Array.isArray(chats) ? chats : []) {
@@ -161,8 +171,7 @@
     let identityRetryAt = 0;
     const identityByToken = new Map();
     const firstSeen = new Map();
-    let nextDueAt = 0;
-    const prepared = new Set();
+    let pauseUntil = 0;
     const inFlight = new Set();
     const settled = new Map();
     const failures = new Map();
@@ -292,8 +301,9 @@
       return chats;
     }
 
-    // dueAt (optional): the moment the Send Delay ends. Everything up to the send is done before it; the send waits for it.
-    async function greet(candidate, token, myIds, dueAt = 0) {
+    // The chat is read the moment it is first seen (seenAt); that read gives the real arrival time, the delay is counted
+    // from it, and the send goes out when it ends.
+    async function greet(candidate, token, myIds, seenAt) {
       const { chatId, threadId } = candidate;
       if (inFlight.has(threadId)) return "in-flight";
       if (!claim(threadId)) return "claimed-elsewhere";
@@ -319,7 +329,10 @@
         const status = classifyCustomer(customer);
         const text = pickMessage(settings, status);
         if (!text) return "no-message";
-        const wait = dueAt - now();
+        const time = now();
+        const arrived = Math.max(candidate.arrivedAt, arrivedAtFromChat(chat));
+        const fresh = arrived <= time && time - arrived <= FRESH_THREAD_MS;
+        const wait = (fresh ? arrived : seenAt) + settings.delayMs - time;
         if (wait > 0) {
           await sleep(wait);
           if (!getSettings().enabled) return "disabled";
@@ -335,6 +348,7 @@
         log(`Greeted ${chatId}${name}: ${kind} customer${status.detail ? `, ${status.detail}` : ""}.`, "ok");
         return "greeted";
       } catch (error) {
+        if (error.status === 429) { pauseUntil = now() + RATE_LIMIT_PAUSE_MS; return "rate-limited"; }
         const count = (failures.get(threadId) || 0) + 1;
         failures.set(threadId, count);
         if (count >= MAX_SEND_FAILURES) settled.set(threadId, "failed");
@@ -346,10 +360,12 @@
       }
     }
 
+    // Resolves with the result of every greeting this check started. The next check does not wait for them.
     async function tick() {
       if (ticking) return [];
       ticking = true;
       try {
+        if (now() < pauseUntil) return [];
         const settings = getSettings();
         if (!settings.enabled || (!settings.messageNew.trim() && !settings.messageReturning.trim())) return [];
         const account = accountKey();
@@ -362,38 +378,24 @@
         try {
           chats = await listActiveChats(token);
         } catch (error) {
-          if (error.status === 401) warnOnce("list-401", "LiveChat login expired. Connect LiveChat again to keep auto greeting.");
+          if (error.status === 429) pauseUntil = now() + RATE_LIMIT_PAUSE_MS;
+          else if (error.status === 401) warnOnce("list-401", "LiveChat login expired. Connect LiveChat again to keep auto greeting.");
           else warnOnce(`list:${error.message}`, `Could not list chats (${error.message}).`);
           return [];
         }
         for (const key of [...warned]) if (key.startsWith("list")) warned.delete(key);
         const time = now();
-        const due = [];
-        nextDueAt = 0;
+        const started = [];
         for (const candidate of pickCandidates(chats, ids, time)) {
-          if (settled.has(candidate.threadId) || isGreeted(candidate.threadId)) continue;
-          if (!firstSeen.has(candidate.threadId)) {
-            const fresh = candidate.arrivedAt <= time && time - candidate.arrivedAt <= FRESH_THREAD_MS;
-            firstSeen.set(candidate.threadId, fresh ? candidate.arrivedAt : time);
-          }
-          const dueAt = firstSeen.get(candidate.threadId) + settings.delayMs;
-          if (time < dueAt) {
-            nextDueAt = nextDueAt ? Math.min(nextDueAt, dueAt) : dueAt;
-            if (!prepared.has(candidate.threadId) && !inFlight.has(candidate.threadId)) {
-              prepared.add(candidate.threadId);
-              setTimer(() => {
-                prepared.delete(candidate.threadId);
-                return greet(candidate, token, ids, dueAt).catch(() => "failed");
-              }, Math.max(0, dueAt - time - PREPARE_LEAD_MS));
-            }
-            continue;
-          }
-          due.push(candidate);
+          const id = candidate.threadId;
+          if (settled.has(id) || isGreeted(id) || inFlight.has(id)) continue;
+          if (!firstSeen.has(id)) firstSeen.set(id, time);
+          started.push(greet(candidate, token, ids, firstSeen.get(id)));
         }
         if (firstSeen.size > 500) {
           for (const key of [...firstSeen.keys()].slice(0, firstSeen.size - 500)) firstSeen.delete(key);
         }
-        return await Promise.all(due.map((candidate) => greet(candidate, token, ids)));
+        return Promise.all(started);
       } finally {
         ticking = false;
       }
@@ -401,8 +403,6 @@
 
     return {
       tick,
-      // Milliseconds until the earliest waiting greeting's Send Delay ends (0 = nothing waiting).
-      nextDueIn: () => (nextDueAt ? Math.max(1, nextDueAt - now()) : 0),
       getSettings,
       saveSettings,
       readLog,
@@ -622,7 +622,7 @@
 
   // ---- boot ----
 
-  const exported = { classifyCustomer, pickMessage, pickCandidates, threadAnswered, normalizeSettings, greetIdFor, createAutoGreeter, createWorkerTimer, customerWrote, PREPARE_LEAD_MS, SEND_DELAY_MS, settingsCardHtml, bindSettingsCard, mountButton, openPanel, POLL_MS };
+  const exported = { classifyCustomer, pickMessage, pickCandidates, threadAnswered, normalizeSettings, greetIdFor, createAutoGreeter, createWorkerTimer, customerWrote, arrivedAtFromChat, SEND_DELAY_MS, settingsCardHtml, bindSettingsCard, mountButton, openPanel, POLL_MS };
   root.AutoGreetCore = exported;
 
   if (root.__AUTO_GREET_NO_BOOT || typeof root.document === "undefined" || typeof root.fetch !== "function") return;
@@ -645,12 +645,6 @@
   // Another tab of this browser may switch it on or off; keep the button's state in step.
   root.addEventListener?.("storage", (event) => { if (String(event.key || "").startsWith(SETTINGS_KEY)) refreshButton(greeter, button); });
   // After each check, wake up exactly when a waiting greeting's Send Delay ends instead of at the next poll.
-  let dueTimer = 0;
-  const safeTick = () => greeter.tick()
-    .catch((error) => greeter.log(`Auto greeting error: ${error.message}`, "err"))
-    .then(() => {
-      const wait = greeter.nextDueIn();
-      if (wait > 0 && wait < POLL_MS) { clearTimeout(dueTimer); dueTimer = setTimeout(safeTick, wait + 20); }
-    });
+  const safeTick = () => greeter.tick().catch((error) => greeter.log(`Auto greeting error: ${error.message}`, "err"));
   setTimeout(() => { safeTick(); startTicker(safeTick, POLL_MS); }, 250);
 })(globalThis);
