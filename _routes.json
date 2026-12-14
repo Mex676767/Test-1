@@ -5,6 +5,7 @@
     "/",
     "/index.html",
     "/app.js",
+    "/auto-greet.js",
     "/style.css",
     "/deployment-refresh.js",
     "/vendor/*",
