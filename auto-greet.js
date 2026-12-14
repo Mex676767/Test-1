@@ -30,7 +30,13 @@
   // happen, so nothing has to be asked every second. It logs in as "away", so this connection never keeps the agent
   // accepting chats, and it is only ever closed, never logged out (logout would log the agent out of LiveChat).
   const RTM_URL = "wss://api.livechatinc.com/v3.6/agent/rtm/ws";
-  const LIVE_PUSHES = ["incoming_chat", "chat_transferred", "user_added_to_chat", "incoming_event", "agent_disconnected"];
+  const LIVE_PUSHES = ["incoming_chat", "chat_transferred", "user_added_to_chat", "incoming_event"];
+  // Login messages to try, in order, when LiveChat answers "validation": first asking only for the chat pushes, then
+  // with nothing optional at all. Every one logs in as away; there is deliberately none without it.
+  const LIVE_LOGINS = [
+    (token) => ({ token: `Bearer ${token}`, away: true, pushes: { "3.6": LIVE_PUSHES } }),
+    (token) => ({ token: `Bearer ${token}`, away: true }),
+  ];
   const LIVE_PING_MS = 15_000;
   // While the live connection is up, the chat list is still checked this often, in case a push was lost.
   const BACKUP_POLL_MS = 15_000;
@@ -194,7 +200,7 @@
     let pauseUntil = 0;
     let lastPollAt = 0;
     const WebSocketImpl = deps.WebSocket;
-    const live = { socket: null, token: "", state: "off", stopped: null, retryAt: 0, backoff: 0 };
+    const live = { socket: null, token: "", state: "off", stopped: null, retryAt: 0, backoff: 0, login: 0 };
     const orgByToken = new Map();
     const orgAsked = new Set();
     const pushWork = new Set();
@@ -436,7 +442,19 @@
     function onLiveMessage(message, socket, token, ids) {
       const payload = message?.payload || {};
       if (message?.type === "response" && message.action === "login") {
-        if (message.success === false || payload.error) { stopLive(`login refused: ${payload.error?.type || "unknown"}`); return; }
+        if (message.success === false || payload.error) {
+          const why = [payload.error?.type || "unknown", payload.error?.message].filter(Boolean).join(": ");
+          if (payload.error?.type === "validation" && live.login < LIVE_LOGINS.length - 1) {
+            live.login += 1;
+            closeLive();
+            live.retryAt = 0;
+            lastPollAt = 0;
+            log(`Live connection: LiveChat refused the login (${why}). Trying a simpler one.`, "info");
+            return;
+          }
+          stopLive(`login refused: ${why}`);
+          return;
+        }
         live.state = "live";
         live.backoff = 0;
         lastPollAt = 0;
@@ -479,7 +497,7 @@
       const current = () => live.socket === socket;
       socket.onopen = () => {
         if (!current()) return;
-        liveSend(socket, "login", { token: `Bearer ${token}`, away: true, application: { name: "customer-approaching-autogreet" }, pushes: { "3.6": LIVE_PUSHES } });
+        liveSend(socket, "login", LIVE_LOGINS[live.login](token));
       };
       socket.onmessage = (event) => {
         if (!current()) return;
