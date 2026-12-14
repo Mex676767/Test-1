@@ -82,15 +82,18 @@ test('only my own message or my own greeting counts as answered; a colleague, bo
   assert.equal(greeted(core.greetIdFor('T1', new Set(['other@example.test']))), false, "another agent's auto greeting before the transfer");
 });
 
-test('settings are clamped and default to off', () => {
-  assert.deepEqual({ ...core.normalizeSettings(null) }, { enabled: false, messageNew: '', messageReturning: '', delayMs: 0 });
-  assert.equal(core.normalizeSettings({ delayMs: 999999 }).delayMs, 10000);
-  assert.equal(core.normalizeSettings({ delayMs: -5 }).delayMs, 0);
+test('settings default to off and the delay is fixed at 3 seconds', () => {
+  assert.deepEqual({ ...core.normalizeSettings(null) }, { enabled: false, messageNew: '', messageReturning: '', delayMs: 3000 });
+  assert.equal(core.SEND_DELAY_MS, 3000);
+  for (const saved of [0, 500, 10000, -5, 'x']) {
+    assert.equal(core.normalizeSettings({ delayMs: saved }).delayMs, 3000, 'the delay is 3 s for everyone, whatever an old slider saved');
+  }
   assert.equal(core.normalizeSettings({ enabled: 'yes' }).enabled, false);
 });
 
 function harness({ settings, chats, chatDetail, sendFails = 0, identity = { ok: true, login: 'uuid-1', email: ME }, local, tabId = 'tab-A' } = {}) {
   let time = NOW;
+  const timers = [];
   const calls = [];
   let failuresLeft = sendFails;
   local ||= memoryStorage();
@@ -105,7 +108,7 @@ function harness({ settings, chats, chatDetail, sendFails = 0, identity = { ok: 
     const body = JSON.parse(init.body || '{}');
     if (url === '/livechat-agent-identity') { calls.push({ action: 'identity', body }); return json(identity); }
     const action = String(url).split('/').pop();
-    calls.push({ action, body, auth: init.headers?.Authorization });
+    calls.push({ action, body, auth: init.headers?.Authorization, at: time });
     if (action === 'list_chats') return json({ chats_summary: chats() });
     if (action === 'get_chat') return json(chatDetail(body));
     if (action === 'send_event') {
@@ -115,13 +118,15 @@ function harness({ settings, chats, chatDetail, sendFails = 0, identity = { ok: 
     throw new Error(`unexpected ${url}`);
   };
   const greeter = core.createAutoGreeter({
-    fetch, localStorage: local, sessionStorage: session, now: () => time, sleep: async () => {}, random: () => 0, tabId,
+    fetch, localStorage: local, sessionStorage: session, now: () => time, random: () => 0, tabId,
+    sleep: async (ms) => { time += ms; }, setTimer: (fn, ms) => { timers.push({ fn, ms }); },
   });
-  return { greeter, calls, local, advance: (ms) => { time += ms; }, sends: () => calls.filter((c) => c.action === 'send_event') };
+  return { greeter, calls, local, timers, advance: (ms) => { time += ms; }, sends: () => calls.filter((c) => c.action === 'send_event') };
 }
 
-const detail = (events = [], customer = { id: 'cust-1', type: 'customer', name: 'Ali', statistics: { visits_count: 3 } }) =>
-  () => ({ users: [customer, { id: ME, type: 'agent' }], thread: { id: 'T1', active: true, events } });
+const detail = (events = [], customer = { id: 'cust-1', type: 'customer', name: 'Ali', statistics: { visits_count: 3 } }, { agentOpened = false } = {}) =>
+  () => ({ users: [customer, { id: ME, type: 'agent' }], thread: { id: 'T1', active: true,
+    events: agentOpened ? events : [{ type: 'message', author_id: 'cust-1', text: 'hello' }, ...events] } });
 
 test('does nothing while disabled', async () => {
   const h = harness({ settings: { enabled: false, messageNew: 'Hi' }, chats: () => [summary()], chatDetail: detail() });
@@ -153,7 +158,7 @@ test('another tab of the same browser does not greet a thread already greeted', 
 
 test('greets a chat transferred to me even though the previous agent already wrote in it', async () => {
   const h = harness({ settings: { enabled: true, messageNew: 'Hi new', messageReturning: 'Welcome back' },
-    chats: () => [summary({ lastMessageBy: 'ursula@example.test', createdAt: NOW - 2 * 3600_000 })],
+    chats: () => [summary({ lastMessageBy: 'ursula@example.test', createdAt: NOW - 2 * 3600_000, transferredAt: NOW - 5000 })],
     chatDetail: detail([
       { type: 'message', author_id: 'ursula@example.test', text: 'Hi Boss! Ursula here' },
       { type: 'message', author_id: 'cust-1', text: 'thx' },
@@ -161,6 +166,30 @@ test('greets a chat transferred to me even though the previous agent already wro
     ]) });
   assert.deepEqual([...await h.greeter.tick()], ['greeted']);
   assert.equal(h.sends().length, 1);
+});
+
+test('a chat opened by an agent (nothing from the customer in it) is not greeted', async () => {
+  // Blast reopening a chat, or an agent starting one: the thread has no customer message.
+  for (const events of [[], [{ type: 'system_message', author_id: 'system', text: 'Chat started' }], [{ type: 'message', author_id: 'blast.colleague@example.test', text: 'Promo!' }]]) {
+    const h = harness({ settings: { enabled: true, messageNew: 'Hi' }, chats: () => [summary()], chatDetail: detail(events, undefined, { agentOpened: true }) });
+    assert.deepEqual([...await h.greeter.tick()], ['agent-opened']);
+    await h.greeter.tick();
+    assert.equal(h.sends().length, 0);
+    assert.equal(h.calls.filter((c) => c.action === 'get_chat').length, 1, 'it is not checked again');
+    assert.equal(h.greeter.readLog().filter((e) => /opened by an agent/.test(e.msg)).length, 1);
+  }
+});
+
+test('customerWrote: a message, file or pre-chat form from the customer counts; system and agent events do not', () => {
+  const users = [{ id: 'Cust-1', type: 'customer' }, { id: ME, type: 'agent' }];
+  const wrote = (events) => core.customerWrote({ users, thread: { events } });
+  assert.equal(wrote([{ type: 'message', author_id: 'cust-1' }]), true);
+  assert.equal(wrote([{ type: 'file', author_id: 'cust-1' }]), true);
+  assert.equal(wrote([{ type: 'filled_form', author_id: 'cust-1' }]), true);
+  assert.equal(wrote([{ type: 'system_message', author_id: 'cust-1' }]), false);
+  assert.equal(wrote([{ type: 'message', author_id: ME }]), false);
+  assert.equal(wrote([]), false);
+  assert.equal(core.customerWrote(null), false);
 });
 
 test('skips a thread I already replied in', async () => {
@@ -173,16 +202,61 @@ test('skips a thread I already replied in', async () => {
 });
 
 test('a new chat waits for the Send Delay counted from when the chat started', async () => {
-  const h = harness({ settings: { enabled: true, messageNew: 'Hi', delayMs: 5000 }, chats: () => [summary({ createdAt: NOW })], chatDetail: detail() });
+  const h = harness({ settings: { enabled: true, messageNew: 'Hi', delayMs: 0 }, chats: () => [summary({ createdAt: NOW })], chatDetail: detail() });
   await h.greeter.tick();
-  assert.equal(h.sends().length, 0);
-  assert.equal(h.greeter.nextDueIn(), 5000, 'it knows exactly when to wake up');
-  h.advance(4000); await h.greeter.tick();
+  assert.equal(h.sends().length, 0, 'a saved delay of 0 does not make it instant');
+  assert.equal(h.greeter.nextDueIn(), 3000, 'it knows exactly when to wake up');
+  h.advance(2000); await h.greeter.tick();
   assert.equal(h.sends().length, 0);
   assert.equal(h.greeter.nextDueIn(), 1000);
   h.advance(1000); await h.greeter.tick();
   assert.equal(h.sends().length, 1);
   assert.equal(h.greeter.nextDueIn(), 0, 'nothing left waiting');
+});
+
+test('a waiting greeting is prepared just before its delay ends and sent exactly when it ends', async () => {
+  const h = harness({ settings: { enabled: true, messageNew: 'Hi', delayMs: 3000 }, chats: () => [summary({ createdAt: NOW })], chatDetail: detail() });
+  await h.greeter.tick();
+  assert.equal(h.timers.length, 1, 'one preparation is scheduled');
+  assert.equal(h.timers[0].ms, 3000 - core.PREPARE_LEAD_MS);
+  await h.greeter.tick();
+  assert.equal(h.timers.length, 1, 'a later poll does not schedule it again');
+  h.advance(h.timers[0].ms);
+  assert.equal(await h.timers[0].fn(), 'greeted');
+  const read = h.calls.find((c) => c.action === 'get_chat');
+  assert.ok(read.at < NOW + 3000, 'the chat is read before the delay ends');
+  assert.equal(h.sends().length, 1);
+  assert.equal(h.sends()[0].at, NOW + 3000, 'the send goes out at the moment the delay ends, not after another round of checks');
+  await h.greeter.tick();
+  assert.equal(h.sends().length, 1, 'the next poll does not send again');
+});
+
+test('the prepared greeting is dropped if I reply myself, or switch auto greeting off, during the delay', async () => {
+  let replied = false;
+  const mine = harness({ settings: { enabled: true, messageNew: 'Hi', delayMs: 3000 }, chats: () => [summary({ createdAt: NOW })],
+    chatDetail: () => detail(replied ? [{ type: 'message', author_id: ME }] : [])() });
+  await mine.greeter.tick();
+  replied = true;
+  mine.advance(mine.timers[0].ms);
+  assert.equal(await mine.timers[0].fn(), 'answered');
+  assert.equal(mine.sends().length, 0);
+
+  const off = harness({ settings: { enabled: true, messageNew: 'Hi', delayMs: 3000 }, chats: () => [summary({ createdAt: NOW })], chatDetail: detail() });
+  await off.greeter.tick();
+  off.greeter.saveSettings({ enabled: false }, 'lc1');
+  off.advance(off.timers[0].ms);
+  assert.equal(await off.timers[0].fn(), 'disabled');
+  assert.equal(off.sends().length, 0);
+});
+
+test('a poll that lands while a prepared greeting is waiting to send does not send a second one', async () => {
+  const h = harness({ settings: { enabled: true, messageNew: 'Hi', delayMs: 3000 }, chats: () => [summary({ createdAt: NOW })], chatDetail: detail() });
+  await h.greeter.tick();
+  h.advance(3000);
+  const [prepared, polled] = await Promise.all([h.timers[0].fn(), h.greeter.tick()]);
+  assert.equal(prepared, 'greeted');
+  assert.ok([...polled].every((result) => result === 'in-flight'), 'the poll never greets it itself');
+  assert.equal(h.sends().length, 1);
 });
 
 test('time lost to a widget reload counts toward the delay: a chat already older than the delay is greeted at once', async () => {

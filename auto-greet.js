@@ -18,17 +18,21 @@
   const CLAIM_PREFIX = "ca-autogreet-claim:";
   const LOG_KEY = "ca-autogreet-log";
   const IDENTITY_KEY = "ca-autogreet-identity";
-  const POLL_MS = 2000;
+  const POLL_MS = 1500;
   // LiveChat reloads the widget when a chat opens after the agent had none. A chat that reached the agent (started, or
   // was transferred) less than this long ago has its Send Delay counted from that moment, so the reload time is not
   // added on top of the delay.
   const FRESH_THREAD_MS = 60_000;
+  // A waiting greeting is prepared (claimed, chat read, customer classified) this long before its Send Delay ends, so
+  // the only thing left at that moment is the send itself.
+  const PREPARE_LEAD_MS = 400;
   const CLAIM_TTL_MS = 60_000;
   const GREETED_TTL_MS = 24 * 60 * 60_000;
   const MAX_SEND_FAILURES = 3;
-  const MAX_DELAY_MS = 10_000;
+  // The same for every agent: the greeting goes out this long after the chat reaches them. Not adjustable.
+  const SEND_DELAY_MS = 3000;
   const LOG_LIMIT = 60;
-  const DEFAULTS = Object.freeze({ enabled: false, messageNew: "", messageReturning: "", delayMs: 0 });
+  const DEFAULTS = Object.freeze({ enabled: false, messageNew: "", messageReturning: "", delayMs: SEND_DELAY_MS });
   const MESSAGE_TYPES = new Set(["message", "file", "rich_message"]);
 
   const lower = (value) => String(value ?? "").trim().toLowerCase();
@@ -120,14 +124,22 @@
     return events.some((event) => event?.custom_id === greetId || writtenByMe(event, myIds));
   }
 
+  // A chat the customer started has something from the customer in it (a message, a file, the pre-chat form). A chat an
+  // agent opened (Blast reopening a chat, an agent starting one) has nothing from the customer yet: it is not greeted.
+  function customerWrote(chat) {
+    const users = Array.isArray(chat?.users) ? chat.users : [];
+    const customerIds = new Set(users.filter((user) => user?.type === "customer").map((user) => lower(user.id)));
+    const events = Array.isArray(chat?.thread?.events) ? chat.thread.events : [];
+    return events.some((event) => event?.type !== "system_message" && customerIds.has(lower(event?.author_id)));
+  }
+
   function normalizeSettings(raw) {
     const value = raw && typeof raw === "object" ? raw : {};
-    const delay = Number(value.delayMs);
     return {
       enabled: value.enabled === true,
       messageNew: typeof value.messageNew === "string" ? value.messageNew : "",
       messageReturning: typeof value.messageReturning === "string" ? value.messageReturning : "",
-      delayMs: Number.isFinite(delay) ? Math.min(MAX_DELAY_MS, Math.max(0, Math.round(delay))) : 0,
+      delayMs: SEND_DELAY_MS,
     };
   }
 
@@ -138,7 +150,8 @@
     const local = deps.localStorage;
     const session = deps.sessionStorage;
     const now = deps.now || (() => Date.now());
-    const sleep = deps.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    const setTimer = deps.setTimer || ((fn, ms) => setTimeout(fn, ms));
+    const sleep = deps.sleep || ((ms) => new Promise((resolve) => setTimer(resolve, ms)));
     const random = deps.random || Math.random;
     const accountFromUrl = deps.accountFromUrl || (() => "");
     const tabId = deps.tabId || `tab-${now()}-${Math.floor(random() * 1e9)}`;
@@ -149,6 +162,8 @@
     const identityByToken = new Map();
     const firstSeen = new Map();
     let nextDueAt = 0;
+    const prepared = new Set();
+    const inFlight = new Set();
     const settled = new Map();
     const failures = new Map();
     const warned = new Set();
@@ -277,9 +292,12 @@
       return chats;
     }
 
-    async function greet(candidate, token, myIds) {
+    // dueAt (optional): the moment the Send Delay ends. Everything up to the send is done before it; the send waits for it.
+    async function greet(candidate, token, myIds, dueAt = 0) {
       const { chatId, threadId } = candidate;
+      if (inFlight.has(threadId)) return "in-flight";
       if (!claim(threadId)) return "claimed-elsewhere";
+      inFlight.add(threadId);
       try {
         await sleep(50 + Math.floor(random() * 100));
         if (!stillClaimed(threadId)) return "claimed-elsewhere";
@@ -290,12 +308,22 @@
           log(`Skipped ${chatId}: you already replied in this chat.`, "info");
           return "answered";
         }
+        if (!customerWrote(chat)) {
+          settled.set(threadId, "agent-opened");
+          log(`Skipped ${chatId}: opened by an agent (nothing from the customer yet).`, "info");
+          return "agent-opened";
+        }
         const settings = getSettings();
         if (!settings.enabled) return "disabled";
         const customer = (Array.isArray(chat?.users) ? chat.users : []).find((user) => user?.type === "customer");
         const status = classifyCustomer(customer);
         const text = pickMessage(settings, status);
         if (!text) return "no-message";
+        const wait = dueAt - now();
+        if (wait > 0) {
+          await sleep(wait);
+          if (!getSettings().enabled) return "disabled";
+        }
         await api(token, "send_event", {
           chat_id: chatId,
           event: { type: "message", text, visibility: "all", custom_id: greetIdFor(threadId, myIds) },
@@ -313,6 +341,7 @@
         log(`Greeting ${chatId} failed (${error.message})${count >= MAX_SEND_FAILURES ? " — giving up on this chat." : " — will retry."}`, "err");
         return "failed";
       } finally {
+        inFlight.delete(threadId);
         release(threadId);
       }
     }
@@ -348,7 +377,17 @@
             firstSeen.set(candidate.threadId, fresh ? candidate.arrivedAt : time);
           }
           const dueAt = firstSeen.get(candidate.threadId) + settings.delayMs;
-          if (time < dueAt) { nextDueAt = nextDueAt ? Math.min(nextDueAt, dueAt) : dueAt; continue; }
+          if (time < dueAt) {
+            nextDueAt = nextDueAt ? Math.min(nextDueAt, dueAt) : dueAt;
+            if (!prepared.has(candidate.threadId) && !inFlight.has(candidate.threadId)) {
+              prepared.add(candidate.threadId);
+              setTimer(() => {
+                prepared.delete(candidate.threadId);
+                return greet(candidate, token, ids, dueAt).catch(() => "failed");
+              }, Math.max(0, dueAt - time - PREPARE_LEAD_MS));
+            }
+            continue;
+          }
           due.push(candidate);
         }
         if (firstSeen.size > 500) {
@@ -374,6 +413,32 @@
     };
   }
 
+  // One-shot timers that keep time on a hidden page: they run in a Web Worker, falling back to setTimeout.
+  function createWorkerTimer() {
+    const plain = (fn, ms) => setTimeout(fn, Math.max(0, ms));
+    try {
+      const code = "onmessage=function(e){var d=e.data;setTimeout(function(){postMessage(d.id)},d.ms)}";
+      const worker = new Worker(URL.createObjectURL(new Blob([code], { type: "application/javascript" })));
+      const pending = new Map();
+      let nextId = 0;
+      let broken = false;
+      worker.onmessage = (event) => { const entry = pending.get(event.data); pending.delete(event.data); entry?.fn(); };
+      worker.onerror = () => {
+        broken = true;
+        const entries = [...pending.values()];
+        pending.clear();
+        entries.forEach((entry) => plain(entry.fn, entry.at - Date.now()));
+      };
+      return (fn, ms) => {
+        const wait = Math.max(0, Number(ms) || 0);
+        if (broken) { plain(fn, wait); return; }
+        nextId += 1;
+        pending.set(nextId, { fn, at: Date.now() + wait });
+        worker.postMessage({ id: nextId, ms: wait });
+      };
+    } catch (_) { return plain; }
+  }
+
   // Timers on a hidden page are throttled hard by the browser; a Web Worker's are not (the extension learned this).
   function startTicker(fn, ms) {
     try {
@@ -393,7 +458,6 @@
 
   function settingsCardHtml(greeter) {
     const settings = greeter.getSettings();
-    const delay = (settings.delayMs / 1000).toFixed(1);
     return `
       <div class="ag-pop" id="autoGreetCard" role="dialog" aria-label="Auto greeting">
         <div class="ag-hdr">
@@ -430,8 +494,7 @@
           <div>
             <div class="ag-lbl">Send Delay</div>
             <div class="ag-delay-card">
-              <div class="ag-delay-top"><label for="autoGreetDelay">Wait before sending</label><span class="ag-dval" id="agDelayVal">${delay}s</span></div>
-              <input type="range" id="autoGreetDelay" min="0" max="${MAX_DELAY_MS / 1000}" step="0.5" value="${delay}">
+              <div class="ag-delay-top"><label>Sent after the chat reaches you (same for everyone)</label><span class="ag-dval">${(SEND_DELAY_MS / 1000).toFixed(1)}s</span></div>
             </div>
           </div>
 
@@ -454,7 +517,6 @@
     const enabled = $("autoGreetEnabled");
     const newText = $("autoGreetNew");
     const returningText = $("autoGreetReturning");
-    const delay = $("autoGreetDelay");
     const status = $("autoGreetStatus");
     let statusTimer = 0;
 
@@ -506,10 +568,7 @@
     returningText.addEventListener("input", () => { $("agCountReturning").textContent = String(returningText.value.length); });
     saveButton($("agSaveNew"), newText, "messageNew", "New-customer");
     saveButton($("agSaveReturning"), returningText, "messageReturning", "Returning-customer");
-    delay.addEventListener("input", () => {
-      const next = greeter.saveSettings({ delayMs: Number(delay.value) * 1000 });
-      $("agDelayVal").textContent = `${(next.delayMs / 1000).toFixed(1)}s`;
-    });
+
     $("autoGreetClearLog").addEventListener("click", () => greeter.clearLog());
 
     const unsubscribe = greeter.onLog(renderLog);
@@ -563,12 +622,14 @@
 
   // ---- boot ----
 
-  const exported = { classifyCustomer, pickMessage, pickCandidates, threadAnswered, normalizeSettings, greetIdFor, createAutoGreeter, settingsCardHtml, bindSettingsCard, mountButton, openPanel, POLL_MS };
+  const exported = { classifyCustomer, pickMessage, pickCandidates, threadAnswered, normalizeSettings, greetIdFor, createAutoGreeter, createWorkerTimer, customerWrote, PREPARE_LEAD_MS, SEND_DELAY_MS, settingsCardHtml, bindSettingsCard, mountButton, openPanel, POLL_MS };
   root.AutoGreetCore = exported;
 
   if (root.__AUTO_GREET_NO_BOOT || typeof root.document === "undefined" || typeof root.fetch !== "function") return;
 
+  const workerTimer = createWorkerTimer();
   const greeter = createAutoGreeter({
+    setTimer: workerTimer,
     fetch: root.fetch.bind(root),
     localStorage: root.localStorage,
     sessionStorage: root.sessionStorage,

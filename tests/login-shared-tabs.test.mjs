@@ -80,7 +80,7 @@ test('the one-time re-login drops the shared copy as well, and a new tab does no
 test('a tab that already carried the epoch mark in its session (from before this change) is not made to sign in again', () => {
   const b = browser();
   const session = storage();
-  session.setItem('ca-livechat-token-epoch', '2026-10-08-accounts-scopes');
+  session.setItem('ca-livechat-token-epoch', '2026-12-16-chats-access-ro');
   session.setItem('ca-livechat-agent-token:lc1', 'still-good');
   session.setItem('ca-livechat-agent-token-expiry:lc1', String(b.clock.now + 3600_000));
   const context = vm.createContext({ sessionStorage: session, localStorage: b.shared, Number, JSON, Date: { now: () => b.clock.now } });

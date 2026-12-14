@@ -2021,7 +2021,7 @@ function restoreLiveChatLogins() {
   }
 }
 
-const LIVECHAT_TOKEN_EPOCH = "2026-10-08-accounts-scopes";
+const LIVECHAT_TOKEN_EPOCH = "2026-12-16-chats-access-ro";
 const LIVECHAT_TOKEN_EPOCH_KEY = "ca-livechat-token-epoch";
 function dropOldLiveChatTokens() {
   let done = false;
