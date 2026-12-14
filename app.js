@@ -1320,6 +1320,8 @@ function riskInformedUser(s) { return String(s?.username || "").trim().toLowerCa
 function isRiskInformed(s) { return !!s?.riskInformedFor && s.riskInformedFor === riskInformedUser(s); }
 
 const RISK_PLAYER_CAPS = { 20: 188, 30: 288, 40: 388 };
+// The reload that reaches the cap (cap / percentage): reloading more gives no more bonus.
+const RISK_PLAYER_MAX_RELOAD = { 20: 940, 30: 960, 40: 970 };
 
 function riskPlayerCalculation(display, reloadAmount) {
   const percentageMatch = String(display || "").match(/\b(20|30|40)\s*%/i);
@@ -3753,7 +3755,7 @@ function renderTickets(chatId) {
           <div class="risk-claim-preview ${riskCalculation.valid ? "ready" : ""}">
             <span>Claim amount</span>
             <strong class="risk-claim-value">${riskCalculation.valid ? `RM${riskCalculation.formattedClaim}` : "—"}</strong>
-            <small>${riskCalculation.percentage ? `${riskCalculation.percentage}% · Max RM${riskCalculation.cap}` : "Percentage unavailable"}</small>
+            <small>${riskCalculation.percentage ? `${riskCalculation.percentage}% · Max RM${riskCalculation.cap} · reload RM${RISK_PLAYER_MAX_RELOAD[riskCalculation.percentage]} to get the max` : "Percentage unavailable"}</small>
           </div>
         </div>` : ""}
       ${d.requiresFeedback ? `
