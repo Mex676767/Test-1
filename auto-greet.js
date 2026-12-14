@@ -19,8 +19,9 @@
   const LOG_KEY = "ca-autogreet-log";
   const IDENTITY_KEY = "ca-autogreet-identity";
   const POLL_MS = 2000;
-  // LiveChat reloads the widget when a chat opens after the agent had none. A thread younger than this when first seen
-  // has its Send Delay counted from when the chat started, so the reload time is not added on top of the delay.
+  // LiveChat reloads the widget when a chat opens after the agent had none. A chat that reached the agent (started, or
+  // was transferred) less than this long ago has its Send Delay counted from that moment, so the reload time is not
+  // added on top of the delay.
   const FRESH_THREAD_MS = 60_000;
   const CLAIM_TTL_MS = 60_000;
   const GREETED_TTL_MS = 24 * 60 * 60_000;
@@ -87,6 +88,15 @@
   // (or a bot) already wrote in it, exactly like the extension, which greeted every chat that newly reached you.
   const writtenByMe = (event, myIds) => MESSAGE_TYPES.has(event?.type) && myIds.has(lower(event?.author_id));
 
+  // When the chat reached this agent: the last transfer if there was one, otherwise when the thread started.
+  // LiveChat keeps the transfer time on the thread (routing.last_transfer_timestamp, in seconds).
+  function arrivedAt(thread) {
+    const created = toMs(thread?.created_at);
+    let transferred = Number(thread?.properties?.routing?.last_transfer_timestamp) || 0;
+    if (transferred > 0 && transferred < 1e11) transferred *= 1000;
+    return Math.max(created, transferred);
+  }
+
   // Active threads this agent is in where this agent has not written yet.
   function pickCandidates(chats, myIds, now) {
     const candidates = [];
@@ -98,7 +108,7 @@
       if (!me || me.present === false) continue;
       const lastMessage = chat.last_event_per_type?.message;
       if (lastMessage?.thread_id === thread.id && myIds.has(lower(lastMessage.event?.author_id))) continue;
-      candidates.push({ chatId: String(chat.id), threadId: String(thread.id), createdAt: toMs(thread.created_at) || now });
+      candidates.push({ chatId: String(chat.id), threadId: String(thread.id), arrivedAt: arrivedAt(thread) || now });
     }
     return candidates;
   }
@@ -334,8 +344,8 @@
         for (const candidate of pickCandidates(chats, ids, time)) {
           if (settled.has(candidate.threadId) || isGreeted(candidate.threadId)) continue;
           if (!firstSeen.has(candidate.threadId)) {
-            const fresh = candidate.createdAt <= time && time - candidate.createdAt <= FRESH_THREAD_MS;
-            firstSeen.set(candidate.threadId, fresh ? candidate.createdAt : time);
+            const fresh = candidate.arrivedAt <= time && time - candidate.arrivedAt <= FRESH_THREAD_MS;
+            firstSeen.set(candidate.threadId, fresh ? candidate.arrivedAt : time);
           }
           const dueAt = firstSeen.get(candidate.threadId) + settings.delayMs;
           if (time < dueAt) { nextDueAt = nextDueAt ? Math.min(nextDueAt, dueAt) : dueAt; continue; }
@@ -568,6 +578,8 @@
   root.AutoGreet = {
     open: () => openPanel(greeter, root.document, button),
     tick: greeter.tick,
+    // app.js calls this when LiveChat reports the opened chat, so a new chat is checked now, not at the next poll.
+    nudge: () => safeTick(),
   };
   // Another tab of this browser may switch it on or off; keep the button's state in step.
   root.addEventListener?.("storage", (event) => { if (String(event.key || "").startsWith(SETTINGS_KEY)) refreshButton(greeter, button); });

@@ -22,10 +22,10 @@ function memoryStorage(initial = {}) {
   return { values, getItem: (k) => (values.has(k) ? values.get(k) : null), setItem: (k, v) => values.set(k, String(v)), removeItem: (k) => values.delete(k) };
 }
 
-const summary = ({ id = 'C1', thread = 'T1', createdAt = NOW - 5000, agents = [ME], customer = 'cust-1', lastMessageBy, active = true } = {}) => ({
+const summary = ({ id = 'C1', thread = 'T1', createdAt = NOW - 5000, agents = [ME], customer = 'cust-1', lastMessageBy, active = true, transferredAt } = {}) => ({
   id,
   users: [{ id: customer, type: 'customer' }, ...agents.map((a) => ({ id: a, type: 'agent', present: true }))],
-  last_thread_summary: { id: thread, created_at: iso(createdAt), active },
+  last_thread_summary: { id: thread, created_at: iso(createdAt), active, ...(transferredAt ? { properties: { routing: { last_transfer_timestamp: Math.floor(transferredAt / 1000) } } } : {}) },
   ...(lastMessageBy ? { last_event_per_type: { message: { thread_id: thread, event: { author_id: lastMessageBy } } } } : {}),
 });
 
@@ -190,7 +190,23 @@ test('time lost to a widget reload counts toward the delay: a chat already older
   assert.deepEqual([...await h.greeter.tick()], ['greeted']);
 });
 
-test('a chat transferred in an old conversation waits the delay from when it reached me', async () => {
+test('a transferred chat counts the delay from the transfer time, so a slow widget reload does not add to it', async () => {
+  const old = NOW - 2 * 3600_000;
+  // Transferred 12 s ago, the widget only sees it now: the 3 s delay has long passed, greet at once.
+  const late = harness({ settings: { enabled: true, messageNew: 'Hi', delayMs: 3000 },
+    chats: () => [summary({ createdAt: old, transferredAt: NOW - 12_000, lastMessageBy: 'elena@example.test' })], chatDetail: detail() });
+  assert.deepEqual([...await late.greeter.tick()], ['greeted']);
+  // Transferred 1 s ago: 2 s of the delay are left.
+  const soon = harness({ settings: { enabled: true, messageNew: 'Hi', delayMs: 3000 },
+    chats: () => [summary({ createdAt: old, transferredAt: NOW - 1000, lastMessageBy: 'elena@example.test' })], chatDetail: detail() });
+  await soon.greeter.tick();
+  assert.equal(soon.sends().length, 0);
+  assert.equal(soon.greeter.nextDueIn(), 2000);
+  soon.advance(2000); await soon.greeter.tick();
+  assert.equal(soon.sends().length, 1);
+});
+
+test('without a transfer time, a chat in an old conversation waits the delay from when the widget first sees it', async () => {
   const h = harness({ settings: { enabled: true, messageNew: 'Hi', delayMs: 3000 },
     chats: () => [summary({ createdAt: NOW - 2 * 3600_000, lastMessageBy: 'ursula@example.test' })], chatDetail: detail() });
   await h.greeter.tick();

@@ -1925,7 +1925,7 @@ function openFreshArchivedCard(threadId, entry, profile) {
 }
 
 function applyProfile(profile) {
-  reportQaChat(profile);
+  reportQaChat(profile); globalThis.AutoGreet?.nudge?.();
   archiveOpening = "";
   if (!profile || !profile.chat || !profile.chat.id) {
     stopChatStatusPolling();
