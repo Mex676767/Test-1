@@ -1083,7 +1083,7 @@ function applyQaAgent(accountKey) {
   setCurrentLiveChatAccount(accountKey);
   updateAgentBadge();
   document.getElementById("agentLoginOverlay")?.remove();
-  activeMainTab = "unknownChats";
+  activeMainTab = savedMainTab() || "unknownChats";
   syncMainTabs();
   logDiagnostic("Signed in with LiveChat as QA.", "success");
 }
@@ -1485,7 +1485,14 @@ const BONUS_SHOWCASE_PREVIEW = !IS_EMBEDDED_APP;
 let showPreviewClosedChat = false;
 let activeMainTab = "customer";
 const MAIN_TAB_SESSION_KEY = `rc-main-tab:${CONFIGURED_LIVECHAT_ACCOUNT || "default"}`;
-try { if (sessionStorage.getItem(MAIN_TAB_SESSION_KEY) === "blast") activeMainTab = "blast"; } catch (_) {}
+// LiveChat reloads the widget when a chat opens after the agent had none; the agent stays on the tab they chose.
+function savedMainTab() {
+  try {
+    const tab = sessionStorage.getItem(MAIN_TAB_SESSION_KEY) || "";
+    return ["customer", "blast", "tickets", "knowledge", "unknownChats"].includes(tab) ? tab : "";
+  } catch (_) { return ""; }
+}
+{ const tab = savedMainTab(); if (tab && tab !== "unknownChats") activeMainTab = tab; }
 
 const DEPARTMENT_SESSION_KEY = "rc-agent-department";
 let currentDepartment = "cs";
