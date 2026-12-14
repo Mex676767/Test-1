@@ -8,7 +8,7 @@ const fn = name => app.match(new RegExp(`(?:async )?function ${name}\\([^)]*\\) 
 function widget() {
   const state = { chat: { escalation: {}, ticketView: 'list' } };
   const requests = [];
-  const context = vm.createContext({
+  const context = vm.createContext({ renderFollowUpTag: () => '', loadRecentFollowUps: async () => {},
     state, Map, Set, Date, Number, String, TICKET_PAGE_SIZE: 100, TICKET_LOAD_ALL_MAX_PAGES: 20,
     previewMode: true, ticketConfigError: '', ticketDepartments: [], ticketMarkets: [], 
     ticketFields: [{ key: 'member_id' }], liveChatAgentTokens: () => ({}), currentLiveChatAccount: '', storedTicketEmail: () => '', queueMicrotask, showTicketProblem() {},
@@ -421,7 +421,7 @@ test('ticket problems open a dialog: the email box for "account not found", a me
 function accountWorld(over = {}) {
   const calls = { fetches: [], renders: 0, stored: null, problems: [], inbox: [], timers: [] };
   const state = { chat: { escalation: { ticketEmail: over.typed || '' } } };
-  const context = vm.createContext({
+  const context = vm.createContext({ renderFollowUpTag: () => '', loadRecentFollowUps: async () => {},
     state, JSON, Date, Number, String, Object, setTimeout: (callback, ms) => { calls.timers.push({ callback, ms }); }, currentLiveChatAccount: 'lc1', ticketConfigError: '', ticketFields: [{ key: 'member_id' }], fetchTicketConfig: async () => { calls.config = (calls.config || 0) + 1; },
     escapeHtml: (value) => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;'),
     pollTicketNotifications: async () => {}, queueMicrotask, ticketWorkspaceView: () => 'list', ticketSearchResultsByChat: new Map(), refreshTicketInbox: async (...args) => { calls.inbox.push(args); },

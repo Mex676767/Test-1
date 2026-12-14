@@ -19,7 +19,7 @@ const ACCOUNT_SOURCE = [
 function accountWorld({ reply = { ok: true, enabled: true, status: 'found', email: 'alice@company.com', source: 'livechat' }, preview = true, live = false } = {}) {
   const calls = { fetches: 0, timers: [], renders: [] };
   const state = { chat: { escalation: {} }, other: { escalation: {} } };
-  const context = vm.createContext({
+  const context = vm.createContext({ renderFollowUpTag: () => '', loadRecentFollowUps: async () => {},
     state, Object, Date, Number, String, JSON, escapeHtml, queueMicrotask, SETTINGS_ICONS: { ticket: '' },
     setTimeout: (callback, ms) => { calls.timers.push({ callback, ms }); },
     currentLiveChatAccount: 'lc1', ticketConfigError: '', ticketFields: [{ key: 'member_id' }], fetchTicketConfig: async () => {},
@@ -118,7 +118,7 @@ const row = (ref, status = 'OPEN') => ({ ref, fields: { status }, commentCount: 
 function bulkWorld({ tickets, reply } = {}) {
   const calls = { fetches: [], renders: 0, seen: [], used: 0 };
   const results = new Map([['chat', { loading: false, tickets: tickets || [row('TK1'), row('TK2'), row('TK3', 'SOLVED')] }]]);
-  const context = vm.createContext({
+  const context = vm.createContext({ renderFollowUpTag: () => '', loadRecentFollowUps: async () => {},
     Map, Set, Number, String, JSON, Array, Object, Error, escapeHtml,
     state: { chat: { escalation: {}, ticketExplorerAgent: 'all' } }, ticketSearchResultsByChat: results, TICKET_FILTER_ME: '@me',
     TICKET_FIELD_SPECS: [{ stateKey: 'status', keys: ['status'] }],
@@ -241,7 +241,7 @@ test('bulk: the list rows have tick boxes, and the page wires the ticks, the sta
 function meWorld({ agent = '@me', author = true, mineFails = false } = {}) {
   const calls = [];
   const results = new Map();
-  const context = vm.createContext({
+  const context = vm.createContext({ renderFollowUpTag: () => '', loadRecentFollowUps: async () => {},
     Map, Promise, String, Object, Error, JSON, Boolean, Array, ticketBulkStatusOptions: () => [{ value: 'PYM_SOLVED' }, { value: 'OPEN' }], ticketDepartments: [{ id: 60, name: 'Payment' }, { id: 'CS', code: 'CS' }], ticketMarkets: [{ id: 1, label: 'Malaysia' }],
     state: { chat: { ticketExplorerAgent: agent } }, ticketSearchResultsByChat: results,
     TICKET_FILTER_ME: '@me', renderTicketSlot: () => { calls.push({ rendered: true }); }, saveState: () => {}, refreshTicketInbox: async (...args) => { calls.push({ refresh: args }); }, ticketReadAuthor: () => (author ? { accountKey: 'lc1', agentToken: 't' } : undefined),
@@ -353,7 +353,7 @@ test('roster: loaded once when the filters open, kept ten minutes, and a failure
   const source = [line(/let ticketAgentRoster = [^;]+;/), line(/const TICKET_ROSTER_MAX_AGE_MS = [^;]+;/), fn('loadTicketAgentRoster')].join('\n');
   let calls = 0;
   const make = (reply) => {
-    const context = vm.createContext({ Date, Object, Array, state: { chat: {} }, renderTicketSlot: () => {}, ticketReadAuthor: () => ({ accountKey: 'lc1', agentToken: 't' }), ticketReadFailure: (_id, data) => new Error(data.error),
+    const context = vm.createContext({ renderFollowUpTag: () => '', loadRecentFollowUps: async () => {}, Date, Object, Array, state: { chat: {} }, renderTicketSlot: () => {}, ticketReadAuthor: () => ({ accountKey: 'lc1', agentToken: 't' }), ticketReadFailure: (_id, data) => new Error(data.error),
       fetch: async (url) => { calls += 1; return { json: async () => reply, url }; } });
     vm.runInContext(source, context);
     return { run: (code) => vm.runInContext(code, context) };

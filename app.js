@@ -1320,6 +1320,8 @@ function riskInformedUser(s) { return String(s?.username || "").trim().toLowerCa
 function isRiskInformed(s) { return !!s?.riskInformedFor && s.riskInformedFor === riskInformedUser(s); }
 
 const RISK_PLAYER_CAPS = { 20: 188, 30: 288, 40: 388 };
+// The reload that reaches the cap (cap / percentage): reloading more gives no more bonus.
+const RISK_PLAYER_MAX_RELOAD = { 20: 940, 30: 960, 40: 970 };
 
 function riskPlayerCalculation(display, reloadAmount) {
   const percentageMatch = String(display || "").match(/\b(20|30|40)\s*%/i);
@@ -3753,7 +3755,7 @@ function renderTickets(chatId) {
           <div class="risk-claim-preview ${riskCalculation.valid ? "ready" : ""}">
             <span>Claim amount</span>
             <strong class="risk-claim-value">${riskCalculation.valid ? `RM${riskCalculation.formattedClaim}` : "—"}</strong>
-            <small>${riskCalculation.percentage ? `${riskCalculation.percentage}% · Max RM${riskCalculation.cap}` : "Percentage unavailable"}</small>
+            <small>${riskCalculation.percentage ? `${riskCalculation.percentage}% · Max RM${riskCalculation.cap} · reload RM${RISK_PLAYER_MAX_RELOAD[riskCalculation.percentage]} to get the max` : "Percentage unavailable"}</small>
           </div>
         </div>` : ""}
       ${d.requiresFeedback ? `
@@ -5611,7 +5613,7 @@ function renderTicketExplorer(chatId) {
     ${renderTicketBulkBar(chatId, filtered)}
     <div class="ticket-inbox-rows">${filtered.length ? filtered.map(ticket => `<div class="ticket-inbox-row-wrap"><label class="ticket-bulk-check" title="Tick to change several tickets at once"><input type="checkbox" class="ticket-bulk-tick" data-chat="${escapeHtml(chatId)}" data-ref="${escapeHtml(ticket.ref)}" ${ticketBulkFor(chatId).selected.includes(ticket.ref) ? "checked" : ""} ${ticketBulkFor(chatId).running ? "disabled" : ""} aria-label="Select ${escapeHtml(ticket.ref)}" /></label><button type="button" class="ticket-inbox-row" data-action="openTicketResult" data-chat="${escapeHtml(chatId)}" data-ref="${escapeHtml(ticket.ref)}">
       <span class="ticket-inbox-row-top"><span class="ticket-inbox-ref">${escapeHtml(ticket.ref)}</span><span class="ticket-inbox-status ${ticketStatusTone(ticket)}">${escapeHtml(ticketStatusLabel(ticket))}</span></span>
-      <strong class="ticket-inbox-row-title">${escapeHtml(ticketTitle(ticket))}</strong>
+      <span class="ticket-inbox-row-headline"><strong class="ticket-inbox-row-title">${escapeHtml(ticketTitle(ticket))}</strong>${renderFollowUpTag(ticket.ref)}</span>
       <span class="ticket-inbox-row-meta"><span>${escapeHtml(ticket.fields?.member_id || "No player ID")}${ticket.fields?.member_platform || ticket.fields?.brand ? ` · ${escapeHtml(ticketValueDisplay("member_platform", ticket.fields.member_platform || ticket.fields.brand))}` : ""}</span><span>${escapeHtml(ticket.currentDepartment?.name || ticket.currentDepartment?.code || "Unassigned")}</span></span>
       <span class="ticket-inbox-row-meta ticket-inbox-row-raised"><span>${ticketRaisedByLabel(ticket) ? `Raised by ${escapeHtml(ticketRaisedByLabel(ticket))}` : "Raiser unknown"}</span><span>${escapeHtml(ticketRaisedDateLabel(ticket))}</span></span>
       <span class="ticket-inbox-row-bottom"><span>${Number(ticket.commentCount || 0)} comment${Number(ticket.commentCount || 0) === 1 ? "" : "s"}</span><span>${escapeHtml(ticketUpdatedLabel(ticket))}</span></span>
@@ -5964,6 +5966,7 @@ function installTicketDemo() {
       const found = tickets.find((item) => item.ref === url.searchParams.get("ref"));
       return Promise.resolve(found ? reply({ ok: true, ticket: { ...found, comments: comments[found.ref] || [] } }) : reply({ ok: false, error: "Demo ticket not found" }, 404));
     }
+    if (url.pathname === "/ticket-followups") return Promise.resolve(reply({ ok: true, items: [{ ref: "TK2610160001", time: Date.now() - 2 * 3600_000, agent: "Demo Agent" }] }));
     if (url.pathname === "/ticket-attachment") {
       const canvas = document.createElement("canvas");
       canvas.width = 240; canvas.height = 160;
@@ -6322,7 +6325,7 @@ async function checkFollowUp(threadId, { manual = false } = {}) {
       saveFollowUp(threadId, { status: "error", error: `The chat link could not be added (${data.error || "refused"}). Check the conversation below, then press Check now to try again.` });
       return;
     }
-    saveFollowUp(threadId, { status: "linked", error: "" });
+    saveFollowUp(threadId, { status: "linked", linkedAt: Date.now(), error: "" });
     ticketNoteRemember(entry.ref, data.comment?.author?.id ?? null);
     showChatToast(`${entry.ref} · customer update linked to the ticket`, "info");
     for (const [id, s] of Object.entries(state)) {
@@ -6351,6 +6354,41 @@ window.addEventListener("storage", (event) => {
   for (const id of Object.keys(state)) if (state[id]?.ticketRecord) renderTicketSlot(id);
   if (tagged && activeMainTab === "customer") renderChats(activeChats);
 });
+
+// "Followed up" tag on the ticket list: tickets whose customer an agent messaged through Follow up in the last 24
+// hours. Every agent's come from /ticket-followups; this browser's own show at once, before the server lists them.
+const FOLLOW_UP_RECENT_MS = 24 * 60 * 60_000;
+const FOLLOW_UP_RECENT_TTL_MS = 60_000;
+const recentFollowUps = { at: 0, items: [], loading: false };
+function recentFollowUpFor(ref, now = Date.now()) {
+  const own = Object.values(readFollowUps()).filter((entry) => entry.status === "linked")
+    .map((entry) => ({ ref: entry.ref, time: entry.linkedAt || entry.openedAt, agent: entry.agent || "" }));
+  return [...recentFollowUps.items, ...own].filter((item) => item.ref === ref && item.time <= now && now - item.time < FOLLOW_UP_RECENT_MS)
+    .sort((a, b) => b.time - a.time)[0] || null;
+}
+function renderFollowUpTag(ref) {
+  const item = recentFollowUpFor(ref);
+  if (!item) return "";
+  const minutes = Math.floor((Date.now() - item.time) / 60000);
+  const ago = minutes < 1 ? "just now" : minutes < 60 ? `${minutes} min ago` : `${Math.floor(minutes / 60)}h ago`;
+  const when = new Date(item.time).toLocaleString(undefined, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+  return `<span class="ticket-followup-tag" title="${escapeHtml(`Followed up with the customer${item.agent ? ` by ${item.agent}` : ""} · ${when}`)}">Followed up ${ago}</span>`;
+}
+async function loadRecentFollowUps() {
+  if (recentFollowUps.loading || Date.now() - recentFollowUps.at < FOLLOW_UP_RECENT_TTL_MS) return;
+  recentFollowUps.loading = true;
+  try {
+    const data = await (await fetch("/ticket-followups")).json();
+    if (!data.ok || !Array.isArray(data.items)) return;
+    const before = JSON.stringify(recentFollowUps.items);
+    recentFollowUps.items = data.items.filter((item) => /^TK\d{10}$/.test(item?.ref) && Number(item.time) > 0)
+      .map((item) => ({ ref: item.ref, time: Number(item.time), agent: String(item.agent || "") }));
+    recentFollowUps.at = Date.now();
+    if (JSON.stringify(recentFollowUps.items) !== before && activeMainTab === "tickets") {
+      for (const id of Object.keys(state)) if (ticketSearchResultsByChat.has(id)) renderTicketSlot(id);
+    }
+  } catch (_) { } finally { recentFollowUps.loading = false; }
+}
 
 async function sendTicketComment(chatId) {
   const s = state[chatId];
@@ -6499,6 +6537,7 @@ function ticketActiveList(chatId) {
 
 async function searchTickets(chatId, query, mode = "search", { fresh = true } = {}) {
   ticketSearchResultsByChat.set(chatId, { loading: true, tickets: [], mode, query: String(query || "") });
+  void loadRecentFollowUps();
   const agent = state[chatId]?.ticketExplorerAgent;
   const who = ticketScopedWho(agent);
   const filtersKey = JSON.stringify(ticketServerFilters(chatId));
