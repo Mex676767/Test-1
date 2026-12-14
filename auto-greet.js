@@ -23,6 +23,22 @@
   // was transferred) less than this long ago has its Send Delay counted from that moment, so the reload time is not
   // added on top of the delay.
   const FRESH_THREAD_MS = 60_000;
+  // A chat with nothing from the customer in it yet is re-read on every check for this long (a new chat is often listed
+  // a moment before the customer's first message is in it); after that only when the chat list shows a customer event.
+  const QUIET_RECHECK_MS = 15_000;
+  // Live connection (optional, per agent): LiveChat's RTM websocket pushes "new chat" / "transferred" the moment they
+  // happen, so nothing has to be asked every second. It logs in as "away", so this connection never keeps the agent
+  // accepting chats, and it is only ever closed, never logged out (logout would log the agent out of LiveChat).
+  const RTM_URL = "wss://api.livechatinc.com/v3.6/agent/rtm/ws";
+  const LIVE_PUSHES = ["incoming_chat", "chat_transferred", "user_added_to_chat", "incoming_event", "agent_disconnected"];
+  const LIVE_PING_MS = 15_000;
+  // While the live connection is up, the chat list is still checked this often, in case a push was lost.
+  const BACKUP_POLL_MS = 15_000;
+  // One live connection per browser and account: the tab holding it refreshes this mark on every check.
+  const LIVE_OWNER_KEY = "ca-autogreet-live-owner";
+  const LIVE_OWNER_TTL_MS = 8000;
+  // LiveChat's own list of disconnect reasons after which reconnecting is right; after any other, it is not retried.
+  const LIVE_RECONNECT_REASONS = new Set(["access_token_expired", "connection_timeout", "internal_error", "too_many_unauthorized_connections", "role_permissions_changed"]);
   // LiveChat asked us to slow down (HTTP 429): no calls for this long.
   const RATE_LIMIT_PAUSE_MS = 10_000;
   const CLAIM_TTL_MS = 60_000;
@@ -31,7 +47,7 @@
   // The same for every agent: the greeting goes out this long after the chat reaches them. Not adjustable.
   const SEND_DELAY_MS = 1000;
   const LOG_LIMIT = 60;
-  const DEFAULTS = Object.freeze({ enabled: false, messageNew: "", messageReturning: "", delayMs: SEND_DELAY_MS });
+  const DEFAULTS = Object.freeze({ enabled: false, messageNew: "", messageReturning: "", delayMs: SEND_DELAY_MS, live: false });
   const MESSAGE_TYPES = new Set(["message", "file", "rich_message"]);
 
   const lower = (value) => String(value ?? "").trim().toLowerCase();
@@ -122,7 +138,10 @@
       if (!me || me.present === false) continue;
       const lastMessage = chat.last_event_per_type?.message;
       if (lastMessage?.thread_id === thread.id && myIds.has(lower(lastMessage.event?.author_id))) continue;
-      candidates.push({ chatId: String(chat.id), threadId: String(thread.id), arrivedAt: arrivedAt(thread) || now });
+      const customerIds = new Set(users.filter((user) => user?.type === "customer").map((user) => lower(user.id)));
+      const fromCustomer = Object.values(chat.last_event_per_type || {}).some((entry) => entry?.thread_id === thread.id
+        && entry.event?.type !== "system_message" && customerIds.has(lower(entry.event?.author_id)));
+      candidates.push({ chatId: String(chat.id), threadId: String(thread.id), arrivedAt: arrivedAt(thread) || now, fromCustomer });
     }
     return candidates;
   }
@@ -150,6 +169,7 @@
       messageNew: typeof value.messageNew === "string" ? value.messageNew : "",
       messageReturning: typeof value.messageReturning === "string" ? value.messageReturning : "",
       delayMs: SEND_DELAY_MS,
+      live: value.live === true,
     };
   }
 
@@ -172,6 +192,13 @@
     const identityByToken = new Map();
     const firstSeen = new Map();
     let pauseUntil = 0;
+    let lastPollAt = 0;
+    const WebSocketImpl = deps.WebSocket;
+    const live = { socket: null, token: "", state: "off", stopped: null, retryAt: 0, backoff: 0 };
+    const orgByToken = new Map();
+    const orgAsked = new Set();
+    const pushWork = new Set();
+    const quiet = new Map();
     const inFlight = new Set();
     const settled = new Map();
     const failures = new Map();
@@ -262,6 +289,7 @@
       if (identityByToken.has(token)) return identityByToken.get(token);
       const cached = readJson(session, `${IDENTITY_KEY}:${account}`, null);
       if (cached?.token === token && Array.isArray(cached.ids) && cached.ids.length) {
+        if (cached.org) orgByToken.set(token, String(cached.org));
         const ids = new Set(cached.ids);
         identityByToken.set(token, ids);
         return ids;
@@ -278,7 +306,9 @@
         if (!data?.ok || !ids.length) throw new Error(data?.error || "unknown agent");
         const set = new Set(ids);
         identityByToken.set(token, set);
-        writeJson(session, `${IDENTITY_KEY}:${account}`, { token, ids });
+        const org = String(data.organizationId || "");
+        if (org) orgByToken.set(token, org);
+        writeJson(session, `${IDENTITY_KEY}:${account}`, { token, ids, ...(org ? { org } : {}) });
         return set;
       } catch (error) {
         identityRetryAt = now() + 30_000;
@@ -319,8 +349,8 @@
           return "answered";
         }
         if (!customerWrote(chat)) {
-          settled.set(threadId, "agent-opened");
-          log(`Skipped ${chatId}: opened by an agent (nothing from the customer yet).`, "info");
+          // Not final: the customer's first message may simply not be in yet. tick() decides when to look again.
+          if (!quiet.has(threadId)) quiet.set(threadId, now());
           return "agent-opened";
         }
         const settings = getSettings();
@@ -360,6 +390,133 @@
       }
     }
 
+    // ---- live connection ----
+
+    const liveOwnerKey = (account) => `${LIVE_OWNER_KEY}:${account}`;
+    const liveSend = (socket, action, payload) => { try { socket.send(JSON.stringify({ action, payload })); } catch (_) { } };
+
+    function closeLive() {
+      const socket = live.socket;
+      live.socket = null;
+      live.state = "off";
+      if (socket) { try { socket.close(); } catch (_) { } }
+    }
+
+    // Not retried for this login: the regular check carries on alone.
+    function stopLive(reason) {
+      const token = live.token;
+      closeLive();
+      live.stopped = { token };
+      lastPollAt = 0;
+      log(`Live connection unavailable (${reason}). Using the regular check every second instead.`, "warn");
+    }
+
+    function dropLive() {
+      const wasLive = live.state === "live";
+      closeLive();
+      live.backoff = Math.min(60_000, live.backoff ? live.backoff * 2 : 2000);
+      live.retryAt = now() + live.backoff;
+      lastPollAt = 0;
+      if (wasLive) log("Live connection lost. Checking every second until it is back.", "warn");
+    }
+
+    // A chat a push says has just reached this agent: greeted exactly like one found in the chat list.
+    function fromPush(chatId, threadId, token, ids) {
+      const id = String(threadId || "");
+      if (!chatId || !id || !getSettings().enabled) return;
+      if (settled.has(id) || isGreeted(id) || inFlight.has(id)) return;
+      const time = now();
+      if (!firstSeen.has(id)) firstSeen.set(id, time);
+      const work = greet({ chatId: String(chatId), threadId: id, arrivedAt: time, fromCustomer: true }, token, ids, firstSeen.get(id))
+        .catch(() => "failed")
+        .finally(() => pushWork.delete(work));
+      pushWork.add(work);
+    }
+
+    function onLiveMessage(message, socket, token, ids) {
+      const payload = message?.payload || {};
+      if (message?.type === "response" && message.action === "login") {
+        if (message.success === false || payload.error) { stopLive(`login refused: ${payload.error?.type || "unknown"}`); return; }
+        live.state = "live";
+        live.backoff = 0;
+        lastPollAt = 0;
+        log("Live connection on: new chats are greeted the moment LiveChat reports them.", "ok");
+        const ping = () => setTimer(() => { if (live.socket !== socket) return; liveSend(socket, "ping", {}); ping(); }, LIVE_PING_MS);
+        ping();
+        return;
+      }
+      if (message?.type !== "push") return;
+      const mine = (id) => ids.has(lower(id));
+      switch (message.action) {
+        case "agent_disconnected":
+          if (LIVE_RECONNECT_REASONS.has(payload.reason)) dropLive(); else stopLive(String(payload.reason || "disconnected"));
+          break;
+        case "incoming_chat": {
+          const users = Array.isArray(payload.chat?.users) ? payload.chat.users : [];
+          if (users.some((user) => isMe(user, ids) && user.present !== false)) fromPush(payload.chat.id, payload.chat.thread?.id, token, ids);
+          break;
+        }
+        case "chat_transferred":
+          if ((payload.transferred_to?.agent_ids || []).some(mine)) fromPush(payload.chat_id, payload.thread_id, token, ids);
+          break;
+        case "user_added_to_chat":
+          if (isMe(payload.user, ids)) fromPush(payload.chat_id, payload.thread_id, token, ids);
+          break;
+        case "incoming_event":
+          // Only for a chat that was waiting for the customer's first message.
+          if (quiet.has(String(payload.thread_id || "")) && !mine(payload.event?.author_id)) fromPush(payload.chat_id, payload.thread_id, token, ids);
+          break;
+        default:
+      }
+    }
+
+    function openLive(token, org, ids) {
+      let socket;
+      try { socket = new WebSocketImpl(`${RTM_URL}?organization_id=${encodeURIComponent(org)}`); } catch (error) { live.token = token; stopLive(error.message); return; }
+      live.socket = socket;
+      live.token = token;
+      live.state = "connecting";
+      const current = () => live.socket === socket;
+      socket.onopen = () => {
+        if (!current()) return;
+        liveSend(socket, "login", { token: `Bearer ${token}`, away: true, application: { name: "customer-approaching-autogreet" }, pushes: { "3.6": LIVE_PUSHES } });
+      };
+      socket.onmessage = (event) => {
+        if (!current()) return;
+        let message;
+        try { message = JSON.parse(event.data); } catch (_) { return; }
+        try { onLiveMessage(message, socket, token, ids); } catch (error) { log(`Live connection error: ${error.message}`, "err"); }
+      };
+      socket.onclose = () => { if (current()) dropLive(); };
+      socket.onerror = () => { };
+    }
+
+    function askOrg(account, token) {
+      if (orgAsked.has(token)) return;
+      orgAsked.add(token);
+      fetchImpl("/livechat-agent-identity", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accountKey: account, agentToken: token }) })
+        .then((response) => response.json())
+        .then((data) => {
+          if (data?.organizationId) orgByToken.set(token, String(data.organizationId));
+          else { live.token = token; stopLive("LiveChat did not give the organisation id"); }
+        })
+        .catch(() => { orgAsked.delete(token); });
+    }
+
+    // Opens, keeps or closes the live connection; true while pushes are arriving (here or in another tab of this browser).
+    function keepLive(settings, account, token, ids) {
+      if (!settings.live || !WebSocketImpl) { closeLive(); return false; }
+      const record = readJson(local, liveOwnerKey(account), null);
+      if (record && record.owner !== tabId && now() - Number(record.at || 0) < LIVE_OWNER_TTL_MS) { closeLive(); return record.live === true; }
+      if (live.socket && live.token !== token) closeLive();
+      if (!live.socket && live.stopped?.token !== token && now() >= live.retryAt) {
+        const org = orgByToken.get(token);
+        if (org) openLive(token, org, ids); else askOrg(account, token);
+      }
+      writeJson(local, liveOwnerKey(account), { owner: tabId, at: now(), live: live.state === "live" });
+      return live.state === "live";
+    }
+
     // Resolves with the result of every greeting this check started. The next check does not wait for them.
     async function tick() {
       if (ticking) return [];
@@ -367,13 +524,16 @@
       try {
         if (now() < pauseUntil) return [];
         const settings = getSettings();
-        if (!settings.enabled || (!settings.messageNew.trim() && !settings.messageReturning.trim())) return [];
+        if (!settings.enabled || (!settings.messageNew.trim() && !settings.messageReturning.trim())) { closeLive(); return []; }
         const account = accountKey();
         const token = account && agentToken(account);
+        if (!token) closeLive();
         if (!token) { warnOnce(`token:${account}`, "Auto greeting is on, but LiveChat is not connected in this widget. Connect LiveChat to start."); return []; }
         warned.delete(`token:${account}`);
         const ids = await myIds(account, token);
         if (!ids) return [];
+        if (keepLive(settings, account, token, ids) && now() - lastPollAt < BACKUP_POLL_MS) return [];
+        lastPollAt = now();
         let chats;
         try {
           chats = await listActiveChats(token);
@@ -389,8 +549,18 @@
         for (const candidate of pickCandidates(chats, ids, time)) {
           const id = candidate.threadId;
           if (settled.has(id) || isGreeted(id) || inFlight.has(id)) continue;
+          if (quiet.has(id) && !candidate.fromCustomer && time - quiet.get(id) > QUIET_RECHECK_MS) {
+            if (quiet.get(id) > 0) {
+              quiet.set(id, -1);
+              log(`Waiting on ${candidate.chatId}: nothing from the customer yet (opened by an agent). It is greeted if the customer writes first.`, "info");
+            }
+            continue;
+          }
           if (!firstSeen.has(id)) firstSeen.set(id, time);
           started.push(greet(candidate, token, ids, firstSeen.get(id)));
+        }
+        if (quiet.size > 500) {
+          for (const key of [...quiet.keys()].slice(0, quiet.size - 500)) quiet.delete(key);
         }
         if (firstSeen.size > 500) {
           for (const key of [...firstSeen.keys()].slice(0, firstSeen.size - 500)) firstSeen.delete(key);
@@ -403,6 +573,9 @@
 
     return {
       tick,
+      liveState: () => live.state,
+      // Resolves when every greeting started by a push has finished (tests).
+      pushesDone: () => Promise.all([...pushWork]),
       getSettings,
       saveSettings,
       readLog,
@@ -475,6 +648,14 @@
             <span class="ag-switch"><input type="checkbox" id="autoGreetEnabled"${settings.enabled ? " checked" : ""}><span class="ag-track"></span></span>
           </label>
 
+          <label class="ag-toggle-card" id="agLiveCard">
+            <div class="ag-toggle-info">
+              <div class="ag-toggle-title">Live connection <span class="ag-tag new">Beta</span></div>
+              <div class="ag-toggle-sub" id="agLiveSub"></div>
+            </div>
+            <span class="ag-switch"><input type="checkbox" id="autoGreetLive"${settings.live ? " checked" : ""}><span class="ag-track"></span></span>
+          </label>
+
           <div>
             <div class="ag-lbl">Greeting <span class="ag-tag new">New customer</span></div>
             <div class="ag-msg-wrap new-wrap">
@@ -518,6 +699,7 @@
     const newText = $("autoGreetNew");
     const returningText = $("autoGreetReturning");
     const status = $("autoGreetStatus");
+    const liveBox = $("autoGreetLive");
     let statusTimer = 0;
 
     const paint = () => {
@@ -528,6 +710,10 @@
       $("agBadge").textContent = on ? "ON" : "OFF";
       $("agToggleCard").classList.toggle("on", on);
       $("agToggleSub").textContent = on ? "Watching for new chats on LiveChat…" : "Enable to auto-send greeting on new chats";
+      const liveOn = greeter.getSettings().live;
+      liveBox.checked = liveOn;
+      $("agLiveCard").classList.toggle("on", liveOn);
+      $("agLiveSub").textContent = liveOn ? "LiveChat tells the widget the moment a chat arrives" : "Off: the widget asks LiveChat every second";
       if (!statusTimer) {
         status.textContent = on ? "Watching for new chats…" : "Off — toggle to activate";
         status.className = `ag-status-line ${on ? "on" : "off"}`;
@@ -561,6 +747,12 @@
       }
       greeter.saveSettings({ enabled: enabled.checked });
       greeter.log(enabled.checked ? "▶ Auto greet ON" : "■ Auto greet OFF", enabled.checked ? "ok" : "");
+      paint();
+      onChange?.();
+    });
+    liveBox.addEventListener("change", () => {
+      greeter.saveSettings({ live: liveBox.checked });
+      greeter.log(liveBox.checked ? "▶ Live connection ON" : "■ Live connection OFF", liveBox.checked ? "ok" : "");
       paint();
       onChange?.();
     });
@@ -622,7 +814,7 @@
 
   // ---- boot ----
 
-  const exported = { classifyCustomer, pickMessage, pickCandidates, threadAnswered, normalizeSettings, greetIdFor, createAutoGreeter, createWorkerTimer, customerWrote, arrivedAtFromChat, SEND_DELAY_MS, settingsCardHtml, bindSettingsCard, mountButton, openPanel, POLL_MS };
+  const exported = { classifyCustomer, pickMessage, pickCandidates, threadAnswered, normalizeSettings, greetIdFor, createAutoGreeter, createWorkerTimer, customerWrote, arrivedAtFromChat, SEND_DELAY_MS, QUIET_RECHECK_MS, settingsCardHtml, bindSettingsCard, mountButton, openPanel, POLL_MS };
   root.AutoGreetCore = exported;
 
   if (root.__AUTO_GREET_NO_BOOT || typeof root.document === "undefined" || typeof root.fetch !== "function") return;
@@ -630,6 +822,7 @@
   const workerTimer = createWorkerTimer();
   const greeter = createAutoGreeter({
     setTimer: workerTimer,
+    WebSocket: root.WebSocket,
     fetch: root.fetch.bind(root),
     localStorage: root.localStorage,
     sessionStorage: root.sessionStorage,

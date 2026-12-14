@@ -83,7 +83,7 @@ test('only my own message or my own greeting counts as answered; a colleague, bo
 });
 
 test('settings default to off and the delay is fixed at 1 second', () => {
-  assert.deepEqual({ ...core.normalizeSettings(null) }, { enabled: false, messageNew: '', messageReturning: '', delayMs: 1000 });
+  assert.deepEqual({ ...core.normalizeSettings(null) }, { enabled: false, messageNew: '', messageReturning: '', delayMs: 1000, live: false });
   assert.equal(core.SEND_DELAY_MS, 1000);
   for (const saved of [0, 500, 10000, -5, 'x']) {
     assert.equal(core.normalizeSettings({ delayMs: saved }).delayMs, 1000, 'the delay is 1 s for everyone, whatever an old slider saved');
@@ -91,9 +91,19 @@ test('settings default to off and the delay is fixed at 1 second', () => {
   assert.equal(core.normalizeSettings({ enabled: 'yes' }).enabled, false);
 });
 
-function harness({ settings, chats, chatDetail, sendFails = 0, onSleep, listStatus, identity = { ok: true, login: 'uuid-1', email: ME }, local, tabId = 'tab-A' } = {}) {
+function harness({ settings, chats, chatDetail, sendFails = 0, onSleep, listStatus, identity = { ok: true, login: 'uuid-1', email: ME, organizationId: 'org-1' }, local, tabId = 'tab-A' } = {}) {
   let time = NOW;
   const timers = [];
+  const sockets = [];
+  class FakeSocket {
+    constructor(url) { this.url = url; this.sent = []; this.closed = false; sockets.push(this); }
+    send(data) { this.sent.push(JSON.parse(data)); }
+    close() { this.closed = true; }
+    open() { this.onopen?.(); }
+    receive(message) { this.onmessage?.({ data: JSON.stringify(message) }); }
+    login() { this.open(); this.receive({ action: 'login', type: 'response', success: true, payload: {} }); }
+    push(action, payload) { this.receive({ action, type: 'push', payload }); }
+  }
   const calls = [];
   let failuresLeft = sendFails;
   local ||= memoryStorage();
@@ -118,10 +128,10 @@ function harness({ settings, chats, chatDetail, sendFails = 0, onSleep, listStat
     throw new Error(`unexpected ${url}`);
   };
   const greeter = core.createAutoGreeter({
-    fetch, localStorage: local, sessionStorage: session, now: () => time, random: () => 0, tabId,
+    fetch, localStorage: local, sessionStorage: session, now: () => time, random: () => 0, tabId, WebSocket: FakeSocket,
     sleep: async (ms) => { time += ms; await onSleep?.(ms); }, setTimer: (fn, ms) => { timers.push({ fn, ms }); },
   });
-  return { greeter, calls, local, timers, advance: (ms) => { time += ms; }, sends: () => calls.filter((c) => c.action === 'send_event') };
+  return { greeter, calls, local, timers, sockets, lists: () => calls.filter((c) => c.action === 'list_chats').length, advance: (ms) => { time += ms; }, sends: () => calls.filter((c) => c.action === 'send_event') };
 }
 
 const detail = (events = [], customer = { id: 'cust-1', type: 'customer', name: 'Ali', statistics: { visits_count: 3 } }, { agentOpened = false } = {}) =>
@@ -174,10 +184,37 @@ test('a chat opened by an agent (nothing from the customer in it) is not greeted
     const h = harness({ settings: { enabled: true, messageNew: 'Hi' }, chats: () => [summary()], chatDetail: detail(events, undefined, { agentOpened: true }) });
     assert.deepEqual([...await h.greeter.tick()], ['agent-opened']);
     await h.greeter.tick();
+    const early = h.calls.filter((c) => c.action === 'get_chat').length;
+    assert.equal(early, 2, 'it is looked at again for the first seconds');
+    h.advance(core.QUIET_RECHECK_MS + 1000);
+    for (let i = 0; i < 4; i += 1) assert.deepEqual([...await h.greeter.tick()], []);
+    assert.equal(h.calls.filter((c) => c.action === 'get_chat').length, early, 'after that it is left alone');
     assert.equal(h.sends().length, 0);
-    assert.equal(h.calls.filter((c) => c.action === 'get_chat').length, 1, 'it is not checked again');
     assert.equal(h.greeter.readLog().filter((e) => /opened by an agent/.test(e.msg)).length, 1);
   }
+});
+
+test('a brand-new chat listed before the customer\'s first message is in it is greeted once the message shows up', async () => {
+  let arrived = false;
+  const h = harness({ settings: { enabled: true, messageNew: 'Hi' }, chats: () => [summary({ createdAt: NOW })],
+    chatDetail: (body) => detail([], undefined, { agentOpened: !arrived })(body) });
+  assert.deepEqual([...await h.greeter.tick()], ['agent-opened'], 'first look: the conversation is still empty');
+  arrived = true;
+  h.advance(1000);
+  assert.deepEqual([...await h.greeter.tick()], ['greeted']);
+  assert.equal(h.sends().length, 1);
+});
+
+test('a quiet chat is greeted later when the chat list shows the customer wrote', async () => {
+  let wrote = false;
+  const h = harness({ settings: { enabled: true, messageNew: 'Hi' },
+    chats: () => [summary(wrote ? { lastMessageBy: 'cust-1' } : {})],
+    chatDetail: (body) => detail([], undefined, { agentOpened: !wrote })(body) });
+  await h.greeter.tick();
+  h.advance(60_000);
+  assert.deepEqual([...await h.greeter.tick()], []);
+  wrote = true;
+  assert.deepEqual([...await h.greeter.tick()], ['greeted']);
 });
 
 test('customerWrote: a message, file or pre-chat form from the customer counts; system and agent events do not', () => {
@@ -298,4 +335,152 @@ test('without a LiveChat token it only logs once and calls nothing', async () =>
   const greeter = core.createAutoGreeter({ fetch: async () => { throw new Error('should not fetch'); }, localStorage: h.local, sessionStorage: session, now: () => NOW });
   await greeter.tick(); await greeter.tick();
   assert.equal(greeter.readLog().filter((e) => /not connected/.test(e.msg)).length, 1);
+});
+
+// ---- live connection (LiveChat RTM websocket), fake socket only ----
+
+const LIVE = { enabled: true, messageNew: 'Hi', live: true };
+
+test('the live connection is off unless the agent switches it on', async () => {
+  const h = harness({ settings: { enabled: true, messageNew: 'Hi' }, chats: () => [], chatDetail: detail() });
+  await h.greeter.tick(); await h.greeter.tick();
+  assert.equal(h.sockets.length, 0);
+  assert.equal(h.lists(), 2, 'it keeps asking on every check');
+});
+
+test('switched on, it connects with the organisation id, logs in as away with the agent token, and then stops asking every second', async () => {
+  const h = harness({ settings: LIVE, chats: () => [], chatDetail: detail() });
+  await h.greeter.tick();
+  assert.equal(h.sockets.length, 1);
+  assert.equal(h.sockets[0].url, 'wss://api.livechatinc.com/v3.6/agent/rtm/ws?organization_id=org-1');
+  assert.equal(h.greeter.liveState(), 'connecting');
+  h.sockets[0].open();
+  const login = h.sockets[0].sent[0];
+  assert.equal(login.action, 'login');
+  assert.equal(login.payload.token, 'Bearer agent-token');
+  assert.equal(login.payload.away, true, 'this connection must never keep the agent accepting chats');
+  assert.ok(login.payload.pushes['3.6'].includes('incoming_chat') && login.payload.pushes['3.6'].includes('chat_transferred'));
+  h.sockets[0].receive({ action: 'login', type: 'response', success: true, payload: {} });
+  assert.equal(h.greeter.liveState(), 'live');
+  const before = h.lists();
+  await h.greeter.tick();
+  assert.equal(h.lists(), before + 1, 'one check right after connecting, to catch anything that arrived meanwhile');
+  for (let i = 0; i < 10; i += 1) { h.advance(1000); await h.greeter.tick(); }
+  assert.equal(h.lists(), before + 1, 'no asking every second while live');
+  h.advance(6000); await h.greeter.tick();
+  assert.equal(h.lists(), before + 2, 'a backup check every 15 s');
+  assert.equal(h.sockets.length, 1);
+  assert.ok(h.timers.some((timer) => timer.ms === 15_000), 'a ping is scheduled');
+  assert.ok(!h.sockets[0].sent.some((m) => m.action === 'logout'), 'never logs the agent out');
+});
+
+test('a pushed new chat, transfer, or being added to a chat is greeted 1 s after the push, without asking for the chat list', async () => {
+  const pushes = [
+    ['incoming_chat', { chat: { id: 'C1', users: [{ id: 'cust-1', type: 'customer' }, { id: ME, type: 'agent', present: true }], thread: { id: 'T1' } } }],
+    ['chat_transferred', { chat_id: 'C1', thread_id: 'T1', reason: 'manual', transferred_to: { agent_ids: [ME], group_ids: [] } }],
+    ['user_added_to_chat', { chat_id: 'C1', thread_id: 'T1', user: { id: ME, type: 'agent', present: true } }],
+  ];
+  for (const [action, payload] of pushes) {
+    const h = harness({ settings: LIVE, chats: () => [], chatDetail: detail() });
+    await h.greeter.tick();
+    h.sockets[0].login();
+    await h.greeter.tick();
+    const lists = h.lists();
+    h.advance(5000);
+    const at = NOW + 5000;
+    h.sockets[0].push(action, payload);
+    await h.greeter.pushesDone();
+    assert.equal(h.sends().length, 1, action);
+    assert.equal(h.sends()[0].at, at + 1000, `${action}: sent 1 s after the push`);
+    assert.equal(h.lists(), lists, `${action}: no chat list request was needed`);
+    h.sockets[0].push(action, payload);
+    await h.greeter.pushesDone();
+    assert.equal(h.sends().length, 1, `${action}: a repeated push does not greet twice`);
+  }
+});
+
+test('pushes about other agents\' chats are ignored', async () => {
+  const h = harness({ settings: LIVE, chats: () => [], chatDetail: detail() });
+  await h.greeter.tick();
+  h.sockets[0].login();
+  h.sockets[0].push('incoming_chat', { chat: { id: 'C9', users: [{ id: 'cust-9', type: 'customer' }, { id: 'other@example.test', type: 'agent', present: true }], thread: { id: 'T9' } } });
+  h.sockets[0].push('chat_transferred', { chat_id: 'C9', thread_id: 'T9', transferred_to: { agent_ids: ['other@example.test'] } });
+  h.sockets[0].push('user_added_to_chat', { chat_id: 'C9', thread_id: 'T9', user: { id: 'cust-9', type: 'customer' } });
+  h.sockets[0].push('incoming_event', { chat_id: 'C9', thread_id: 'T9', event: { type: 'message', author_id: 'cust-9' } });
+  await h.greeter.pushesDone();
+  assert.equal(h.calls.filter((c) => c.action === 'get_chat').length, 0);
+  assert.equal(h.sends().length, 0);
+});
+
+test('a chat still empty at the push is greeted when the customer\'s first message is pushed', async () => {
+  let wrote = false;
+  const h = harness({ settings: LIVE, chats: () => [], chatDetail: (body) => detail([], undefined, { agentOpened: !wrote })(body) });
+  await h.greeter.tick();
+  h.sockets[0].login();
+  h.sockets[0].push('incoming_chat', { chat: { id: 'C1', users: [{ id: 'cust-1', type: 'customer' }, { id: ME, type: 'agent' }], thread: { id: 'T1' } } });
+  await h.greeter.pushesDone();
+  assert.equal(h.sends().length, 0);
+  wrote = true;
+  h.sockets[0].push('incoming_event', { chat_id: 'C1', thread_id: 'T1', event: { type: 'message', author_id: 'cust-1' } });
+  await h.greeter.pushesDone();
+  assert.equal(h.sends().length, 1);
+});
+
+test('when LiveChat says not to reconnect (e.g. this connection was evicted), it stays off and the every-second check takes over', async () => {
+  for (const reason of ['connection_evicted', 'too_many_connections', 'agent_logged_out_remotely', 'access_token_revoked']) {
+    const h = harness({ settings: LIVE, chats: () => [], chatDetail: detail() });
+    await h.greeter.tick();
+    h.sockets[0].login();
+    await h.greeter.tick();
+    h.sockets[0].push('agent_disconnected', { reason });
+    assert.equal(h.greeter.liveState(), 'off');
+    assert.equal(h.sockets[0].closed, true);
+    const lists = h.lists();
+    for (let i = 0; i < 5; i += 1) { h.advance(60_000); await h.greeter.tick(); }
+    assert.equal(h.sockets.length, 1, `${reason}: no reconnect`);
+    assert.equal(h.lists(), lists + 5, `${reason}: back to asking on every check`);
+    assert.equal(h.greeter.readLog().filter((e) => /Live connection unavailable/.test(e.msg)).length, 1);
+  }
+});
+
+test('a refused login is not retried; a dropped connection is, with a growing wait', async () => {
+  const refused = harness({ settings: LIVE, chats: () => [], chatDetail: detail() });
+  await refused.greeter.tick();
+  refused.sockets[0].open();
+  refused.sockets[0].receive({ action: 'login', type: 'response', success: false, payload: { error: { type: 'seats_limit_exceeded', message: 'x' } } });
+  refused.advance(120_000); await refused.greeter.tick();
+  assert.equal(refused.sockets.length, 1);
+  assert.match(refused.greeter.readLog()[0].msg, /seats_limit_exceeded/);
+
+  const h = harness({ settings: LIVE, chats: () => [], chatDetail: detail() });
+  await h.greeter.tick();
+  h.sockets[0].login();
+  h.sockets[0].onclose();
+  assert.equal(h.greeter.liveState(), 'off');
+  await h.greeter.tick();
+  assert.equal(h.sockets.length, 1, 'not at once');
+  assert.equal(h.lists(), 2, 'the every-second check is back meanwhile');
+  h.advance(2000); await h.greeter.tick();
+  assert.equal(h.sockets.length, 2, 'reconnects after 2 s');
+  h.sockets[1].push('agent_disconnected', { reason: 'connection_timeout' });
+  h.advance(2000); await h.greeter.tick();
+  assert.equal(h.sockets.length, 2, 'second wait is longer');
+  h.advance(2000); await h.greeter.tick();
+  assert.equal(h.sockets.length, 3);
+});
+
+test('only one tab of the browser holds the live connection; switching it off closes it', async () => {
+  const shared = memoryStorage();
+  const a = harness({ settings: LIVE, chats: () => [], chatDetail: detail(), local: shared, tabId: 'tab-A' });
+  const b = harness({ chats: () => [], chatDetail: detail(), local: shared, tabId: 'tab-B' });
+  await a.greeter.tick();
+  a.sockets[0].login();
+  await a.greeter.tick();
+  await b.greeter.tick(); await b.greeter.tick();
+  assert.equal(b.sockets.length, 0, 'the second tab does not open its own');
+  assert.equal(b.lists(), 1, 'and it does not ask every second either while the first tab is live');
+  a.greeter.saveSettings({ live: false }, 'lc1');
+  await a.greeter.tick();
+  assert.equal(a.sockets[0].closed, true);
+  assert.equal(a.greeter.liveState(), 'off');
 });

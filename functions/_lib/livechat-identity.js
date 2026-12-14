@@ -53,5 +53,5 @@ export async function identifyAgent(env, accountKey, agentToken, { withEmail = f
   let emailLookup = email ? "token info" : "";
   if (!email && withEmail && !login.includes("@")) ({ email, via: emailLookup } = await lookupEmail(login, agentToken, pat, signal));
   const identities = [...new Set([login, email].filter(Boolean).map((id) => id.toLowerCase()))];
-  return { ok: true, login, identities, emailLookup };
+  return { ok: true, login, identities, emailLookup, organizationId: clean(info.organization_id) };
 }
