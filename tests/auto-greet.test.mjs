@@ -82,16 +82,16 @@ test('only my own message or my own greeting counts as answered; a colleague, bo
   assert.equal(greeted(core.greetIdFor('T1', new Set(['other@example.test']))), false, "another agent's auto greeting before the transfer");
 });
 
-test('settings default to off and the delay is fixed at 3 seconds', () => {
-  assert.deepEqual({ ...core.normalizeSettings(null) }, { enabled: false, messageNew: '', messageReturning: '', delayMs: 3000 });
-  assert.equal(core.SEND_DELAY_MS, 3000);
+test('settings default to off and the delay is fixed at 1 second', () => {
+  assert.deepEqual({ ...core.normalizeSettings(null) }, { enabled: false, messageNew: '', messageReturning: '', delayMs: 1000 });
+  assert.equal(core.SEND_DELAY_MS, 1000);
   for (const saved of [0, 500, 10000, -5, 'x']) {
-    assert.equal(core.normalizeSettings({ delayMs: saved }).delayMs, 3000, 'the delay is 3 s for everyone, whatever an old slider saved');
+    assert.equal(core.normalizeSettings({ delayMs: saved }).delayMs, 1000, 'the delay is 1 s for everyone, whatever an old slider saved');
   }
   assert.equal(core.normalizeSettings({ enabled: 'yes' }).enabled, false);
 });
 
-function harness({ settings, chats, chatDetail, sendFails = 0, identity = { ok: true, login: 'uuid-1', email: ME }, local, tabId = 'tab-A' } = {}) {
+function harness({ settings, chats, chatDetail, sendFails = 0, onSleep, listStatus, identity = { ok: true, login: 'uuid-1', email: ME }, local, tabId = 'tab-A' } = {}) {
   let time = NOW;
   const timers = [];
   const calls = [];
@@ -109,7 +109,7 @@ function harness({ settings, chats, chatDetail, sendFails = 0, identity = { ok: 
     if (url === '/livechat-agent-identity') { calls.push({ action: 'identity', body }); return json(identity); }
     const action = String(url).split('/').pop();
     calls.push({ action, body, auth: init.headers?.Authorization, at: time });
-    if (action === 'list_chats') return json({ chats_summary: chats() });
+    if (action === 'list_chats') { const status = listStatus?.() || 200; return status === 200 ? json({ chats_summary: chats() }) : json({ error: { type: 'too_many_requests', message: 'slow down' } }, status); }
     if (action === 'get_chat') return json(chatDetail(body));
     if (action === 'send_event') {
       if (failuresLeft > 0) { failuresLeft -= 1; return json({ error: { type: 'internal', message: 'boom' } }, 500); }
@@ -119,7 +119,7 @@ function harness({ settings, chats, chatDetail, sendFails = 0, identity = { ok: 
   };
   const greeter = core.createAutoGreeter({
     fetch, localStorage: local, sessionStorage: session, now: () => time, random: () => 0, tabId,
-    sleep: async (ms) => { time += ms; }, setTimer: (fn, ms) => { timers.push({ fn, ms }); },
+    sleep: async (ms) => { time += ms; await onSleep?.(ms); }, setTimer: (fn, ms) => { timers.push({ fn, ms }); },
   });
   return { greeter, calls, local, timers, advance: (ms) => { time += ms; }, sends: () => calls.filter((c) => c.action === 'send_event') };
 }
@@ -201,91 +201,78 @@ test('skips a thread I already replied in', async () => {
   assert.equal(h.calls.filter((c) => c.action === 'get_chat').length, 1, 'answered threads are not re-fetched');
 });
 
-test('a new chat waits for the Send Delay counted from when the chat started', async () => {
-  const h = harness({ settings: { enabled: true, messageNew: 'Hi', delayMs: 0 }, chats: () => [summary({ createdAt: NOW })], chatDetail: detail() });
+const ON = { enabled: true, messageNew: 'Hi' };
+
+test('a new chat is read at once and greeted exactly 1 s after it started, in a single check', async () => {
+  const h = harness({ settings: { ...ON, delayMs: 0 }, chats: () => [summary({ createdAt: NOW })], chatDetail: detail() });
+  assert.deepEqual([...await h.greeter.tick()], ['greeted']);
+  assert.ok(h.calls.find((c) => c.action === 'get_chat').at < NOW + 200, 'the chat is read as soon as it is seen');
+  assert.equal(h.sends().length, 1);
+  assert.equal(h.sends()[0].at, NOW + 1000, 'sent when the delay ends; a saved delay of 0 does not make it instant');
   await h.greeter.tick();
-  assert.equal(h.sends().length, 0, 'a saved delay of 0 does not make it instant');
-  assert.equal(h.greeter.nextDueIn(), 3000, 'it knows exactly when to wake up');
-  h.advance(2000); await h.greeter.tick();
+  assert.equal(h.sends().length, 1, 'the next check does not send again');
+});
+
+test('switching auto greeting off during the delay cancels the greeting', async () => {
+  let h;
+  h = harness({ settings: ON, chats: () => [summary({ createdAt: NOW })], chatDetail: detail(),
+    onSleep: (ms) => { if (ms > 200) h.greeter.saveSettings({ enabled: false }, 'lc1'); } });
+  assert.deepEqual([...await h.greeter.tick()], ['disabled']);
   assert.equal(h.sends().length, 0);
-  assert.equal(h.greeter.nextDueIn(), 1000);
-  h.advance(1000); await h.greeter.tick();
-  assert.equal(h.sends().length, 1);
-  assert.equal(h.greeter.nextDueIn(), 0, 'nothing left waiting');
 });
 
-test('a waiting greeting is prepared just before its delay ends and sent exactly when it ends', async () => {
-  const h = harness({ settings: { enabled: true, messageNew: 'Hi', delayMs: 3000 }, chats: () => [summary({ createdAt: NOW })], chatDetail: detail() });
-  await h.greeter.tick();
-  assert.equal(h.timers.length, 1, 'one preparation is scheduled');
-  assert.equal(h.timers[0].ms, 3000 - core.PREPARE_LEAD_MS);
-  await h.greeter.tick();
-  assert.equal(h.timers.length, 1, 'a later poll does not schedule it again');
-  h.advance(h.timers[0].ms);
-  assert.equal(await h.timers[0].fn(), 'greeted');
-  const read = h.calls.find((c) => c.action === 'get_chat');
-  assert.ok(read.at < NOW + 3000, 'the chat is read before the delay ends');
-  assert.equal(h.sends().length, 1);
-  assert.equal(h.sends()[0].at, NOW + 3000, 'the send goes out at the moment the delay ends, not after another round of checks');
-  await h.greeter.tick();
-  assert.equal(h.sends().length, 1, 'the next poll does not send again');
-});
-
-test('the prepared greeting is dropped if I reply myself, or switch auto greeting off, during the delay', async () => {
-  let replied = false;
-  const mine = harness({ settings: { enabled: true, messageNew: 'Hi', delayMs: 3000 }, chats: () => [summary({ createdAt: NOW })],
-    chatDetail: () => detail(replied ? [{ type: 'message', author_id: ME }] : [])() });
-  await mine.greeter.tick();
-  replied = true;
-  mine.advance(mine.timers[0].ms);
-  assert.equal(await mine.timers[0].fn(), 'answered');
-  assert.equal(mine.sends().length, 0);
-
-  const off = harness({ settings: { enabled: true, messageNew: 'Hi', delayMs: 3000 }, chats: () => [summary({ createdAt: NOW })], chatDetail: detail() });
-  await off.greeter.tick();
-  off.greeter.saveSettings({ enabled: false }, 'lc1');
-  off.advance(off.timers[0].ms);
-  assert.equal(await off.timers[0].fn(), 'disabled');
-  assert.equal(off.sends().length, 0);
-});
-
-test('a poll that lands while a prepared greeting is waiting to send does not send a second one', async () => {
-  const h = harness({ settings: { enabled: true, messageNew: 'Hi', delayMs: 3000 }, chats: () => [summary({ createdAt: NOW })], chatDetail: detail() });
-  await h.greeter.tick();
-  h.advance(3000);
-  const [prepared, polled] = await Promise.all([h.timers[0].fn(), h.greeter.tick()]);
-  assert.equal(prepared, 'greeted');
-  assert.ok([...polled].every((result) => result === 'in-flight'), 'the poll never greets it itself');
+test('checks keep running while a greeting waits, and never start a second one for the same chat', async () => {
+  let h;
+  const during = [];
+  h = harness({ settings: ON, chats: () => [summary({ createdAt: NOW })], chatDetail: detail(),
+    onSleep: async (ms) => { if (ms > 200) during.push([...await h.greeter.tick()]); } });
+  assert.deepEqual([...await h.greeter.tick()], ['greeted']);
+  assert.deepEqual(during, [[]], 'the check during the wait ran (it was not blocked) and started nothing');
+  assert.equal(h.calls.filter((c) => c.action === 'list_chats').length, 2);
   assert.equal(h.sends().length, 1);
 });
 
 test('time lost to a widget reload counts toward the delay: a chat already older than the delay is greeted at once', async () => {
-  const h = harness({ settings: { enabled: true, messageNew: 'Hi', delayMs: 3000 }, chats: () => [summary({ createdAt: NOW - 4000 })], chatDetail: detail() });
+  const h = harness({ settings: ON, chats: () => [summary({ createdAt: NOW - 4000 })], chatDetail: detail() });
   assert.deepEqual([...await h.greeter.tick()], ['greeted']);
+  assert.ok(h.sends()[0].at < NOW + 200);
 });
 
-test('a transferred chat counts the delay from the transfer time, so a slow widget reload does not add to it', async () => {
+test('a transferred chat counts the delay from the transfer time given by the chat list', async () => {
   const old = NOW - 2 * 3600_000;
-  // Transferred 12 s ago, the widget only sees it now: the 3 s delay has long passed, greet at once.
-  const late = harness({ settings: { enabled: true, messageNew: 'Hi', delayMs: 3000 },
-    chats: () => [summary({ createdAt: old, transferredAt: NOW - 12_000, lastMessageBy: 'elena@example.test' })], chatDetail: detail() });
+  const late = harness({ settings: ON, chats: () => [summary({ createdAt: old, transferredAt: NOW - 12_000, lastMessageBy: 'elena@example.test' })], chatDetail: detail() });
   assert.deepEqual([...await late.greeter.tick()], ['greeted']);
-  // Transferred 1 s ago: 2 s of the delay are left.
-  const soon = harness({ settings: { enabled: true, messageNew: 'Hi', delayMs: 3000 },
-    chats: () => [summary({ createdAt: old, transferredAt: NOW - 1000, lastMessageBy: 'elena@example.test' })], chatDetail: detail() });
+  assert.ok(late.sends()[0].at < NOW + 200, 'transferred 12 s ago: greeted at once');
+  const soon = harness({ settings: ON, chats: () => [summary({ createdAt: old, transferredAt: NOW, lastMessageBy: 'elena@example.test' })], chatDetail: detail() });
   await soon.greeter.tick();
-  assert.equal(soon.sends().length, 0);
-  assert.equal(soon.greeter.nextDueIn(), 2000);
-  soon.advance(2000); await soon.greeter.tick();
-  assert.equal(soon.sends().length, 1);
+  assert.equal(soon.sends()[0].at, NOW + 1000, 'transferred just now (the list gives whole seconds): the full delay is left');
 });
 
-test('without a transfer time, a chat in an old conversation waits the delay from when the widget first sees it', async () => {
-  const h = harness({ settings: { enabled: true, messageNew: 'Hi', delayMs: 3000 },
-    chats: () => [summary({ createdAt: NOW - 2 * 3600_000, lastMessageBy: 'ursula@example.test' })], chatDetail: detail() });
+test('when the chat list has no transfer time, it is read from the "Transferred" entry in the conversation', async () => {
+  // The case of a chat the agent does not have open: the widget notices it 0.8 s after the transfer.
+  const transfer = { type: 'system_message', system_message_type: 'transfer', text: 'Transferred', created_at: new Date(NOW - 800).toISOString() };
+  const h = harness({ settings: ON, chats: () => [summary({ createdAt: NOW - 2 * 3600_000, lastMessageBy: 'ursula@example.test' })],
+    chatDetail: detail([{ type: 'message', author_id: 'ursula@example.test', text: 'Hi Boss!' }, transfer]) });
+  assert.deepEqual([...await h.greeter.tick()], ['greeted']);
+  assert.equal(h.sends()[0].at, NOW + 200, '1 s after the transfer, not 1 s after the widget noticed it');
+  assert.equal(core.arrivedAtFromChat({ thread: { created_at: new Date(NOW - 9000).toISOString(), events: [transfer, { type: 'message', author_id: 'x', created_at: new Date(NOW).toISOString() }] } }), NOW - 800);
+  assert.equal(core.arrivedAtFromChat(null), 0);
+});
+
+test('with no transfer time anywhere, a chat in an old conversation waits the delay from when the widget first sees it', async () => {
+  const h = harness({ settings: ON, chats: () => [summary({ createdAt: NOW - 2 * 3600_000, lastMessageBy: 'ursula@example.test' })], chatDetail: detail() });
   await h.greeter.tick();
-  assert.equal(h.sends().length, 0);
-  h.advance(3000); await h.greeter.tick();
+  assert.equal(h.sends()[0].at, NOW + 1000);
+});
+
+test('when LiveChat says to slow down (429), checking pauses for 10 s and then carries on', async () => {
+  let status = 429;
+  const h = harness({ settings: ON, chats: () => [summary()], chatDetail: detail(), listStatus: () => status });
+  await h.greeter.tick();
+  status = 200;
+  h.advance(5000); await h.greeter.tick();
+  assert.equal(h.calls.filter((c) => c.action === 'list_chats').length, 1, 'no calls during the pause');
+  h.advance(5000); await h.greeter.tick();
   assert.equal(h.sends().length, 1);
 });
 
