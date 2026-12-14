@@ -23,6 +23,9 @@
   // was transferred) less than this long ago has its Send Delay counted from that moment, so the reload time is not
   // added on top of the delay.
   const FRESH_THREAD_MS = 60_000;
+  // A chat with nothing from the customer in it yet is re-read on every check for this long (a new chat is often listed
+  // a moment before the customer's first message is in it); after that only when the chat list shows a customer event.
+  const QUIET_RECHECK_MS = 15_000;
   // LiveChat asked us to slow down (HTTP 429): no calls for this long.
   const RATE_LIMIT_PAUSE_MS = 10_000;
   const CLAIM_TTL_MS = 60_000;
@@ -122,7 +125,10 @@
       if (!me || me.present === false) continue;
       const lastMessage = chat.last_event_per_type?.message;
       if (lastMessage?.thread_id === thread.id && myIds.has(lower(lastMessage.event?.author_id))) continue;
-      candidates.push({ chatId: String(chat.id), threadId: String(thread.id), arrivedAt: arrivedAt(thread) || now });
+      const customerIds = new Set(users.filter((user) => user?.type === "customer").map((user) => lower(user.id)));
+      const fromCustomer = Object.values(chat.last_event_per_type || {}).some((entry) => entry?.thread_id === thread.id
+        && entry.event?.type !== "system_message" && customerIds.has(lower(entry.event?.author_id)));
+      candidates.push({ chatId: String(chat.id), threadId: String(thread.id), arrivedAt: arrivedAt(thread) || now, fromCustomer });
     }
     return candidates;
   }
@@ -172,6 +178,7 @@
     const identityByToken = new Map();
     const firstSeen = new Map();
     let pauseUntil = 0;
+    const quiet = new Map();
     const inFlight = new Set();
     const settled = new Map();
     const failures = new Map();
@@ -319,8 +326,8 @@
           return "answered";
         }
         if (!customerWrote(chat)) {
-          settled.set(threadId, "agent-opened");
-          log(`Skipped ${chatId}: opened by an agent (nothing from the customer yet).`, "info");
+          // Not final: the customer's first message may simply not be in yet. tick() decides when to look again.
+          if (!quiet.has(threadId)) quiet.set(threadId, now());
           return "agent-opened";
         }
         const settings = getSettings();
@@ -389,8 +396,18 @@
         for (const candidate of pickCandidates(chats, ids, time)) {
           const id = candidate.threadId;
           if (settled.has(id) || isGreeted(id) || inFlight.has(id)) continue;
+          if (quiet.has(id) && !candidate.fromCustomer && time - quiet.get(id) > QUIET_RECHECK_MS) {
+            if (quiet.get(id) > 0) {
+              quiet.set(id, -1);
+              log(`Waiting on ${candidate.chatId}: nothing from the customer yet (opened by an agent). It is greeted if the customer writes first.`, "info");
+            }
+            continue;
+          }
           if (!firstSeen.has(id)) firstSeen.set(id, time);
           started.push(greet(candidate, token, ids, firstSeen.get(id)));
+        }
+        if (quiet.size > 500) {
+          for (const key of [...quiet.keys()].slice(0, quiet.size - 500)) quiet.delete(key);
         }
         if (firstSeen.size > 500) {
           for (const key of [...firstSeen.keys()].slice(0, firstSeen.size - 500)) firstSeen.delete(key);
@@ -622,7 +639,7 @@
 
   // ---- boot ----
 
-  const exported = { classifyCustomer, pickMessage, pickCandidates, threadAnswered, normalizeSettings, greetIdFor, createAutoGreeter, createWorkerTimer, customerWrote, arrivedAtFromChat, SEND_DELAY_MS, settingsCardHtml, bindSettingsCard, mountButton, openPanel, POLL_MS };
+  const exported = { classifyCustomer, pickMessage, pickCandidates, threadAnswered, normalizeSettings, greetIdFor, createAutoGreeter, createWorkerTimer, customerWrote, arrivedAtFromChat, SEND_DELAY_MS, QUIET_RECHECK_MS, settingsCardHtml, bindSettingsCard, mountButton, openPanel, POLL_MS };
   root.AutoGreetCore = exported;
 
   if (root.__AUTO_GREET_NO_BOOT || typeof root.document === "undefined" || typeof root.fetch !== "function") return;

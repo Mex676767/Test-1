@@ -174,10 +174,37 @@ test('a chat opened by an agent (nothing from the customer in it) is not greeted
     const h = harness({ settings: { enabled: true, messageNew: 'Hi' }, chats: () => [summary()], chatDetail: detail(events, undefined, { agentOpened: true }) });
     assert.deepEqual([...await h.greeter.tick()], ['agent-opened']);
     await h.greeter.tick();
+    const early = h.calls.filter((c) => c.action === 'get_chat').length;
+    assert.equal(early, 2, 'it is looked at again for the first seconds');
+    h.advance(core.QUIET_RECHECK_MS + 1000);
+    for (let i = 0; i < 4; i += 1) assert.deepEqual([...await h.greeter.tick()], []);
+    assert.equal(h.calls.filter((c) => c.action === 'get_chat').length, early, 'after that it is left alone');
     assert.equal(h.sends().length, 0);
-    assert.equal(h.calls.filter((c) => c.action === 'get_chat').length, 1, 'it is not checked again');
     assert.equal(h.greeter.readLog().filter((e) => /opened by an agent/.test(e.msg)).length, 1);
   }
+});
+
+test('a brand-new chat listed before the customer\'s first message is in it is greeted once the message shows up', async () => {
+  let arrived = false;
+  const h = harness({ settings: { enabled: true, messageNew: 'Hi' }, chats: () => [summary({ createdAt: NOW })],
+    chatDetail: (body) => detail([], undefined, { agentOpened: !arrived })(body) });
+  assert.deepEqual([...await h.greeter.tick()], ['agent-opened'], 'first look: the conversation is still empty');
+  arrived = true;
+  h.advance(1000);
+  assert.deepEqual([...await h.greeter.tick()], ['greeted']);
+  assert.equal(h.sends().length, 1);
+});
+
+test('a quiet chat is greeted later when the chat list shows the customer wrote', async () => {
+  let wrote = false;
+  const h = harness({ settings: { enabled: true, messageNew: 'Hi' },
+    chats: () => [summary(wrote ? { lastMessageBy: 'cust-1' } : {})],
+    chatDetail: (body) => detail([], undefined, { agentOpened: !wrote })(body) });
+  await h.greeter.tick();
+  h.advance(60_000);
+  assert.deepEqual([...await h.greeter.tick()], []);
+  wrote = true;
+  assert.deepEqual([...await h.greeter.tick()], ['greeted']);
 });
 
 test('customerWrote: a message, file or pre-chat form from the customer counts; system and agent events do not', () => {
