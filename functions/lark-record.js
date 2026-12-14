@@ -3,7 +3,8 @@ import { saveCaseContext } from "./_lib/case-context.js";
 import { adapt } from "./_lib/adapt.js";
 import { isTrainingWrite } from "./_lib/training.js";
 import { updateRecord, TABLE_CUSTOMER_APPROACHING } from "./_lib/lark.js";
-import { readOwnershipMerged, ownedBy } from "./_lib/ca-row.js";
+import { readOwnershipMerged, ownedBy, parseChatLink } from "./_lib/ca-row.js";
+import { chatExclusion } from "./_lib/exclusions.js";
 import { runWithRequestStart } from "./_lib/lark.js";
 
 function extractAmount(str) {
@@ -110,8 +111,17 @@ async function recordHandler(event) {
     const warnings = await saveCaseContext(body);
     return { statusCode: 200, body: JSON.stringify({ ok: true, record: record, warnings }) };
   } catch (err) {
+    // The row of a confirmed Non-VVIP / no-ID chat was removed on purpose (kept only as a KV exclusion): a widget that
+    // still writes to it gets a quiet "not logged" instead of an error.
+    if (recordMissing(err) && event.env?.UNKNOWN_TICKS) {
+      try {
+        const excluded = await chatExclusion(event.env.UNKNOWN_TICKS, parseChatLink(String(body?.chatLink || "")));
+        if (excluded) return { statusCode: 200, body: JSON.stringify({ ok: true, skipped: true, excluded: true }) };
+      } catch (_) { }
+    }
     return { statusCode: 500, body: JSON.stringify({ ok: false, error: err.message }) };
   }
 }
+const recordMissing = (error) => Number(error?.code) === 1254043 || /RecordIdNotFound/i.test(`${error?.larkMsg || ""} ${error?.message || ""}`);
 
 export const onRequest = adapt(handler);
