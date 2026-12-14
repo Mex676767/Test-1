@@ -7749,18 +7749,20 @@ chatListEl.addEventListener("click", async (e) => {
       const agentToken = liveChatAgentTokens()[currentLiveChatAccount];
       const author = agentToken && currentLiveChatAccount ? { accountKey: currentLiveChatAccount, agentToken, ticketEmail: s.escalation.ticketEmail || storedTicketEmail(currentLiveChatAccount) } : undefined;
       const caseContext = s.caRecordId && !s.lookupReadOnly ? { caRecordId: s.caRecordId, username: s.username, brand: s.brand, agentName: selectedAgent, accountKey: currentLiveChatAccount, chatLink: s.chatUrl, training: !!s.training } : undefined;
+      // The chat's link goes on every ticket raised from a chat (looked up or not), so Follow up can find the customer.
+      const chatLink = s.chatUrl || activeChats.find((c) => c.chatId === chatId)?.link || "";
       let requestBody;
       let headers;
       if (files.length) {
         const form = new FormData();
-        form.append("ticket", JSON.stringify({ fields, author, caseContext }));
+        form.append("ticket", JSON.stringify({ fields, author, caseContext, chatLink }));
         const attachmentField = ticketAttachmentField();
         const partName = attachmentField?.key || attachmentField?.label || "Attachment";
         for (const file of files) form.append(partName, file, file.name);
         requestBody = form;
       } else {
         headers = { "Content-Type": "application/json" };
-        requestBody = JSON.stringify({ fields, author, caseContext });
+        requestBody = JSON.stringify({ fields, author, caseContext, chatLink });
       }
       const res = await fetch("/ticket-create", { method: "POST", headers, body: requestBody });
       const data = await res.json();
