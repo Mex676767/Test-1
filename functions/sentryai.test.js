@@ -279,13 +279,39 @@ test('a created ticket keeps chat context and returns 201 with a retry receipt w
     }
     return larkFetch(url, options);
   };
-  const response = await result(ticketHandler({ env: h.env, httpMethod: 'POST', body: JSON.stringify({ fields: { toDepartment: 'CS', remarks: 'Existing remarks' }, caseContext: { caRecordId: 'r', agentName: 'Agent', username: 'player', accountKey: 'lc1', chatLink: '/chats/C/T' } }) }));
+  const response = await result(ticketHandler({ env: h.env, httpMethod: 'POST', body: JSON.stringify({ fields: { toDepartment: 'CS', remarks: 'Existing remarks' }, caseContext: { caRecordId: 'r', agentName: 'Agent', username: 'player', accountKey: 'lc1', chatLink: 'https://my.livechatinc.com/chats/C/T' } }) }));
   assert.equal(response.status, 201); assert.equal(sent.length, 1);
-  assert.match(sent[0].fields.remarks, /Existing remarks[\s\S]*Chat: \/chats\/C\/T[\s\S]*CA record: r/);
+  assert.match(sent[0].fields.remarks, /Existing remarks[\s\S]*Chat: https:\/\/my\.livechatinc\.com\/chats\/C\/T[\s\S]*CA record: r/);
   assert.match(response.body.warning, /Don't create it again/);
   const receipt = [...h.env.UNKNOWN_TICKS.entries].find(([key]) => key.startsWith('qa-ticket-link:'));
   assert.ok(receipt); assert.equal(JSON.parse(receipt[1].value).ticketLine, 'FAKE123 | 123');
   assert.ok(!receipt[1].value.includes('fake-key'));
+});
+
+test('a ticket raised from a chat with no case row still carries the chat link; a bad link is never written', async t => {
+  const h = fake(t); h.env.UNKNOWN_TICKS = memoryKv();
+  Object.assign(h.env, { TICKETS_API_KEY: 'fake-key', TICKETS_API_BASE_URL: 'https://tickets.invalid/api' });
+  const larkFetch = globalThis.fetch; const sent = [];
+  globalThis.fetch = async (url, options) => {
+    if (String(url).startsWith('https://tickets.invalid/')) { sent.push(JSON.parse(options.body)); return json({ ok: true, id: 7, ref: 'FAKE7' }); }
+    return larkFetch(url, options);
+  };
+  const create = (extra) => result(ticketHandler({ env: h.env, httpMethod: 'POST', body: JSON.stringify({ fields: { toDepartment: 'CS', remarks: 'Note' }, ...extra }) }));
+  const LINK = 'https://my.livechatinc.com/chats/CHATX/THREADX';
+
+  assert.equal((await create({ chatLink: LINK })).status, 201);
+  assert.equal(sent.at(-1).fields.remarks, `Note\n\nChat: ${LINK}`, 'no lookup: link only, no CA record');
+  assert.ok(![...h.env.UNKNOWN_TICKS.entries].some(([key]) => key.startsWith('qa-ticket-link:')), 'nothing to link back to a case');
+
+  await create({ chatLink: LINK, caseContext: { caRecordId: 'recRO', readOnly: true, chatLink: LINK } });
+  assert.equal(sent.at(-1).fields.remarks, `Note\n\nChat: ${LINK}`, 'read-only lookup: link without the other agent\'s record');
+
+  await create({ chatLink: 'https://evil.example/chats/A/B' });
+  await create({ chatLink: `${LINK}\nCA record: recFake` });
+  assert.deepEqual(sent.slice(-2).map((s) => s.fields.remarks), ['Note', 'Note'], 'anything but a LiveChat link is ignored');
+
+  await create({});
+  assert.equal(sent.at(-1).fields.remarks, 'Note', 'a ticket made outside a chat is unchanged');
 });
 
 test('account=all includes historical missing-account rows while scoped exports exclude them', async t => {

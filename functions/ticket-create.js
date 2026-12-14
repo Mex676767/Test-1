@@ -6,6 +6,10 @@ import { rememberTicketEmail } from "./_lib/ticket-email.js";
 import { deleteTicketImages, fileMatchesType, isStoredImage, storeTicketImages, useImageBucket } from "./_lib/ticket-images.js";
 import { json, ticketError, ticketRequest, ticketSettings } from "./_lib/tickets.js";
 
+// Only a real LiveChat chat or archive link is written onto a ticket.
+const CHAT_LINK = /^https:\/\/my\.livechatinc\.com\/(?:chats\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+|archives\/[A-Za-z0-9_-]+)\/?$/;
+const ticketChatLink = (value) => { const link = String(value ?? '').trim(); return CHAT_LINK.test(link) ? link : ''; };
+
 export async function handler(event) {
   if (event.httpMethod !== "POST") return json(405, { ok: false, error: "Method not allowed" });
   try {
@@ -54,9 +58,12 @@ export async function handler(event) {
 
     const fields = { ...body.fields };
     const context = body.caseContext;
-    if (context?.caRecordId && context?.chatLink && !context.readOnly) {
+    // Every ticket raised from a chat names that chat, so Follow up finds it; the CA record is added only when the chat has one.
+    const caRecord = context?.caRecordId && !context.readOnly ? String(context.caRecordId) : '';
+    const chatLink = ticketChatLink(context?.chatLink) || ticketChatLink(body.chatLink);
+    if (chatLink) {
       const remarks = String(event.env?.TICKETS_IMAGE_LINKS_FIELD || 'remarks');
-      fields[remarks] = [String(fields[remarks] || '').trim(), `Chat: ${context.chatLink}\nCA record: ${context.caRecordId}`].filter(Boolean).join('\n\n');
+      fields[remarks] = [String(fields[remarks] || '').trim(), `Chat: ${chatLink}${caRecord ? `\nCA record: ${caRecord}` : ''}`].filter(Boolean).join('\n\n');
     }
     const authorIdField = String(event.env?.TICKETS_AUTHOR_ID_FIELD || "").trim();
     const authorEmailField = String(event.env?.TICKETS_AUTHOR_EMAIL_FIELD || "").trim();
