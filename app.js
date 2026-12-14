@@ -6222,7 +6222,7 @@ function renderTicketFollowUp(chatId, ticket) {
     const when = new Date(entry.openedAt).toLocaleString([], { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
     const open = `<a href="${escapeHtml(entry.url)}" target="_blank" rel="noopener">Open chat ↗</a>`;
     if (entry.status === "linked") return `<div class="followup-row done"><span>✓ Customer updated. Chat linked to this ticket (${escapeHtml(when)}).</span>${open}</div>`;
-    return `<div class="followup-row"><span>${entry.error ? escapeHtml(entry.error) : `Chat opened ${escapeHtml(when)}. It links here once you message the customer.`}</span><span class="followup-row-actions">${open}<button type="button" class="ticket-inbox-text-button" data-action="ticketFollowUpCheck" data-chat="${chat}" data-thread="${escapeHtml(threadId)}">Check now</button></span></div>`;
+    return `<div class="followup-row"><span>${entry.error ? escapeHtml(entry.error) : `Chat reopened ${escapeHtml(when)}: find it in your chat list. It links here once you message the customer.`}</span><span class="followup-row-actions">${open}<button type="button" class="ticket-inbox-text-button" data-action="ticketFollowUpCheck" data-chat="${chat}" data-thread="${escapeHtml(threadId)}">Check now</button></span></div>`;
   }).join("");
   return `<section class="ticket-followup" aria-label="Customer follow-up">
     <div class="followup-actions">${link ? button(busy ? "Opening chat…" : "Follow up with customer", link, "ticket-inbox-primary") : `<button type="button" class="ticket-inbox-primary" data-action="ticketFollowUpForm" data-chat="${chat}">Follow up with customer</button>`}${link ? `<button type="button" class="ticket-inbox-text-button" data-action="ticketFollowUpForm" data-chat="${chat}">Other chat</button>` : ""}</div>
@@ -6261,8 +6261,7 @@ async function startTicketFollowUp(chatId, target) {
   const accountKey = currentLiveChatAccount;
   const agentToken = liveChatAgentTokens()[accountKey];
   if (!agentToken) { s.escalationError = "Connect LiveChat in the widget first, then press Follow up again."; renderTicketSlot(chatId); return; }
-  // The tab must open during the click or the browser blocks it; it goes to the chat once the chat is ready.
-  const tab = window.open("about:blank", "_blank");
+  // The chat is reopened through the LiveChat API, so it shows in the agent's own chat list: no new browser tab is opened.
   followUpInFlight.add(ref);
   s.escalationError = "";
   renderTicketSlot(chatId);
@@ -6275,10 +6274,8 @@ async function startTicketFollowUp(chatId, target) {
     saveState();
     s.followUpForm = false;
     s.escalation.followUpLink = "";
-    if (tab && !tab.closed) { try { tab.opener = null; } catch (_) { } tab.location.href = data.url; }
-    else showChatToast("Your browser blocked the new tab. Press Open chat on the ticket.", "info");
+    showChatToast(data.resumed ? "✓ Chat reopened. Find it in your LiveChat chat list and message the customer." : "✓ The chat is already open. Find it in your LiveChat chat list and message the customer.", "info");
   } catch (err) {
-    tab?.close();
     s.escalationError = "Follow up: " + err.message;
   } finally {
     followUpInFlight.delete(ref);

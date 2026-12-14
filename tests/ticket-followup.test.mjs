@@ -37,11 +37,13 @@ function widget({ replies = {}, popup = true, token = 'tok', state = {} } = {}) 
 const opened = () => ({ ok: true, chatId: 'CHAT1', threadId: 'NEW1', url: NEW, resumed: true, openedAt: Date.now() });
 const base = (wrote = true) => ({ '/ticket-followup': opened, '/livechat-agent-wrote': { ok: true, wrote }, '/ticket-comment': { ok: true, comment: { author: { id: 7 } } } });
 
-test('Follow up opens the chat in a new tab; nothing is put on the ticket until the agent has written to the customer', async () => {
+test('Follow up reopens the chat through the API without opening a browser tab; nothing is put on the ticket until the agent has written to the customer', async () => {
   let wrote = false;
   const w = widget({ replies: { ...base(), '/livechat-agent-wrote': () => ({ ok: true, wrote }) } });
   await w.run(`startTicketFollowUp('chat', '${LINK}')`);
-  assert.equal(w.calls.tab.location.href, NEW);
+  assert.equal(w.calls.tab, null, 'no new tab');
+  assert.match(w.calls.toasts.at(-1), /Chat reopened\. Find it in your LiveChat chat list/);
+  assert.equal(w.entries().NEW1.url, NEW, 'Open chat on the ticket still points at the reopened chat');
   assert.deepEqual(w.calls.fetches.map((f) => f.url), ['/ticket-followup']);
   await w.run("checkFollowUp('NEW1')");
   assert.equal(w.entries().NEW1.status, 'waiting');
@@ -99,10 +101,10 @@ test('two checks at once, or another widget already linking, add one comment', a
   assert.ok(!other.calls.fetches.some((f) => f.url === '/ticket-comment'));
 });
 
-test('a refused chat closes the empty tab and says why; no login or no link opens nothing', async () => {
+test('a refused chat says why; no login or no link opens nothing; several follow-ups never open a tab', async () => {
   const w = widget({ replies: { '/ticket-followup': { ok: false, error: 'other workspace' } } });
   await w.run(`startTicketFollowUp('chat', '${LINK}')`);
-  assert.equal(w.calls.tab.closed, true);
+  assert.equal(w.calls.tab, null);
   assert.match(w.context.state.chat.escalationError, /other workspace/);
   assert.deepEqual(w.entries(), {});
   for (const [token, link] of [['', LINK], ['tok', 'https://evil.test/chats/a/b']]) {
@@ -111,10 +113,12 @@ test('a refused chat closes the empty tab and says why; no login or no link open
     assert.equal(x.calls.tab, null);
     assert.ok(x.context.state.chat.escalationError);
   }
-  const blocked = widget({ replies: base(), popup: false });
-  await blocked.run(`startTicketFollowUp('chat', '${LINK}')`);
-  assert.match(blocked.calls.toasts[0], /blocked the new tab/);
-  assert.equal(blocked.entries().NEW1.status, 'waiting');
+  const many = widget({ replies: { ...base(), '/ticket-followup': () => ({ ...opened(), resumed: false }) } });
+  for (const ref of ['TK1', 'TK2', 'TK3']) { many.run(`state.chat.ticketRecord.ref = '${ref}'`); await many.run(`startTicketFollowUp('chat', '${LINK}')`); }
+  assert.equal(many.calls.tab, null, 'three follow-ups, no tabs');
+  assert.equal(many.calls.fetches.filter((f) => f.url === '/ticket-followup').length, 3);
+  assert.match(many.calls.toasts.at(-1), /already open\. Find it in your LiveChat chat list/);
+  assert.ok(!app.includes('window.open("about:blank"'), 'the widget no longer opens an empty tab for Follow up');
 });
 
 test('a follow-up chat needs no logging, unless the agent makes it a case or it already was one', async () => {
