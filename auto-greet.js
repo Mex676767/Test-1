@@ -45,6 +45,10 @@
   const LIVE_OWNER_TTL_MS = 8000;
   // LiveChat's own list of disconnect reasons after which reconnecting is right; after any other, it is not retried.
   const LIVE_RECONNECT_REASONS = new Set(["access_token_expired", "connection_timeout", "internal_error", "too_many_unauthorized_connections", "role_permissions_changed"]);
+  // LiveChat can send an automatic welcome message under the agent's name when a chat starts. It always sits before the
+  // customer's first message. A message of the agent's before the customer's first one counts as a real reply only if
+  // it was written more than this long after the chat started (an agent who opened the chat and typed).
+  const AUTO_MESSAGE_WINDOW_MS = 5000;
   // LiveChat asked us to slow down (HTTP 429): no calls for this long.
   const RATE_LIMIT_PAUSE_MS = 10_000;
   const CLAIM_TTL_MS = 60_000;
@@ -53,7 +57,7 @@
   // The same for every agent: the greeting goes out this long after the chat reaches them. Not adjustable.
   const SEND_DELAY_MS = 1000;
   const LOG_LIMIT = 60;
-  const DEFAULTS = Object.freeze({ enabled: false, messageNew: "", messageReturning: "", delayMs: SEND_DELAY_MS, live: false });
+  const DEFAULTS = Object.freeze({ enabled: false, messageNew: "", messageReturning: "", delayMs: SEND_DELAY_MS, live: true });
   const MESSAGE_TYPES = new Set(["message", "file", "rich_message"]);
 
   const lower = (value) => String(value ?? "").trim().toLowerCase();
@@ -142,8 +146,6 @@
       const users = Array.isArray(chat.users) ? chat.users : [];
       const me = users.find((user) => isMe(user, myIds));
       if (!me || me.present === false) continue;
-      const lastMessage = chat.last_event_per_type?.message;
-      if (lastMessage?.thread_id === thread.id && myIds.has(lower(lastMessage.event?.author_id))) continue;
       const customerIds = new Set(users.filter((user) => user?.type === "customer").map((user) => lower(user.id)));
       const fromCustomer = Object.values(chat.last_event_per_type || {}).some((entry) => entry?.thread_id === thread.id
         && entry.event?.type !== "system_message" && customerIds.has(lower(entry.event?.author_id)));
@@ -152,11 +154,23 @@
     return candidates;
   }
 
-  // True when this thread already has your greeting or any message you wrote.
+  // True when this thread already has your greeting, or a message you wrote after the customer's first one. A message
+  // of yours before the customer's first one is LiveChat's automatic welcome message, unless it came well after the
+  // chat started (see AUTO_MESSAGE_WINDOW_MS).
   function threadAnswered(chat, threadId, myIds) {
     const events = Array.isArray(chat?.thread?.events) ? chat.thread.events : [];
     const greetId = greetIdFor(threadId, myIds);
-    return events.some((event) => event?.custom_id === greetId || writtenByMe(event, myIds));
+    const users = Array.isArray(chat?.users) ? chat.users : [];
+    const customerIds = new Set(users.filter((user) => user?.type === "customer").map((user) => lower(user.id)));
+    const firstFromCustomer = events.findIndex((event) => event?.type !== "system_message" && customerIds.has(lower(event?.author_id)));
+    const startedAt = toMs(chat?.thread?.created_at);
+    return events.some((event, index) => {
+      if (event?.custom_id === greetId) return true;
+      if (!writtenByMe(event, myIds)) return false;
+      if (firstFromCustomer >= 0 && index > firstFromCustomer) return true;
+      const writtenAt = toMs(event.created_at);
+      return startedAt > 0 && writtenAt > 0 && writtenAt - startedAt > AUTO_MESSAGE_WINDOW_MS;
+    });
   }
 
   // A chat the customer started has something from the customer in it (a message, a file, the pre-chat form). A chat an
@@ -175,7 +189,7 @@
       messageNew: typeof value.messageNew === "string" ? value.messageNew : "",
       messageReturning: typeof value.messageReturning === "string" ? value.messageReturning : "",
       delayMs: SEND_DELAY_MS,
-      live: value.live === true,
+      live: true,
     };
   }
 
@@ -666,14 +680,6 @@
             <span class="ag-switch"><input type="checkbox" id="autoGreetEnabled"${settings.enabled ? " checked" : ""}><span class="ag-track"></span></span>
           </label>
 
-          <label class="ag-toggle-card" id="agLiveCard">
-            <div class="ag-toggle-info">
-              <div class="ag-toggle-title">Live connection <span class="ag-tag new">Beta</span></div>
-              <div class="ag-toggle-sub" id="agLiveSub"></div>
-            </div>
-            <span class="ag-switch"><input type="checkbox" id="autoGreetLive"${settings.live ? " checked" : ""}><span class="ag-track"></span></span>
-          </label>
-
           <div>
             <div class="ag-lbl">Greeting <span class="ag-tag new">New customer</span></div>
             <div class="ag-msg-wrap new-wrap">
@@ -717,7 +723,6 @@
     const newText = $("autoGreetNew");
     const returningText = $("autoGreetReturning");
     const status = $("autoGreetStatus");
-    const liveBox = $("autoGreetLive");
     let statusTimer = 0;
 
     const paint = () => {
@@ -728,10 +733,6 @@
       $("agBadge").textContent = on ? "ON" : "OFF";
       $("agToggleCard").classList.toggle("on", on);
       $("agToggleSub").textContent = on ? "Watching for new chats on LiveChat…" : "Enable to auto-send greeting on new chats";
-      const liveOn = greeter.getSettings().live;
-      liveBox.checked = liveOn;
-      $("agLiveCard").classList.toggle("on", liveOn);
-      $("agLiveSub").textContent = liveOn ? "LiveChat tells the widget the moment a chat arrives" : "Off: the widget asks LiveChat every second";
       if (!statusTimer) {
         status.textContent = on ? "Watching for new chats…" : "Off — toggle to activate";
         status.className = `ag-status-line ${on ? "on" : "off"}`;
@@ -765,12 +766,6 @@
       }
       greeter.saveSettings({ enabled: enabled.checked });
       greeter.log(enabled.checked ? "▶ Auto greet ON" : "■ Auto greet OFF", enabled.checked ? "ok" : "");
-      paint();
-      onChange?.();
-    });
-    liveBox.addEventListener("change", () => {
-      greeter.saveSettings({ live: liveBox.checked });
-      greeter.log(liveBox.checked ? "▶ Live connection ON" : "■ Live connection OFF", liveBox.checked ? "ok" : "");
       paint();
       onChange?.();
     });

@@ -65,7 +65,8 @@ test('candidates are active threads this agent is in and has not written in yet 
     summary({ id: 'closed', thread: 'T6', active: false }),
     summary({ id: 'i-replied', thread: 'T7', lastMessageBy: ME }),
   ];
-  assert.deepEqual([...core.pickCandidates(chats, ids, NOW)].map((c) => c.chatId), ['mine', 'old-thread', 'transferred', 'customer-wrote']);
+  assert.deepEqual([...core.pickCandidates(chats, ids, NOW)].map((c) => c.chatId), ['mine', 'old-thread', 'transferred', 'customer-wrote', 'i-replied'],
+    'a thread whose last message is mine stays a candidate: it may only be the automatic welcome message; reading the chat decides');
 });
 
 test('only my own message or my own greeting counts as answered; a colleague, bot or customer does not', () => {
@@ -76,14 +77,15 @@ test('only my own message or my own greeting counts as answered; a colleague, bo
   assert.equal(core.threadAnswered(withEvents([{ type: 'message', author_id: 'b0t1d' }]), 'T1', ids), false);
   assert.equal(core.threadAnswered(withEvents([{ type: 'system_message', author_id: 'system' }]), 'T1', ids), false);
   assert.equal(core.threadAnswered(withEvents([{ type: 'message', author_id: 'other@example.test' }]), 'T1', ids), false, 'the agent who transferred the chat');
-  assert.equal(core.threadAnswered(withEvents([{ type: 'message', author_id: 'Agent.One@Example.test' }]), 'T1', ids), true);
+  assert.equal(core.threadAnswered(withEvents([{ type: 'message', author_id: 'cust-1' }, { type: 'message', author_id: 'Agent.One@Example.test' }]), 'T1', ids), true, 'my message after the customer\'s first one');
+  assert.equal(core.threadAnswered(withEvents([{ type: 'message', author_id: 'Agent.One@Example.test' }, { type: 'message', author_id: 'cust-1' }]), 'T1', ids), false, 'my message before the customer\'s first one is the automatic welcome');
   const greeted = (customId) => core.threadAnswered(withEvents([{ type: 'message', author_id: 'other@example.test', custom_id: customId }]), 'T1', ids);
   assert.equal(greeted(core.greetIdFor('T1', ids)), true, 'my own greeting');
   assert.equal(greeted(core.greetIdFor('T1', new Set(['other@example.test']))), false, "another agent's auto greeting before the transfer");
 });
 
 test('settings default to off and the delay is fixed at 1 second', () => {
-  assert.deepEqual({ ...core.normalizeSettings(null) }, { enabled: false, messageNew: '', messageReturning: '', delayMs: 1000, live: false });
+  assert.deepEqual({ ...core.normalizeSettings(null) }, { enabled: false, messageNew: '', messageReturning: '', delayMs: 1000, live: true });
   assert.equal(core.SEND_DELAY_MS, 1000);
   for (const saved of [0, 500, 10000, -5, 'x']) {
     assert.equal(core.normalizeSettings({ delayMs: saved }).delayMs, 1000, 'the delay is 1 s for everyone, whatever an old slider saved');
@@ -341,11 +343,51 @@ test('without a LiveChat token it only logs once and calls nothing', async () =>
 
 const LIVE = { enabled: true, messageNew: 'Hi', live: true };
 
-test('the live connection is off unless the agent switches it on', async () => {
-  const h = harness({ settings: { enabled: true, messageNew: 'Hi' }, chats: () => [], chatDetail: detail() });
+test('Auto Greet always uses the live connection: there is no separate switch, and an old saved "off" is ignored', async () => {
+  assert.equal(core.normalizeSettings({ live: false }).live, true);
+  const h = harness({ settings: { enabled: true, messageNew: 'Hi', live: false }, chats: () => [], chatDetail: detail() });
   await h.greeter.tick(); await h.greeter.tick();
-  assert.equal(h.sockets.length, 0);
-  assert.equal(h.lists(), 2, 'it keeps asking on every check');
+  assert.equal(h.sockets.length, 1, 'it connects');
+  assert.equal(h.lists(), 2, 'and keeps asking on every check until the connection is up');
+  const off = harness({ settings: { enabled: false, messageNew: 'Hi' }, chats: () => [], chatDetail: detail() });
+  await off.greeter.tick();
+  assert.equal(off.sockets.length, 0, 'with Auto Greet off there is no connection at all');
+});
+
+const started = new Date(NOW - 20_000).toISOString();
+const at = (ms) => new Date(NOW - 20_000 + ms).toISOString();
+const chatWith = (events) => () => ({ users: [{ id: 'cust-1', type: 'customer', name: 'Ali' }, { id: ME, type: 'agent' }], thread: { id: 'T1', active: true, created_at: started, events } });
+
+test('the automatic welcome message sent under my name before the customer\'s first message is not my reply: the chat is greeted', async () => {
+  const welcome = { type: 'message', author_id: ME, text: 'Welcome to Priority Support!', created_at: at(300) };
+  const h = harness({ settings: { enabled: true, messageNew: 'Hi' }, chats: () => [summary({ lastMessageBy: ME })],
+    chatDetail: chatWith([welcome, { type: 'message', author_id: 'cust-1', text: 'Tiada', created_at: at(900) }]) });
+  assert.deepEqual([...await h.greeter.tick()], ['greeted']);
+  assert.equal(h.sends().length, 1);
+});
+
+test('a message of mine after the customer\'s first message is a reply: no greeting', async () => {
+  const h = harness({ settings: { enabled: true, messageNew: 'Hi' }, chats: () => [summary()],
+    chatDetail: chatWith([{ type: 'message', author_id: ME, text: 'Welcome!', created_at: at(300) }, { type: 'message', author_id: 'cust-1', text: 'hi', created_at: at(900) }, { type: 'message', author_id: ME, text: 'Yes boss?', created_at: at(4000) }]) });
+  assert.deepEqual([...await h.greeter.tick()], ['answered']);
+  assert.equal(h.sends().length, 0);
+});
+
+test('a chat I opened and wrote in myself (well after it started) is not greeted when the customer replies', async () => {
+  const h = harness({ settings: { enabled: true, messageNew: 'Hi' }, chats: () => [summary({ lastMessageBy: 'cust-1' })],
+    chatDetail: chatWith([{ type: 'message', author_id: ME, text: 'Hi boss, about your withdrawal', created_at: at(12_000) }, { type: 'message', author_id: 'cust-1', text: 'ok', created_at: at(15_000) }]) });
+  assert.deepEqual([...await h.greeter.tick()], ['answered']);
+  assert.equal(h.sends().length, 0);
+});
+
+test('only the welcome message so far (customer has not written): it waits, then greets when the customer writes', async () => {
+  let wrote = false;
+  const welcome = { type: 'message', author_id: ME, text: 'Welcome!', created_at: at(300) };
+  const h = harness({ settings: { enabled: true, messageNew: 'Hi' }, chats: () => [summary({ lastMessageBy: wrote ? 'cust-1' : ME })],
+    chatDetail: (body) => chatWith(wrote ? [welcome, { type: 'message', author_id: 'cust-1', text: 'hello' }] : [welcome])(body) });
+  assert.deepEqual([...await h.greeter.tick()], ['agent-opened']);
+  wrote = true;
+  assert.deepEqual([...await h.greeter.tick()], ['greeted']);
 });
 
 test('switched on, it connects with the organisation id, logs in as away with the agent token, and then stops asking every second', async () => {
@@ -469,7 +511,7 @@ test('a refused login is not retried; a dropped connection is, with a growing wa
   assert.equal(h.sockets.length, 3);
 });
 
-test('only one tab of the browser holds the live connection; switching it off closes it', async () => {
+test('only one tab of the browser holds the live connection; switching Auto Greet off closes it', async () => {
   const shared = memoryStorage();
   const a = harness({ settings: LIVE, chats: () => [], chatDetail: detail(), local: shared, tabId: 'tab-A' });
   const b = harness({ chats: () => [], chatDetail: detail(), local: shared, tabId: 'tab-B' });
@@ -479,7 +521,7 @@ test('only one tab of the browser holds the live connection; switching it off cl
   await b.greeter.tick(); await b.greeter.tick();
   assert.equal(b.sockets.length, 0, 'the second tab does not open its own');
   assert.equal(b.lists(), 1, 'and it does not ask every second either while the first tab is live');
-  a.greeter.saveSettings({ live: false }, 'lc1');
+  a.greeter.saveSettings({ enabled: false }, 'lc1');
   await a.greeter.tick();
   assert.equal(a.sockets[0].closed, true);
   assert.equal(a.greeter.liveState(), 'off');
