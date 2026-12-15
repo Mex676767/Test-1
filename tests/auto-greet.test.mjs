@@ -738,3 +738,37 @@ test('LiveChat\'s "inactivity" wording is read as a re-assigned chat and gets th
     assert.match(h.greeter.readLog()[0].msg, /Re-assigned chat/);
   }
 });
+
+test('every wording I could think of for "LiveChat moved the chat because the agent was gone" is read as re-assigned', () => {
+  const kind = (text, type) => core.classifyArrival({ thread: { events: [sys(text, type)] } }).kind;
+  const reassigned = [
+    'Chat transferred due to inactivity', 'Chat transferred to R.Roxanne because R.Amy was inactive', 'Transferred after 5 minutes of agent inactivity',
+    'Chat transferred: agent idle', 'Transferred because the agent was idling', 'Chat transferred after a timeout', 'Chat transferred, agent timed out', 'Transferred (time-out)',
+    'Transferred because of no response from the agent', 'Chat transferred: no reply', 'Chat transferred as there was no answer', 'Chat transferred, no activity from agent',
+    'Transferred: the agent did not respond', 'Transferred because agent didn\'t reply', 'Transferred, agent is not responding', 'Transferred from an unresponsive agent', 'Chat left unanswered and transferred',
+    'Transferred because R.Amy is away', 'Transferred, agent AFK', 'Transferred, agent absent', 'Transferred because R.Amy went offline', 'Transferred: agent off-line',
+    'Transferred because R.Amy disconnected', 'Chat transferred because the agent lost connection', 'Transferred due to a connection issue', 'Transferred, the agent dropped',
+    'Transferred because R.Amy is unavailable', 'Transferred, agent not available', 'Transferred, agent unreachable', 'Transferred: agent is not accepting chats',
+    'Transferred because R.Amy logged out', 'Transferred, agent signed out', 'Transferred after agent logout', 'Transferred: agent logged off',
+    'Chat was automatically transferred', 'Auto-transfer to R.Roxanne', 'Chat reassigned to R.Roxanne', 'Chat re-assigned', 'Chat rerouted to another agent',
+    'Chat assigned to R.Roxanne because R.Amy lost connection', 'Chat routed to R.Roxanne after agent inactivity', 'Chat passed to R.Roxanne, previous agent offline', 'R.Roxanne took over, agent disconnected',
+  ];
+  for (const text of reassigned) assert.equal(kind(text), 'reassigned', text);
+  for (const type of ['routing.assigned_inactive', 'transfer_inactive', 'routing.reassigned', 'transfer.connection_lost', 'routing.assigned_other_agent_offline']) assert.equal(kind('', type), 'reassigned', type);
+});
+
+test('a transfer made by a person, in any wording, is read as transferred', () => {
+  const kind = (text, type) => core.classifyArrival({ thread: { events: [sys(text, type)] } }).kind;
+  for (const text of ['R.Amy transferred the chat to R.Roxanne', 'Chat transferred to Priority Support', 'Transferred from group VIP to group VVIP', 'R.Amy passed the chat to R.Roxanne', 'Chat moved to VVIP Support', 'Chat handed over by R.Amy', 'R.Roxanne took over the chat', 'Chat forwarded to R.Roxanne', 'Supervisor transferred the chat']) {
+    assert.equal(kind(text), 'transferred', text);
+  }
+  for (const type of ['manual_transfer', 'chat_transferred', 'transfer']) assert.equal(kind('', type), 'transferred', type);
+});
+
+test('ordinary lines on a normal chat are not mistaken for a transfer or re-assign', () => {
+  const kind = (text, type) => core.classifyArrival({ thread: { events: [sys(text, type)] } }).kind;
+  for (const text of ['Chat started', 'Chat assigned to R.Evelyn', 'Chat is idle due to 5 minutes of inactivity', 'Customer went offline', 'Customer is away', 'Customer lost connection', 'Customer left the chat', 'R.Evelyn joined the chat', 'Chat rated good', 'Customer did not respond', 'Queue: no agents available']) {
+    assert.equal(kind(text), '', text);
+  }
+  for (const type of ['routing.assigned', 'routing.idle', 'customer_banned', 'rating.chat_rated']) assert.equal(kind('', type), '', type);
+});

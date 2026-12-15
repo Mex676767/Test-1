@@ -146,13 +146,28 @@
   // or "reassigned" (LiveChat moved it by itself, e.g. the previous agent lost connection or went inactive).
   // Read from the last transfer entry in the conversation and, when the live connection reported the transfer, its
   // reason (manual / assigned = a person did it; inactive / unassigned / other = LiveChat did).
-  const REASSIGN_WORDS = /connection|inactiv|not respond|unavailable|re-?assign/;
+  // Wordings that mean LiveChat moved the chat by itself because the previous agent stopped being there.
+  const REASSIGN_WORDS = new RegExp([
+    "inactiv", "idle", "idling", "time[d]?[ -]?out",
+    "no[ -]?(response|reply|answer|activity)", "not respond", "didn'?t (respond|reply|answer)", "did not (respond|reply|answer)",
+    "unresponsive", "non[- ]?responsive", "unanswered",
+    "away", "afk", "absent", "offline", "off-line", "went off",
+    "disconnect", "connection", "lost", "dropped",
+    "unavailable", "not available", "unreachable", "not accepting",
+    "logged[ -]?(out|off)", "signed[ -]?(out|off)", "log[ -]?out", "sign[ -]?out",
+    "automatic", "auto[- ]?(transfer|assign|rout)", "re-?assign", "re-?rout",
+  ].join("|"));
+  // An entry is about the chat changing hands when it says so (transferred, re-assigned, passed on ...), or when it
+  // says "assigned"/"routed" together with one of the wordings above. A plain "chat is idle" or "assigned to X" line
+  // on an ordinary chat is not one.
+  const MOVE_WORDS = /transfer|re-?assign|re-?rout|passed|moved to|handed|t(ook|aken) over|forward/;
+  const isMoveEntry = (text) => MOVE_WORDS.test(text) || (/assign|routed/.test(text) && REASSIGN_WORDS.test(text));
   function classifyArrival(chat, pushReason) {
     let entry = "";
     for (const event of Array.isArray(chat?.thread?.events) ? chat.thread.events : []) {
       if (event?.type !== "system_message") continue;
       const text = lower(`${event.system_message_type || ""} ${event.text || ""}`);
-      if (/transfer/.test(text) || REASSIGN_WORDS.test(text)) entry = text;
+      if (isMoveEntry(text)) entry = text;
     }
     const reason = lower(pushReason);
     const routed = Number(chat?.thread?.properties?.routing?.last_transfer_timestamp) > 0;
