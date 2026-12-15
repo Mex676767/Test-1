@@ -61,7 +61,7 @@
   // The same for every agent: the greeting goes out this long after the chat reaches them. Not adjustable.
   const SEND_DELAY_MS = 1000;
   const LOG_LIMIT = 60;
-  const DEFAULTS = Object.freeze({ enabled: false, messageNew: "", messageReturning: "", delayMs: SEND_DELAY_MS, live: true });
+  const DEFAULTS = Object.freeze({ enabled: false, messageNew: "", messageReturning: "", delayMs: SEND_DELAY_MS, live: true, replyTransferred: "", replyReassigned: "" });
   const MESSAGE_TYPES = new Set(["message", "file", "rich_message"]);
 
   const lower = (value) => String(value ?? "").trim().toLowerCase();
@@ -142,6 +142,33 @@
     return latest;
   }
 
+  // How the chat reached this agent: "" (the customer's chat came straight in), "transferred" (someone moved it here)
+  // or "reassigned" (LiveChat moved it by itself, e.g. the previous agent lost connection or went inactive).
+  // Read from the last transfer entry in the conversation and, when the live connection reported the transfer, its
+  // reason (manual / assigned = a person did it; inactive / unassigned / other = LiveChat did).
+  const REASSIGN_WORDS = /connection|inactiv|not respond|unavailable|re-?assign/;
+  function classifyArrival(chat, pushReason) {
+    let entry = "";
+    for (const event of Array.isArray(chat?.thread?.events) ? chat.thread.events : []) {
+      if (event?.type !== "system_message") continue;
+      const text = lower(`${event.system_message_type || ""} ${event.text || ""}`);
+      if (/transfer/.test(text) || REASSIGN_WORDS.test(text)) entry = text;
+    }
+    const reason = lower(pushReason);
+    const routed = Number(chat?.thread?.properties?.routing?.last_transfer_timestamp) > 0;
+    if (!entry && !reason && !routed) return { kind: "", note: "" };
+    const note = [reason && `reason: ${reason}`, entry.slice(0, 100)].filter(Boolean).join("; ");
+    const byLiveChat = reason ? !["manual", "assigned"].includes(reason) : REASSIGN_WORDS.test(entry);
+    return { kind: byLiveChat ? "reassigned" : "transferred", note };
+  }
+
+  // The reply set for that kind of arrival; "" means "use the normal greeting".
+  function transferReply(settings, kind) {
+    if (kind === "transferred") return String(settings?.replyTransferred || "").trim();
+    if (kind === "reassigned") return String(settings?.replyReassigned || "").trim();
+    return "";
+  }
+
   function pickCandidates(chats, myIds, now) {
     const candidates = [];
     for (const chat of Array.isArray(chats) ? chats : []) {
@@ -192,6 +219,8 @@
       enabled: value.enabled === true,
       messageNew: typeof value.messageNew === "string" ? value.messageNew : "",
       messageReturning: typeof value.messageReturning === "string" ? value.messageReturning : "",
+      replyTransferred: typeof value.replyTransferred === "string" ? value.replyTransferred : "",
+      replyReassigned: typeof value.replyReassigned === "string" ? value.replyReassigned : "",
       delayMs: SEND_DELAY_MS,
       live: true,
     };
@@ -222,6 +251,7 @@
     const orgByToken = new Map();
     const orgAsked = new Set();
     const pushWork = new Set();
+    const transferReasons = new Map();
     const quiet = new Map();
     const inFlight = new Set();
     const settled = new Map();
@@ -381,7 +411,8 @@
         if (!settings.enabled) return "disabled";
         const customer = (Array.isArray(chat?.users) ? chat.users : []).find((user) => user?.type === "customer");
         const status = classifyCustomer(customer);
-        const text = pickMessage(settings, status);
+        const arrival = classifyArrival(chat, transferReasons.get(threadId));
+        const text = transferReply(settings, arrival.kind) || pickMessage(settings, status);
         if (!text) return "no-message";
         const time = now();
         const arrived = Math.max(candidate.arrivedAt, arrivedAtFromChat(chat));
@@ -408,7 +439,8 @@
         settled.set(threadId, "greeted");
         const kind = status.isReturning === true ? "returning" : status.isReturning === false ? "new" : "unknown → new";
         const name = customer?.name ? ` (${customer.name})` : "";
-        log(`Greeted ${chatId}${name}: ${kind} customer${status.detail ? `, ${status.detail}` : ""}.`, "ok");
+        const how = arrival.kind ? ` ${arrival.kind === "reassigned" ? "Re-assigned" : "Transferred"} chat${transferReply(settings, arrival.kind) ? "" : " (normal greeting)"}${arrival.note ? ` [${arrival.note}]` : ""}.` : "";
+        log(`Greeted ${chatId}${name}: ${kind} customer${status.detail ? `, ${status.detail}` : ""}.${how}`, "ok");
         return "greeted";
       } catch (error) {
         if (error.status === 429) { pauseUntil = now() + RATE_LIMIT_PAUSE_MS; return "rate-limited"; }
@@ -444,13 +476,16 @@
       log(`Live connection unavailable (${reason}). Using the regular check every second instead.`, "warn");
     }
 
-    function dropLive() {
+    function dropLive(why = "") {
       const wasLive = live.state === "live";
       closeLive();
       live.backoff = Math.min(60_000, live.backoff ? live.backoff * 2 : 2000);
       live.retryAt = now() + live.backoff;
       lastPollAt = 0;
-      if (wasLive) log("Live connection lost. Checking every second until it is back.", "warn");
+      const detail = why ? ` (${why})` : "";
+      const retry = `retrying in ${Math.round(live.backoff / 1000)} s`;
+      if (wasLive) log(`Live connection lost${detail}. Checking every second until it is back; ${retry}.`, "warn");
+      else log(`Live connection could not be opened${detail}; ${retry}. Checking every second meanwhile.`, "warn");
     }
 
     // A chat a push says has just reached this agent: greeted exactly like one found in the chat list.
@@ -494,14 +529,22 @@
       const mine = (id) => ids.has(lower(id));
       switch (message.action) {
         case "agent_disconnected":
-          if (LIVE_RECONNECT_REASONS.has(payload.reason)) dropLive(); else stopLive(String(payload.reason || "disconnected"));
+          if (LIVE_RECONNECT_REASONS.has(payload.reason)) dropLive(`LiveChat: ${payload.reason}`); else stopLive(String(payload.reason || "disconnected"));
           break;
         case "incoming_chat": {
+          // A chat that arrives because it was moved from another agent or group says so here.
+          const from = payload.transferred_from;
+          const threadKey = String(payload.chat?.thread?.id || "");
+          if (threadKey && !transferReasons.has(threadKey) && ((from?.agent_ids || []).length || (from?.group_ids || []).length)) transferReasons.set(threadKey, "manual");
           const users = Array.isArray(payload.chat?.users) ? payload.chat.users : [];
           if (users.some((user) => isMe(user, ids) && user.present !== false)) fromPush(payload.chat.id, payload.chat.thread?.id, token, ids);
           break;
         }
         case "chat_transferred":
+          if (payload.thread_id) {
+            transferReasons.set(String(payload.thread_id), String(payload.reason || "manual"));
+            if (transferReasons.size > 500) transferReasons.delete(transferReasons.keys().next().value);
+          }
           if ((payload.transferred_to?.agent_ids || []).some(mine)) fromPush(payload.chat_id, payload.thread_id, token, ids);
           break;
         case "user_added_to_chat":
@@ -532,7 +575,11 @@
         try { message = JSON.parse(event.data); } catch (_) { return; }
         try { onLiveMessage(message, socket, token, ids); } catch (error) { log(`Live connection error: ${error.message}`, "err"); }
       };
-      socket.onclose = () => { if (current()) dropLive(); };
+      socket.onclose = (event) => {
+        if (!current()) return;
+        const code = event?.code ? `closed, code ${event.code}` : "closed";
+        dropLive(event?.reason ? `${code}: ${event.reason}` : code);
+      };
       socket.onerror = () => { };
     }
 
@@ -619,6 +666,16 @@
     return {
       tick,
       liveState: () => live.state,
+      // The page is going away (LiveChat reloads the widget often): close the connection and give up the "one
+      // connection per browser" mark at once, so the reloaded widget can connect immediately instead of waiting for
+      // the mark to expire.
+      shutdown() {
+        closeLive();
+        try {
+          const account = accountKey();
+          if (account && readJson(local, liveOwnerKey(account), null)?.owner === tabId) local.removeItem(liveOwnerKey(account));
+        } catch (_) { }
+      },
       // Resolves when every greeting started by a push has finished (tests).
       pushesDone: () => Promise.all([...pushWork]),
       getSettings,
@@ -710,6 +767,22 @@
           </div>
 
           <div>
+            <div class="ag-lbl">Reply <span class="ag-tag ret">Chat transferred to you</span></div>
+            <div class="ag-msg-wrap">
+              <textarea class="ag-msg-input" id="autoGreetReplyTransferred" placeholder="e.g. Hi boss, my colleague has just transferred your chat to me, I'll be with you shortly">${escapeHtml(settings.replyTransferred)}</textarea>
+              <div class="ag-char-bar"><span>Empty = your normal greeting</span><button type="button" class="ag-save-inline" id="agSaveTransferred">Save</button></div>
+            </div>
+          </div>
+
+          <div>
+            <div class="ag-lbl">Reply <span class="ag-tag ret">LiveChat re-assigns a chat to you</span></div>
+            <div class="ag-msg-wrap">
+              <textarea class="ag-msg-input" id="autoGreetReplyReassigned" placeholder="e.g. Your chat has been transferred to me due to a connection issue. I'll be with you in a sec ya boss">${escapeHtml(settings.replyReassigned)}</textarea>
+              <div class="ag-char-bar"><span>Empty = your normal greeting</span><button type="button" class="ag-save-inline" id="agSaveReassigned">Save</button></div>
+            </div>
+          </div>
+
+          <div>
             <div class="ag-lbl">Send Delay</div>
             <div class="ag-delay-card">
               <div class="ag-delay-top"><label>Sent after the chat reaches you (same for everyone)</label><span class="ag-dval">${(SEND_DELAY_MS / 1000).toFixed(1)}s</span></div>
@@ -786,6 +859,8 @@
     returningText.addEventListener("input", () => { $("agCountReturning").textContent = String(returningText.value.length); });
     saveButton($("agSaveNew"), newText, "messageNew", "New-customer");
     saveButton($("agSaveReturning"), returningText, "messageReturning", "Returning-customer");
+    saveButton($("agSaveTransferred"), $("autoGreetReplyTransferred"), "replyTransferred", "Transferred-chat");
+    saveButton($("agSaveReassigned"), $("autoGreetReplyReassigned"), "replyReassigned", "Re-assigned-chat");
 
     $("autoGreetClearLog").addEventListener("click", () => greeter.clearLog());
 
@@ -840,7 +915,7 @@
 
   // ---- boot ----
 
-  const exported = { classifyCustomer, pickMessage, pickCandidates, threadAnswered, normalizeSettings, greetIdFor, createAutoGreeter, createWorkerTimer, customerWrote, arrivedAtFromChat, SEND_STAGGER_MS, SEND_DELAY_MS, QUIET_RECHECK_MS, settingsCardHtml, bindSettingsCard, mountButton, openPanel, POLL_MS };
+  const exported = { classifyCustomer, pickMessage, pickCandidates, threadAnswered, normalizeSettings, greetIdFor, createAutoGreeter, createWorkerTimer, customerWrote, arrivedAtFromChat, classifyArrival, transferReply, SEND_STAGGER_MS, SEND_DELAY_MS, QUIET_RECHECK_MS, settingsCardHtml, bindSettingsCard, mountButton, openPanel, POLL_MS };
   root.AutoGreetCore = exported;
 
   if (root.__AUTO_GREET_NO_BOOT || typeof root.document === "undefined" || typeof root.fetch !== "function") return;
@@ -865,5 +940,6 @@
   root.addEventListener?.("storage", (event) => { if (String(event.key || "").startsWith(SETTINGS_KEY)) refreshButton(greeter, button); });
   // After each check, wake up exactly when a waiting greeting's Send Delay ends instead of at the next poll.
   const safeTick = () => greeter.tick().catch((error) => greeter.log(`Auto greeting error: ${error.message}`, "err"));
+  root.addEventListener?.("pagehide", () => greeter.shutdown());
   setTimeout(() => { safeTick(); startTicker(safeTick, POLL_MS); }, 250);
 })(globalThis);
