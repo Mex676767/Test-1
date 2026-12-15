@@ -45,10 +45,6 @@
   const LIVE_OWNER_TTL_MS = 8000;
   // LiveChat's own list of disconnect reasons after which reconnecting is right; after any other, it is not retried.
   const LIVE_RECONNECT_REASONS = new Set(["access_token_expired", "connection_timeout", "internal_error", "too_many_unauthorized_connections", "role_permissions_changed"]);
-  // LiveChat can send an automatic welcome message under the agent's name when a chat starts. It always sits before the
-  // customer's first message. A message of the agent's before the customer's first one counts as a real reply only if
-  // it was written more than this long after the chat started (an agent who opened the chat and typed).
-  const AUTO_MESSAGE_WINDOW_MS = 5000;
   // The same agent can have the widget open in more than one place (two browsers, desktop app and browser). They do not
   // share storage, and with the live connection they all hear about a chat at the same instant. So each waits a random
   // extra moment, up to this long, and then reads the chat once more: whoever is later sees the other's greeting.
@@ -200,23 +196,25 @@
     return candidates;
   }
 
-  // True when this thread already has your greeting, or a message you wrote after the customer's first one. A message
-  // of yours before the customer's first one is LiveChat's automatic welcome message, unless it came well after the
-  // chat started (see AUTO_MESSAGE_WINDOW_MS).
+  // LiveChat's automatic welcome message is sent under the agent's name when a customer starts a chat. LiveChat marks
+  // it (properties.lc2.welcome_message); it is not the agent's reply.
+  const isWelcomeMessage = (event) => event?.properties?.lc2?.welcome_message === true;
+
+  // True when this thread already has your greeting or a message you wrote (the automatic welcome message aside).
   function threadAnswered(chat, threadId, myIds) {
     const events = Array.isArray(chat?.thread?.events) ? chat.thread.events : [];
     const greetId = greetIdFor(threadId, myIds);
-    const users = Array.isArray(chat?.users) ? chat.users : [];
-    const customerIds = new Set(users.filter((user) => user?.type === "customer").map((user) => lower(user.id)));
-    const firstFromCustomer = events.findIndex((event) => event?.type !== "system_message" && customerIds.has(lower(event?.author_id)));
-    const startedAt = toMs(chat?.thread?.created_at);
-    return events.some((event, index) => {
-      if (event?.custom_id === greetId) return true;
-      if (!writtenByMe(event, myIds)) return false;
-      if (firstFromCustomer >= 0 && index > firstFromCustomer) return true;
-      const writtenAt = toMs(event.created_at);
-      return startedAt > 0 && writtenAt > 0 && writtenAt - startedAt > AUTO_MESSAGE_WINDOW_MS;
-    });
+    return events.some((event) => event?.custom_id === greetId || (writtenByMe(event, myIds) && !isWelcomeMessage(event)));
+  }
+
+  // True when an agent started this conversation (Blast reopening a chat, an agent starting one by hand). Checked on
+  // real chats: a conversation the customer started always begins with the welcome message or a customer event, and one
+  // an agent started begins with an ordinary agent message. Such a chat is never greeted, even if the customer replies.
+  function openedByAgent(chat) {
+    const first = (Array.isArray(chat?.thread?.events) ? chat.thread.events : []).find((event) => event?.type !== "system_message");
+    if (!first || isWelcomeMessage(first)) return false;
+    const author = (Array.isArray(chat?.users) ? chat.users : []).find((user) => lower(user?.id) === lower(first.author_id));
+    return author?.type === "agent";
   }
 
   // A chat the customer started has something from the customer in it (a message, a file, the pre-chat form). A chat an
@@ -412,6 +410,11 @@
         if (!stillClaimed(threadId)) return "claimed-elsewhere";
         const chat = await api(token, "get_chat", { chat_id: chatId, thread_id: threadId });
         if (chat?.thread?.active === false) { settled.set(threadId, "closed"); return "closed"; }
+        if (openedByAgent(chat)) {
+          settled.set(threadId, "opened-by-agent");
+          log(`Skipped ${chatId}: opened by an agent (Blast or by hand). Not greeted, also not if the customer replies.`, "info");
+          return "opened-by-agent";
+        }
         if (threadAnswered(chat, threadId, myIds)) {
           settled.set(threadId, "answered");
           log(`Skipped ${chatId}: you already replied in this chat.`, "info");
@@ -930,7 +933,7 @@
 
   // ---- boot ----
 
-  const exported = { classifyCustomer, pickMessage, pickCandidates, threadAnswered, normalizeSettings, greetIdFor, createAutoGreeter, createWorkerTimer, customerWrote, arrivedAtFromChat, classifyArrival, transferReply, SEND_STAGGER_MS, SEND_DELAY_MS, QUIET_RECHECK_MS, settingsCardHtml, bindSettingsCard, mountButton, openPanel, POLL_MS };
+  const exported = { classifyCustomer, pickMessage, pickCandidates, threadAnswered, normalizeSettings, greetIdFor, createAutoGreeter, createWorkerTimer, customerWrote, openedByAgent, isWelcomeMessage, arrivedAtFromChat, classifyArrival, transferReply, SEND_STAGGER_MS, SEND_DELAY_MS, QUIET_RECHECK_MS, settingsCardHtml, bindSettingsCard, mountButton, openPanel, POLL_MS };
   root.AutoGreetCore = exported;
 
   if (root.__AUTO_GREET_NO_BOOT || typeof root.document === "undefined" || typeof root.fetch !== "function") return;
