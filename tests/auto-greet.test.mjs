@@ -85,7 +85,7 @@ test('only my own message or my own greeting counts as answered; a colleague, bo
 });
 
 test('settings default to off and the delay is fixed at 1 second', () => {
-  assert.deepEqual({ ...core.normalizeSettings(null) }, { enabled: false, messageNew: '', messageReturning: '', delayMs: 1000, live: true });
+  assert.deepEqual({ ...core.normalizeSettings(null) }, { enabled: false, messageNew: '', messageReturning: '', delayMs: 1000, live: true, replyTransferred: '', replyReassigned: '' });
   assert.equal(core.SEND_DELAY_MS, 1000);
   for (const saved of [0, 500, 10000, -5, 'x']) {
     assert.equal(core.normalizeSettings({ delayMs: saved }).delayMs, 1000, 'the delay is 1 s for everyone, whatever an old slider saved');
@@ -93,7 +93,7 @@ test('settings default to off and the delay is fixed at 1 second', () => {
   assert.equal(core.normalizeSettings({ enabled: 'yes' }).enabled, false);
 });
 
-function harness({ settings, chats, chatDetail, sendFails = 0, onSleep, listStatus, identity = { ok: true, login: 'uuid-1', email: ME, organizationId: 'org-1' }, local, tabId = 'tab-A' } = {}) {
+function harness({ settings, chats, chatDetail, sendFails = 0, onSleep, listStatus, random = () => 0, identity = { ok: true, login: 'uuid-1', email: ME, organizationId: 'org-1' }, local, tabId = 'tab-A' } = {}) {
   let time = NOW;
   const timers = [];
   const sockets = [];
@@ -130,7 +130,7 @@ function harness({ settings, chats, chatDetail, sendFails = 0, onSleep, listStat
     throw new Error(`unexpected ${url}`);
   };
   const greeter = core.createAutoGreeter({
-    fetch, localStorage: local, sessionStorage: session, now: () => time, random: () => 0, tabId, WebSocket: FakeSocket,
+    fetch, localStorage: local, sessionStorage: session, now: () => time, random, tabId, WebSocket: FakeSocket,
     sleep: async (ms) => { time += ms; await onSleep?.(ms); }, setTimer: (fn, ms) => { timers.push({ fn, ms }); },
   });
   return { greeter, calls, local, timers, sockets, lists: () => calls.filter((c) => c.action === 'list_chats').length, advance: (ms) => { time += ms; }, sends: () => calls.filter((c) => c.action === 'send_event') };
@@ -568,4 +568,207 @@ test('the chat is read again right before sending: a greeting that landed during
 
 test('the send is staggered by a random moment so two devices do not send in the same instant', () => {
   assert.ok(core.SEND_STAGGER_MS >= 300 && core.SEND_STAGGER_MS <= 1000);
+});
+
+// ---- separate replies for transferred / re-assigned chats ----
+
+const REPLIES = { enabled: true, messageNew: 'Hi new', messageReturning: 'Welcome back', replyTransferred: 'My colleague passed your chat to me', replyReassigned: 'Connection issue, I am with you now' };
+const sys = (text, type = '') => ({ type: 'system_message', author_id: 'system', text, ...(type ? { system_message_type: type } : {}) });
+const pollChat = (events) => harness({ settings: REPLIES, chats: () => [summary({ lastMessageBy: 'cust-1' })], chatDetail: detail(events) });
+
+test('classifyArrival: straight in, transferred by a person, re-assigned by LiveChat', () => {
+  const chat = (events, properties) => ({ thread: { events, ...(properties ? { properties } : {}) } });
+  assert.equal(core.classifyArrival(chat([{ type: 'message', author_id: 'cust-1' }, sys('Chat started')])).kind, '');
+  assert.equal(core.classifyArrival(chat([sys('R.Amy transferred the chat to R.Roxanne')])).kind, 'transferred');
+  assert.equal(core.classifyArrival(chat([sys('', 'manual_transfer')])).kind, 'transferred');
+  assert.equal(core.classifyArrival(chat([sys('Chat transferred to R.Roxanne because R.Amy lost connection')])).kind, 'reassigned');
+  assert.equal(core.classifyArrival(chat([sys('Transferred due to inactivity')])).kind, 'reassigned');
+  assert.equal(core.classifyArrival(chat([], { routing: { last_transfer_timestamp: 1797321600 } })).kind, 'transferred');
+  assert.equal(core.classifyArrival(chat([]), 'manual').kind, 'transferred', 'the live connection said a person transferred it');
+  assert.equal(core.classifyArrival(chat([]), 'assigned').kind, 'transferred');
+  for (const reason of ['inactive', 'unassigned', 'other']) assert.equal(core.classifyArrival(chat([]), reason).kind, 'reassigned', reason);
+  assert.equal(core.classifyArrival(chat([sys('R.Amy transferred the chat')]), 'inactive').kind, 'reassigned', 'LiveChat\'s own reason wins over the wording');
+  assert.equal(core.classifyArrival(chat([sys('Transferred because of connection'), sys('R.Amy transferred the chat to you')])).kind, 'transferred', 'the last transfer counts');
+  assert.equal(core.classifyArrival(null).kind, '');
+});
+
+test('a transferred chat gets the transfer reply, a re-assigned chat the re-assign reply, a normal chat the normal greeting', async () => {
+  const normal = pollChat([]);
+  await normal.greeter.tick();
+  assert.equal(normal.sends()[0].body.event.text, 'Welcome back');
+  const moved = pollChat([sys('R.Amy transferred the chat to R.Roxanne')]);
+  await moved.greeter.tick();
+  assert.equal(moved.sends()[0].body.event.text, 'My colleague passed your chat to me');
+  assert.match(moved.greeter.readLog()[0].msg, /Transferred chat/);
+  const dropped = pollChat([sys('Chat transferred because the agent lost connection')]);
+  await dropped.greeter.tick();
+  assert.equal(dropped.sends()[0].body.event.text, 'Connection issue, I am with you now');
+  assert.match(dropped.greeter.readLog()[0].msg, /Re-assigned chat/);
+});
+
+test('an empty transfer reply falls back to the normal greeting', async () => {
+  const h = harness({ settings: { enabled: true, messageNew: 'Hi new', messageReturning: 'Welcome back' }, chats: () => [summary()], chatDetail: detail([sys('R.Amy transferred the chat')]) });
+  await h.greeter.tick();
+  assert.equal(h.sends()[0].body.event.text, 'Welcome back');
+  assert.match(h.greeter.readLog()[0].msg, /Transferred chat \(normal greeting\)/);
+});
+
+test('transferred chats are always greeted: there is no switch for it, and an old saved "off" is ignored', async () => {
+  assert.equal('greetTransfers' in core.normalizeSettings({ greetTransfers: false }), false);
+  const h = harness({ settings: { ...REPLIES, greetTransfers: false }, chats: () => [summary()], chatDetail: detail([sys('R.Amy transferred the chat')]) });
+  assert.deepEqual([...await h.greeter.tick()], ['greeted']);
+  assert.equal(h.sends()[0].body.event.text, 'My colleague passed your chat to me');
+});
+
+test('the live connection\'s transfer reason picks the reply even when the conversation has no transfer entry yet', async () => {
+  for (const [reason, text] of [['manual', 'My colleague passed your chat to me'], ['inactive', 'Connection issue, I am with you now']]) {
+    const h = harness({ settings: REPLIES, chats: () => [], chatDetail: detail() });
+    await h.greeter.tick();
+    h.sockets[0].login();
+    h.sockets[0].push('chat_transferred', { chat_id: 'C1', thread_id: 'T1', reason, transferred_to: { agent_ids: [ME], group_ids: [] } });
+    await h.greeter.pushesDone();
+    assert.equal(h.sends()[0].body.event.text, text, reason);
+  }
+});
+
+test('a chat moved from another group to ours gets the transfer reply: sent to the group first, or arriving marked "transferred from"', async () => {
+  const me = { id: ME, type: 'agent', present: true };
+  const viaGroup = harness({ settings: REPLIES, chats: () => [], chatDetail: detail() });
+  await viaGroup.greeter.tick();
+  viaGroup.sockets[0].login();
+  viaGroup.sockets[0].push('chat_transferred', { chat_id: 'C1', thread_id: 'T1', reason: 'manual', transferred_to: { agent_ids: [], group_ids: [7] } });
+  await viaGroup.greeter.pushesDone();
+  assert.equal(viaGroup.sends().length, 0, 'not mine yet');
+  viaGroup.sockets[0].push('user_added_to_chat', { chat_id: 'C1', thread_id: 'T1', user: me });
+  await viaGroup.greeter.pushesDone();
+  assert.equal(viaGroup.sends()[0].body.event.text, 'My colleague passed your chat to me');
+
+  const marked = harness({ settings: REPLIES, chats: () => [], chatDetail: detail() });
+  await marked.greeter.tick();
+  marked.sockets[0].login();
+  marked.sockets[0].push('incoming_chat', { chat: { id: 'C1', users: [{ id: 'cust-1', type: 'customer' }, me], thread: { id: 'T1' } }, transferred_from: { group_ids: [3], agent_ids: [] } });
+  await marked.greeter.pushesDone();
+  assert.equal(marked.sends()[0].body.event.text, 'My colleague passed your chat to me');
+
+  const fresh = harness({ settings: REPLIES, chats: () => [], chatDetail: detail() });
+  await fresh.greeter.tick();
+  fresh.sockets[0].login();
+  fresh.sockets[0].push('incoming_chat', { chat: { id: 'C1', users: [{ id: 'cust-1', type: 'customer' }, me], thread: { id: 'T1' } } });
+  await fresh.greeter.pushesDone();
+  assert.equal(fresh.sends()[0].body.event.text, 'Welcome back', 'a chat that came straight in keeps the normal greeting');
+});
+
+// ---- every scenario, many times, with different random timings ----
+
+test('repeat run: each scenario 40 times with random jitter always sends exactly one, correct message (or none when it should not)', async () => {
+  const me = { id: ME, type: 'agent', present: true };
+  const cust = { id: 'cust-1', type: 'customer' };
+  const welcome = { type: 'message', author_id: ME, text: 'Welcome to VVIP Support' };
+  const custMsg = { type: 'message', author_id: 'cust-1', text: 'hello' };
+  const thread = (events) => () => ({ users: [{ ...cust, name: 'Ali', statistics: { visits_count: 3 } }, { id: ME, type: 'agent' }], thread: { id: 'T1', active: true, events } });
+  // [name, expected text or null, events in the conversation, how the chat is announced]
+  const scenarios = [
+    ['new chat, polled', 'Welcome back', [custMsg], { poll: true }],
+    ['new chat with automatic welcome, polled', 'Welcome back', [welcome, custMsg], { poll: true }],
+    ['new chat, pushed', 'Welcome back', [custMsg], { push: ['incoming_chat', { chat: { id: 'C1', users: [cust, me], thread: { id: 'T1' } } }] }],
+    ['new chat with automatic welcome, pushed', 'Welcome back', [welcome, custMsg], { push: ['incoming_chat', { chat: { id: 'C1', users: [cust, me], thread: { id: 'T1' } } }] }],
+    ['transferred by a colleague, polled', 'My colleague passed your chat to me', [custMsg, sys('R.Amy transferred the chat to R.Roxanne')], { poll: true }],
+    ['transferred by a colleague, pushed', 'My colleague passed your chat to me', [custMsg], { push: ['chat_transferred', { chat_id: 'C1', thread_id: 'T1', reason: 'manual', transferred_to: { agent_ids: [ME], group_ids: [] } }] }],
+    ['from another group, pushed as new chat', 'My colleague passed your chat to me', [custMsg], { push: ['incoming_chat', { chat: { id: 'C1', users: [cust, me], thread: { id: 'T1' } }, transferred_from: { group_ids: [3] } }] }],
+    ['re-assigned by LiveChat, polled', 'Connection issue, I am with you now', [custMsg, sys('Chat transferred because the agent lost connection')], { poll: true }],
+    ['re-assigned by LiveChat, pushed', 'Connection issue, I am with you now', [custMsg], { push: ['chat_transferred', { chat_id: 'C1', thread_id: 'T1', reason: 'inactive', transferred_to: { agent_ids: [ME], group_ids: [] } }] }],
+    ['already answered by me', null, [custMsg, { type: 'message', author_id: ME, text: 'Yes boss?' }], { poll: true }],
+    ['opened by an agent, customer silent', null, [], { poll: true }],
+    ['someone else\'s chat, pushed', null, [custMsg], { push: ['chat_transferred', { chat_id: 'C1', thread_id: 'T1', reason: 'manual', transferred_to: { agent_ids: ['other@example.test'], group_ids: [] } }] }],
+  ];
+  let seed = 12345;
+  const nextRandom = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  for (const [name, expected, events, how] of scenarios) {
+    for (let run = 0; run < 40; run += 1) {
+      const h = harness({ settings: REPLIES, random: nextRandom, chats: () => (how.poll ? [summary({ lastMessageBy: 'cust-1' })] : []), chatDetail: thread(events) });
+      await h.greeter.tick();
+      if (how.push) {
+        h.sockets[0].login();
+        // The same notice arriving twice, and a check landing at the same moment, must not produce a second greeting.
+        h.sockets[0].push(...how.push);
+        h.sockets[0].push(...how.push);
+        await Promise.all([h.greeter.pushesDone(), h.greeter.tick()]);
+      }
+      for (let i = 0; i < 3; i += 1) { h.advance(1000); await h.greeter.tick(); await h.greeter.pushesDone(); }
+      const sent = h.sends().map((c) => c.body.event.text);
+      assert.deepEqual(sent, expected ? [expected] : [], `${name}, run ${run + 1}`);
+    }
+  }
+});
+
+test('a lost or failed live connection says why in the log (close code, LiveChat reason) and when it retries', async () => {
+  const h = harness({ settings: LIVE, chats: () => [], chatDetail: detail() });
+  await h.greeter.tick();
+  h.sockets[0].onclose({ code: 1006, reason: '' });
+  assert.match(h.greeter.readLog()[0].msg, /could not be opened \(closed, code 1006\); retrying in 2 s/);
+  h.advance(2000); await h.greeter.tick();
+  h.sockets[1].login();
+  h.sockets[1].onclose({ code: 1001, reason: 'going away' });
+  assert.match(h.greeter.readLog()[0].msg, /Live connection lost \(closed, code 1001: going away\)/);
+  h.advance(2000); await h.greeter.tick();
+  h.sockets[2].login();
+  h.sockets[2].push('agent_disconnected', { reason: 'connection_timeout' });
+  assert.match(h.greeter.readLog()[0].msg, /Live connection lost \(LiveChat: connection_timeout\)/);
+});
+
+test('when the page goes away the connection is closed and a reloaded widget can connect at once', async () => {
+  const shared = memoryStorage();
+  const before = harness({ settings: LIVE, chats: () => [], chatDetail: detail(), local: shared, tabId: 'page-1' });
+  await before.greeter.tick();
+  before.sockets[0].login();
+  await before.greeter.tick();
+  before.greeter.shutdown();
+  assert.equal(before.sockets[0].closed, true);
+  const after = harness({ chats: () => [], chatDetail: detail(), local: shared, tabId: 'page-2' });
+  await after.greeter.tick();
+  assert.equal(after.sockets.length, 1, 'no waiting for the old page\'s mark to expire');
+});
+
+test('LiveChat\'s "inactivity" wording is read as a re-assigned chat and gets the re-assign reply', async () => {
+  for (const text of ['Chat transferred due to inactivity', 'Transferred to R.Roxanne because of R.Amy\'s inactivity', 'The chat was reassigned after agent inactivity']) {
+    assert.equal(core.classifyArrival({ thread: { events: [sys(text)] } }).kind, 'reassigned', text);
+    const h = pollChat([sys(text)]);
+    await h.greeter.tick();
+    assert.equal(h.sends()[0].body.event.text, 'Connection issue, I am with you now', text);
+    assert.match(h.greeter.readLog()[0].msg, /Re-assigned chat/);
+  }
+});
+
+test('every wording I could think of for "LiveChat moved the chat because the agent was gone" is read as re-assigned', () => {
+  const kind = (text, type) => core.classifyArrival({ thread: { events: [sys(text, type)] } }).kind;
+  const reassigned = [
+    'Chat transferred due to inactivity', 'Chat transferred to R.Roxanne because R.Amy was inactive', 'Transferred after 5 minutes of agent inactivity',
+    'Chat transferred: agent idle', 'Transferred because the agent was idling', 'Chat transferred after a timeout', 'Chat transferred, agent timed out', 'Transferred (time-out)',
+    'Transferred because of no response from the agent', 'Chat transferred: no reply', 'Chat transferred as there was no answer', 'Chat transferred, no activity from agent',
+    'Transferred: the agent did not respond', 'Transferred because agent didn\'t reply', 'Transferred, agent is not responding', 'Transferred from an unresponsive agent', 'Chat left unanswered and transferred',
+    'Transferred because R.Amy is away', 'Transferred, agent AFK', 'Transferred, agent absent', 'Transferred because R.Amy went offline', 'Transferred: agent off-line',
+    'Transferred because R.Amy disconnected', 'Chat transferred because the agent lost connection', 'Transferred due to a connection issue', 'Transferred, the agent dropped',
+    'Transferred because R.Amy is unavailable', 'Transferred, agent not available', 'Transferred, agent unreachable', 'Transferred: agent is not accepting chats',
+    'Transferred because R.Amy logged out', 'Transferred, agent signed out', 'Transferred after agent logout', 'Transferred: agent logged off',
+    'Chat was automatically transferred', 'Auto-transfer to R.Roxanne', 'Chat reassigned to R.Roxanne', 'Chat re-assigned', 'Chat rerouted to another agent',
+    'Chat assigned to R.Roxanne because R.Amy lost connection', 'Chat routed to R.Roxanne after agent inactivity', 'Chat passed to R.Roxanne, previous agent offline', 'R.Roxanne took over, agent disconnected',
+  ];
+  for (const text of reassigned) assert.equal(kind(text), 'reassigned', text);
+  for (const type of ['routing.assigned_inactive', 'transfer_inactive', 'routing.reassigned', 'transfer.connection_lost', 'routing.assigned_other_agent_offline']) assert.equal(kind('', type), 'reassigned', type);
+});
+
+test('a transfer made by a person, in any wording, is read as transferred', () => {
+  const kind = (text, type) => core.classifyArrival({ thread: { events: [sys(text, type)] } }).kind;
+  for (const text of ['R.Amy transferred the chat to R.Roxanne', 'Chat transferred to Priority Support', 'Transferred from group VIP to group VVIP', 'R.Amy passed the chat to R.Roxanne', 'Chat moved to VVIP Support', 'Chat handed over by R.Amy', 'R.Roxanne took over the chat', 'Chat forwarded to R.Roxanne', 'Supervisor transferred the chat']) {
+    assert.equal(kind(text), 'transferred', text);
+  }
+  for (const type of ['manual_transfer', 'chat_transferred', 'transfer']) assert.equal(kind('', type), 'transferred', type);
+});
+
+test('ordinary lines on a normal chat are not mistaken for a transfer or re-assign', () => {
+  const kind = (text, type) => core.classifyArrival({ thread: { events: [sys(text, type)] } }).kind;
+  for (const text of ['Chat started', 'Chat assigned to R.Evelyn', 'Chat is idle due to 5 minutes of inactivity', 'Customer went offline', 'Customer is away', 'Customer lost connection', 'Customer left the chat', 'R.Evelyn joined the chat', 'Chat rated good', 'Customer did not respond', 'Queue: no agents available']) {
+    assert.equal(kind(text), '', text);
+  }
+  for (const type of ['routing.assigned', 'routing.idle', 'customer_banned', 'rating.chat_rated']) assert.equal(kind('', type), '', type);
 });
