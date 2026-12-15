@@ -78,7 +78,8 @@ test('only my own message or my own greeting counts as answered; a colleague, bo
   assert.equal(core.threadAnswered(withEvents([{ type: 'system_message', author_id: 'system' }]), 'T1', ids), false);
   assert.equal(core.threadAnswered(withEvents([{ type: 'message', author_id: 'other@example.test' }]), 'T1', ids), false, 'the agent who transferred the chat');
   assert.equal(core.threadAnswered(withEvents([{ type: 'message', author_id: 'cust-1' }, { type: 'message', author_id: 'Agent.One@Example.test' }]), 'T1', ids), true, 'my message after the customer\'s first one');
-  assert.equal(core.threadAnswered(withEvents([{ type: 'message', author_id: 'Agent.One@Example.test' }, { type: 'message', author_id: 'cust-1' }]), 'T1', ids), false, 'my message before the customer\'s first one is the automatic welcome');
+  assert.equal(core.threadAnswered(withEvents([{ type: 'message', author_id: 'Agent.One@Example.test', properties: { lc2: { welcome_message: true }, chats: { welcome_message_source: 'welcome_phrase' } } }, { type: 'message', author_id: 'cust-1' }]), 'T1', ids), false, 'LiveChat\'s automatic welcome message under my name is not my reply');
+  assert.equal(core.threadAnswered(withEvents([{ type: 'message', author_id: 'Agent.One@Example.test' }, { type: 'message', author_id: 'cust-1' }]), 'T1', ids), true, 'an ordinary message of mine is, wherever it sits');
   const greeted = (customId) => core.threadAnswered(withEvents([{ type: 'message', author_id: 'other@example.test', custom_id: customId }]), 'T1', ids);
   assert.equal(greeted(core.greetIdFor('T1', ids)), true, 'my own greeting');
   assert.equal(greeted(core.greetIdFor('T1', new Set(['other@example.test']))), false, "another agent's auto greeting before the transfer");
@@ -359,7 +360,7 @@ const at = (ms) => new Date(NOW - 20_000 + ms).toISOString();
 const chatWith = (events) => () => ({ users: [{ id: 'cust-1', type: 'customer', name: 'Ali' }, { id: ME, type: 'agent' }], thread: { id: 'T1', active: true, created_at: started, events } });
 
 test('the automatic welcome message sent under my name before the customer\'s first message is not my reply: the chat is greeted', async () => {
-  const welcome = { type: 'message', author_id: ME, text: 'Welcome to Priority Support!', created_at: at(300) };
+  const welcome = { type: 'message', author_id: ME, text: 'Welcome to Priority Support!', created_at: at(300), properties: { lc2: { welcome_message: true }, chats: { welcome_message_source: 'welcome_phrase' } } };
   const h = harness({ settings: { enabled: true, messageNew: 'Hi' }, chats: () => [summary({ lastMessageBy: ME })],
     chatDetail: chatWith([welcome, { type: 'message', author_id: 'cust-1', text: 'Tiada', created_at: at(900) }]) });
   assert.deepEqual([...await h.greeter.tick()], ['greeted']);
@@ -368,21 +369,72 @@ test('the automatic welcome message sent under my name before the customer\'s fi
 
 test('a message of mine after the customer\'s first message is a reply: no greeting', async () => {
   const h = harness({ settings: { enabled: true, messageNew: 'Hi' }, chats: () => [summary()],
-    chatDetail: chatWith([{ type: 'message', author_id: ME, text: 'Welcome!', created_at: at(300) }, { type: 'message', author_id: 'cust-1', text: 'hi', created_at: at(900) }, { type: 'message', author_id: ME, text: 'Yes boss?', created_at: at(4000) }]) });
+    chatDetail: chatWith([{ type: 'message', author_id: ME, text: 'Welcome!', created_at: at(300), properties: { lc2: { welcome_message: true }, chats: { welcome_message_source: 'welcome_phrase' } } }, { type: 'message', author_id: 'cust-1', text: 'hi', created_at: at(900) }, { type: 'message', author_id: ME, text: 'Yes boss?', created_at: at(4000) }]) });
   assert.deepEqual([...await h.greeter.tick()], ['answered']);
   assert.equal(h.sends().length, 0);
 });
 
-test('a chat I opened and wrote in myself (well after it started) is not greeted when the customer replies', async () => {
-  const h = harness({ settings: { enabled: true, messageNew: 'Hi' }, chats: () => [summary({ lastMessageBy: 'cust-1' })],
-    chatDetail: chatWith([{ type: 'message', author_id: ME, text: 'Hi boss, about your withdrawal', created_at: at(12_000) }, { type: 'message', author_id: 'cust-1', text: 'ok', created_at: at(15_000) }]) });
-  assert.deepEqual([...await h.greeter.tick()], ['answered']);
+test('a chat an agent opened is never greeted, also not when the customer replies in it', async () => {
+  const reply = { type: 'message', author_id: 'cust-1', text: 'ok', created_at: at(15_000) };
+  const cases = {
+    'Blast: sent the moment the chat was reopened, with its own id': [{ type: 'message', author_id: ME, text: 'Promo!', custom_id: '0f8fad5b-d9cb-469f-a165-70867728950e', created_at: at(0), properties: { source: { client_id: 'x' } } }, reply],
+    'opened by hand, typed later': [{ type: 'message', author_id: ME, text: 'Hi boss, about your withdrawal', created_at: at(12_000) }, reply],
+    'agent sent a file first': [{ type: 'file', author_id: ME, created_at: at(0) }, reply],
+    'customer has not replied yet': [{ type: 'message', author_id: ME, text: 'Promo!', created_at: at(0) }],
+    'a system line first': [{ type: 'system_message', author_id: 'system', text: 'Chat started' }, { type: 'message', author_id: ME, text: 'Promo!', created_at: at(0) }, reply],
+  };
+  for (const [name, events] of Object.entries(cases)) {
+    const h = harness({ settings: REPLIES, chats: () => [summary({ lastMessageBy: 'cust-1' })], chatDetail: chatWith(events) });
+    assert.deepEqual([...await h.greeter.tick()], ['opened-by-agent'], name);
+    for (let i = 0; i < 3; i += 1) { h.advance(1000); await h.greeter.tick(); }
+    assert.equal(h.sends().length, 0, name);
+    assert.equal(h.calls.filter((c) => c.action === 'get_chat').length, 1, `${name}: decided once, not looked at again`);
+    assert.equal(h.greeter.readLog().filter((e) => /opened by an agent \(Blast or by hand\)/.test(e.msg)).length, 1, name);
+  }
+});
+
+test('a chat a colleague opened and then transferred to me is not greeted either', async () => {
+  const chat = () => ({ users: [{ id: 'cust-1', type: 'customer' }, { id: 'amy@example.test', type: 'agent' }, { id: ME, type: 'agent' }],
+    thread: { id: 'T1', active: true, events: [{ type: 'message', author_id: 'amy@example.test', text: 'Hi boss' }, { type: 'message', author_id: 'cust-1', text: 'yes?' }, sys('R.Amy transferred the chat to R.Roxanne')] } });
+  const h = harness({ settings: REPLIES, chats: () => [summary({ lastMessageBy: 'cust-1' })], chatDetail: chat });
+  assert.deepEqual([...await h.greeter.tick()], ['opened-by-agent']);
   assert.equal(h.sends().length, 0);
+});
+
+test('the live connection reporting a customer reply in an agent-opened chat does not greet it', async () => {
+  const me = { id: ME, type: 'agent', present: true };
+  const events = [{ type: 'message', author_id: ME, text: 'Promo!', custom_id: '0f8fad5b-d9cb-469f-a165-70867728950e' }];
+  const h = harness({ settings: REPLIES, chats: () => [], chatDetail: () => chatWith(events)() });
+  await h.greeter.tick();
+  h.sockets[0].login();
+  h.sockets[0].push('incoming_chat', { chat: { id: 'C1', users: [{ id: 'cust-1', type: 'customer' }, me], thread: { id: 'T1' } }, requester_id: ME });
+  await h.greeter.pushesDone();
+  events.push({ type: 'message', author_id: 'cust-1', text: 'what promo?' });
+  h.sockets[0].push('incoming_event', { chat_id: 'C1', thread_id: 'T1', event: { type: 'message', author_id: 'cust-1' } });
+  await h.greeter.pushesDone();
+  for (let i = 0; i < 3; i += 1) { h.advance(1000); await h.greeter.tick(); await h.greeter.pushesDone(); }
+  assert.equal(h.sends().length, 0);
+});
+
+test('openedByAgent: decided by the first real entry of the conversation', () => {
+  const users = [{ id: 'cust-1', type: 'customer' }, { id: ME, type: 'agent' }];
+  const opened = (events) => core.openedByAgent({ users, thread: { events } });
+  const welcome = { type: 'message', author_id: ME, properties: { lc2: { welcome_message: true } } };
+  assert.equal(opened([welcome, { type: 'message', author_id: 'cust-1' }]), false, 'customer chat: welcome message first');
+  assert.equal(opened([{ type: 'message', author_id: 'cust-1' }]), false, 'customer chat: customer message first');
+  assert.equal(opened([{ type: 'filled_form', author_id: 'cust-1' }, { type: 'message', author_id: ME }]), false, 'customer chat: pre-chat form first');
+  assert.equal(opened([welcome]), false);
+  assert.equal(opened([]), false, 'nothing yet: not decided');
+  assert.equal(opened([{ type: 'system_message' }]), false);
+  assert.equal(opened([{ type: 'message', author_id: ME }]), true);
+  assert.equal(opened([{ type: 'system_message' }, { type: 'message', author_id: 'AGENT.ONE@example.test' }, { type: 'message', author_id: 'cust-1' }]), true);
+  assert.equal(opened([{ type: 'message', author_id: 'someone-not-in-the-chat' }]), false, 'unknown author: not assumed to be an agent');
+  assert.equal(core.openedByAgent(null), false);
 });
 
 test('only the welcome message so far (customer has not written): it waits, then greets when the customer writes', async () => {
   let wrote = false;
-  const welcome = { type: 'message', author_id: ME, text: 'Welcome!', created_at: at(300) };
+  const welcome = { type: 'message', author_id: ME, text: 'Welcome!', created_at: at(300), properties: { lc2: { welcome_message: true }, chats: { welcome_message_source: 'welcome_phrase' } } };
   const h = harness({ settings: { enabled: true, messageNew: 'Hi' }, chats: () => [summary({ lastMessageBy: wrote ? 'cust-1' : ME })],
     chatDetail: (body) => chatWith(wrote ? [welcome, { type: 'message', author_id: 'cust-1', text: 'hello' }] : [welcome])(body) });
   assert.deepEqual([...await h.greeter.tick()], ['agent-opened']);
@@ -663,7 +715,7 @@ test('a chat moved from another group to ours gets the transfer reply: sent to t
 test('repeat run: each scenario 40 times with random jitter always sends exactly one, correct message (or none when it should not)', async () => {
   const me = { id: ME, type: 'agent', present: true };
   const cust = { id: 'cust-1', type: 'customer' };
-  const welcome = { type: 'message', author_id: ME, text: 'Welcome to VVIP Support' };
+  const welcome = { type: 'message', author_id: ME, text: 'Welcome to VVIP Support', properties: { lc2: { welcome_message: true }, chats: { welcome_message_source: 'welcome_phrase' } } };
   const custMsg = { type: 'message', author_id: 'cust-1', text: 'hello' };
   const thread = (events) => () => ({ users: [{ ...cust, name: 'Ali', statistics: { visits_count: 3 } }, { id: ME, type: 'agent' }], thread: { id: 'T1', active: true, events } });
   // [name, expected text or null, events in the conversation, how the chat is announced]
@@ -679,6 +731,8 @@ test('repeat run: each scenario 40 times with random jitter always sends exactly
     ['re-assigned by LiveChat, pushed', 'Connection issue, I am with you now', [custMsg], { push: ['chat_transferred', { chat_id: 'C1', thread_id: 'T1', reason: 'inactive', transferred_to: { agent_ids: [ME], group_ids: [] } }] }],
     ['already answered by me', null, [custMsg, { type: 'message', author_id: ME, text: 'Yes boss?' }], { poll: true }],
     ['opened by an agent, customer silent', null, [], { poll: true }],
+    ['Blast chat, customer replied, polled', null, [{ type: 'message', author_id: ME, text: 'Promo!' }, custMsg], { poll: true }],
+    ['Blast chat, customer replied, pushed', null, [{ type: 'message', author_id: ME, text: 'Promo!' }, custMsg], { push: ['incoming_chat', { chat: { id: 'C1', users: [cust, me], thread: { id: 'T1' } } }] }],
     ['someone else\'s chat, pushed', null, [custMsg], { push: ['chat_transferred', { chat_id: 'C1', thread_id: 'T1', reason: 'manual', transferred_to: { agent_ids: ['other@example.test'], group_ids: [] } }] }],
   ];
   let seed = 12345;
