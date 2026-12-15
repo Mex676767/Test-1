@@ -728,3 +728,13 @@ test('when the page goes away the connection is closed and a reloaded widget can
   await after.greeter.tick();
   assert.equal(after.sockets.length, 1, 'no waiting for the old page\'s mark to expire');
 });
+
+test('LiveChat\'s "inactivity" wording is read as a re-assigned chat and gets the re-assign reply', async () => {
+  for (const text of ['Chat transferred due to inactivity', 'Transferred to R.Roxanne because of R.Amy\'s inactivity', 'The chat was reassigned after agent inactivity']) {
+    assert.equal(core.classifyArrival({ thread: { events: [sys(text)] } }).kind, 'reassigned', text);
+    const h = pollChat([sys(text)]);
+    await h.greeter.tick();
+    assert.equal(h.sends()[0].body.event.text, 'Connection issue, I am with you now', text);
+    assert.match(h.greeter.readLog()[0].msg, /Re-assigned chat/);
+  }
+});

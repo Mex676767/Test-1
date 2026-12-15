@@ -775,7 +775,7 @@
           </div>
 
           <div>
-            <div class="ag-lbl">Reply <span class="ag-tag ret">LiveChat re-assigns a chat to you</span></div>
+            <div class="ag-lbl">Reply <span class="ag-tag ret">Chat re-assigned to you (inactivity)</span></div>
             <div class="ag-msg-wrap">
               <textarea class="ag-msg-input" id="autoGreetReplyReassigned" placeholder="e.g. Your chat has been transferred to me due to a connection issue. I'll be with you in a sec ya boss">${escapeHtml(settings.replyReassigned)}</textarea>
               <div class="ag-char-bar"><span>Empty = your normal greeting</span><button type="button" class="ag-save-inline" id="agSaveReassigned">Save</button></div>
