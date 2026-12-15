@@ -49,6 +49,10 @@
   // customer's first message. A message of the agent's before the customer's first one counts as a real reply only if
   // it was written more than this long after the chat started (an agent who opened the chat and typed).
   const AUTO_MESSAGE_WINDOW_MS = 5000;
+  // The same agent can have the widget open in more than one place (two browsers, desktop app and browser). They do not
+  // share storage, and with the live connection they all hear about a chat at the same instant. So each waits a random
+  // extra moment, up to this long, and then reads the chat once more: whoever is later sees the other's greeting.
+  const SEND_STAGGER_MS = 600;
   // LiveChat asked us to slow down (HTTP 429): no calls for this long.
   const RATE_LIMIT_PAUSE_MS = 10_000;
   const CLAIM_TTL_MS = 60_000;
@@ -386,6 +390,15 @@
         if (wait > 0) {
           await sleep(wait);
           if (!getSettings().enabled) return "disabled";
+        }
+        const stagger = Math.floor(random() * SEND_STAGGER_MS);
+        if (stagger > 0) await sleep(stagger);
+        const latest = await api(token, "get_chat", { chat_id: chatId, thread_id: threadId });
+        if (latest?.thread?.active === false) { settled.set(threadId, "closed"); return "closed"; }
+        if (threadAnswered(latest, threadId, myIds)) {
+          settled.set(threadId, "answered");
+          log(`Skipped ${chatId}: already greeted or replied to a moment ago.`, "info");
+          return "answered";
         }
         await api(token, "send_event", {
           chat_id: chatId,
@@ -827,7 +840,7 @@
 
   // ---- boot ----
 
-  const exported = { classifyCustomer, pickMessage, pickCandidates, threadAnswered, normalizeSettings, greetIdFor, createAutoGreeter, createWorkerTimer, customerWrote, arrivedAtFromChat, SEND_DELAY_MS, QUIET_RECHECK_MS, settingsCardHtml, bindSettingsCard, mountButton, openPanel, POLL_MS };
+  const exported = { classifyCustomer, pickMessage, pickCandidates, threadAnswered, normalizeSettings, greetIdFor, createAutoGreeter, createWorkerTimer, customerWrote, arrivedAtFromChat, SEND_STAGGER_MS, SEND_DELAY_MS, QUIET_RECHECK_MS, settingsCardHtml, bindSettingsCard, mountButton, openPanel, POLL_MS };
   root.AutoGreetCore = exported;
 
   if (root.__AUTO_GREET_NO_BOOT || typeof root.document === "undefined" || typeof root.fetch !== "function") return;

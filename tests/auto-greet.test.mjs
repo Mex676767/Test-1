@@ -552,3 +552,20 @@ test('a login refused as "validation" is tried once more with nothing optional (
   assert.equal(twice.sockets.length, 2, 'no third attempt, and never one without away');
   assert.match(twice.greeter.readLog()[0].msg, /Live connection unavailable \(login refused: validation: wrong format of request\)/);
 });
+
+test('the chat is read again right before sending: a greeting that landed during the wait (same agent, another device) stops this one', async () => {
+  let landed = false;
+  const h = harness({ settings: { enabled: true, messageNew: 'Hi' }, chats: () => [summary({ createdAt: NOW })],
+    chatDetail: (body) => detail(landed ? [{ type: 'message', author_id: ME, text: 'Hi' }] : [])(body),
+    onSleep: (ms) => { if (ms > 200) landed = true; } });
+  assert.deepEqual([...await h.greeter.tick()], ['answered']);
+  assert.equal(h.sends().length, 0);
+  assert.equal(h.calls.filter((c) => c.action === 'get_chat').length, 2, 'once when seen, once right before sending');
+  await h.greeter.tick();
+  assert.equal(h.sends().length, 0, 'and it is not tried again');
+  assert.match(h.greeter.readLog()[0].msg, /already greeted or replied/);
+});
+
+test('the send is staggered by a random moment so two devices do not send in the same instant', () => {
+  assert.ok(core.SEND_STAGGER_MS >= 300 && core.SEND_STAGGER_MS <= 1000);
+});
