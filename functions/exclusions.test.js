@@ -268,6 +268,32 @@ test('reasons: only an empty username is "No ID"; a Non-VVIP chat stays Non-VVIP
   assert.deepEqual(await putExclusion(fakeKv(), { threadId: 'T', account: 'lc1', agent: 'A' }).then((r) => Object.keys(r)), ['skipped']);
 });
 
+test('an unknown reason keeps the case row and the leftover rows, marks nothing, writes no exclusion and warns; a known reason still removes them', async (t) => {
+  const rows = () => ({
+    recK: { record_id: 'recK', fields: { 'Agent Name': '96 Alice', Username: 'player1' } },
+    recL: { record_id: 'recL', fields: { 'Agent Name': '96 Alice', Username: 'player2', link: { link: LINK } } },
+  });
+  const h = fakeLark(t, { records: rows() });
+  const kv = fakeKv();
+  const res = await tick(h.env, kv, { recordId: 'recK', staleRecordIds: ['recL'], username: 'player1' });
+  assert.deepEqual([res.body.kept, res.body.excluded, res.body.deleted, res.body.staleDeleted], ['noReason', false, undefined, []]);
+  assert.match(res.body.warnings[0], /reason .* not known/);
+  assert.ok(h.store.recK && h.store.recL, 'both rows are still there');
+  assert.equal(writes(h.calls).some((c) => c.method === 'DELETE'), false);
+  assert.deepEqual([h.store.recK.fields['Chat ID'], h.store.recK.fields['Thread ID'], h.store.recK.fields['LiveChat Account']], ['CHAT1', 'THREAD1', 'lc1'], 'the chat is saved on the row');
+  assert.deepEqual([h.store.recK.fields['VIP Status'], h.store.recK.fields['Customer Gave ID']], [undefined, undefined], 'nothing says Non-VVIP or No ID');
+  assert.deepEqual(exclusionKeys(kv), []);
+  assert.ok(kv.data.has('t:THREAD1:96 alice'), 'the QA tick is still written');
+
+  for (const reason of ['No ID', 'Non-VVIP']) {
+    const known = fakeLark(t, { records: rows() });
+    const knownKv = fakeKv();
+    const removed = await tick(known.env, knownKv, { recordId: 'recK', staleRecordIds: ['recL'], reason });
+    assert.deepEqual([removed.body.deleted, removed.body.staleDeleted, removed.body.excluded], ['recK', ['recL'], true], reason);
+    assert.deepEqual(Object.keys(known.store), [], reason);
+  }
+});
+
 test('a later tick by hand does not turn a Non-VVIP chat into "No ID"; after an untick it can', async (t) => {
   const h = fakeLark(t);
   const kv = fakeKv();

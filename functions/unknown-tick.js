@@ -5,7 +5,7 @@ import { putRetained } from './_lib/retained-kv.js';
 import { getRecord, deleteRecord, toDisplay, noteCounter, TABLE_CUSTOMER_APPROACHING } from "./_lib/lark.js";
 import { CA, ownedBy, isBlank, linkUrl, parseChatLink } from "./_lib/ca-row.js";
 import { caseRowsOf, sameChat } from "./_lib/case-chats.js";
-import { putExclusion, clearExclusion, chatExclusion, exclusionReason } from "./_lib/exclusions.js";
+import { putExclusion, clearExclusion, chatExclusion, exclusionReason, NO_REASON_WARNING } from "./_lib/exclusions.js";
 
 export const TICK_TTL_SECONDS = RETENTION_SECONDS;
 const reply = (statusCode, body) => ({ statusCode, body: JSON.stringify(body) });
@@ -30,10 +30,12 @@ const recordMissing = (error) => Number(error?.code) === 1254043 || /RecordIdNot
 const releasedAmount = (fields) => !isBlank(fields?.[CA.amount]) && Number(toDisplay(fields[CA.amount])) !== 0;
 
 // Pre-SentryAI behaviour, restored: an Unknown (no ID / confirmed Non-VVIP) chat keeps no CA row unless a bonus was claimed.
-async function removeCaseRow(record, recordId, agent, claimed) {
+// Without a known reason the row stays: deleting it would leave the chat in neither the cases nor the exclusions.
+async function removeCaseRow(record, recordId, agent, claimed, reason) {
   const fields = record?.fields || {};
   if (!ownedBy(toDisplay(fields[CA.agentName]).trim(), agent)) return { kept: "otherAgent" };
   if (claimed || releasedAmount(fields)) return { kept: "claimed" };
+  if (!reason) return { kept: "noReason" };
   await deleteRecord(TABLE_CUSTOMER_APPROACHING, recordId);
   return { deleted: recordId };
 }
@@ -135,14 +137,16 @@ export async function handler(event) {
     if (recordId) {
       try {
         if (recordError) throw Error("unreadable");
-        row = recordGone ? { deleted: recordId } : await removeCaseRow(record, recordId, agent, claimed);
+        row = recordGone ? { deleted: recordId } : await removeCaseRow(record, recordId, agent, claimed, reason);
       } catch (_) { row = { kept: "error" }; warnings.push("The case row could not be removed; it was kept."); }
     }
-    const staleDeleted = claimed || row.kept === "claimed" ? [] : await removeStaleRows(staleIds, agent, threadId, chatId);
+    const staleDeleted = !reason || claimed || row.kept === "claimed" ? [] : await removeStaleRows(staleIds, agent, threadId, chatId);
     if (row.kept) {
+      if (row.kept === "noReason") warnings.push(NO_REASON_WARNING);
       await clearExclusion(kv, { threadId, chatId });
-      // Exception: a row with a claim (or another agent's row, or one that could not be removed) stays as before.
-      // The row is marked as it was before exclusions existed, so it never reads as an unexplained blank case.
+      // Exception: a row with a claim (or another agent's row, one that could not be removed, or a tick without a known
+      // reason) stays as before.
+      // With a reason the row is marked as it was before exclusions existed, so it never reads as an unexplained blank case.
       if (row.kept !== "otherAgent") warnings.push(...await saveCaseContext(body, !reason ? {} : reason === "No ID" ? { customerGaveId: "No" } : { snapshot: { status: "Non-VVIP", tier: "" }, customerGaveId: "Yes" }));
       return reply(200, { ok: true, ticked: true, excluded: false, kept: row.kept, staleDeleted, ...(warnings.length ? { warnings } : {}) });
     }
