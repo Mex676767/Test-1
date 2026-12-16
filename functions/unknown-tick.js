@@ -4,12 +4,14 @@ import { adapt } from "./_lib/adapt.js";
 import { putRetained } from './_lib/retained-kv.js';
 import { getRecord, deleteRecord, toDisplay, noteCounter, TABLE_CUSTOMER_APPROACHING } from "./_lib/lark.js";
 import { CA, ownedBy, isBlank, linkUrl, parseChatLink } from "./_lib/ca-row.js";
+import { caseRowsOf, sameChat } from "./_lib/case-chats.js";
 import { putExclusion, clearExclusion, chatExclusion, exclusionReason } from "./_lib/exclusions.js";
 
 export const TICK_TTL_SECONDS = RETENTION_SECONDS;
 const reply = (statusCode, body) => ({ statusCode, body: JSON.stringify(body) });
 const clean = (value) => String(value ?? "").trim();
 const ID = /^[A-Za-z0-9_.:-]{1,80}$/;
+const CHAT_ONLY_MS = 86_400_000;
 const RECORD_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const MAX_STALE = 10;
 
@@ -34,6 +36,17 @@ async function removeCaseRow(record, recordId, agent, claimed) {
   if (claimed || releasedAmount(fields)) return { kept: "claimed" };
   await deleteRecord(TABLE_CUSTOMER_APPROACHING, recordId);
   return { deleted: recordId };
+}
+
+// Another case row of this conversation: another agent's, or this agent's for another username. A chat known only by its
+// chat ID can have old conversations too, so there only the last day counts. Unreadable counts as none: losing the
+// exclusion is worse than having both, and the export drops an exclusion that has a case.
+async function hasCaseRow(chat, removed) {
+  try {
+    const rows = await caseRowsOf([chat]);
+    return rows.some((row) => !removed.includes(row.recordId) && sameChat(row, chat)
+      && (chat.threadId && row.threadId ? true : row.createdTime > Date.now() - CHAT_ONLY_MS));
+  } catch (error) { console.warn("Case rows of the chat not checked", String(error?.message || error).slice(0, 160)); return false; }
 }
 
 // Why the chat is excluded, or null when nothing says so. "No ID" is only for a customer who gave no username or UID.
@@ -127,12 +140,18 @@ export async function handler(event) {
     }
     const staleDeleted = claimed || row.kept === "claimed" ? [] : await removeStaleRows(staleIds, agent, threadId, chatId);
     if (row.kept) {
+      await clearExclusion(kv, { threadId, chatId });
       // Exception: a row with a claim (or another agent's row, or one that could not be removed) stays as before.
       // The row is marked as it was before exclusions existed, so it never reads as an unexplained blank case.
       if (row.kept !== "otherAgent") warnings.push(...await saveCaseContext(body, !reason ? {} : reason === "No ID" ? { customerGaveId: "No" } : { snapshot: { status: "Non-VVIP", tier: "" }, customerGaveId: "Yes" }));
       return reply(200, { ok: true, ticked: true, excluded: false, kept: row.kept, staleDeleted, ...(warnings.length ? { warnings } : {}) });
     }
     if (claimed) return reply(200, { ok: true, ticked: true, excluded: false, kept: "claimed", staleDeleted, ...(warnings.length ? { warnings } : {}) });
+    const chat = { ...exclusionIds, account: clean(body.accountKey) };
+    if (reason && await hasCaseRow(chat, [row.deleted, ...staleDeleted])) {
+      await clearExclusion(kv, { threadId, chatId });
+      return reply(200, { ok: true, ticked: true, excluded: false, caseExists: true, reason, ...(row.deleted ? { deleted: row.deleted } : {}), staleDeleted, ...(warnings.length ? { warnings } : {}) });
+    }
     const written = await putExclusion(kv, { ...exclusionIds, account: body.accountKey, agent, brand: body.brand, reason });
     if (written.skipped) warnings.push(written.skipped);
     return reply(200, { ok: true, ticked: true, excluded: !!written.key, reason, ...(row.deleted ? { deleted: row.deleted } : {}), staleDeleted, ...(warnings.length ? { warnings } : {}) });

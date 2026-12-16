@@ -177,6 +177,71 @@ test('a widget that has not been refreshed (no forceVip): the server removes the
   assert.equal(Object.keys(h.store).length, 0, 'the row is not re-created');
 });
 
+const caseRow = (id, fields, ago = 60_000) => ({ record_id: id, created_time: Date.now() - ago, fields: { 'Chat ID': 'CHAT1', 'Thread ID': 'THREAD1', 'LiveChat Account': 'lc1', 'Agent Name': '96 Bob', ...fields } });
+test('case then exclusion: a chat that already has a case row gets no exclusion, and an earlier one is removed', async (t) => {
+  const h = fakeLark(t, { caRows: [caseRow('recBob')] });
+  const kv = fakeKv();
+  await putExclusion(kv, { threadId: 'THREAD1', chatId: 'CHAT1', account: 'lc1', agent: '96 Alice', reason: 'Non-VVIP' });
+  const res = await tick(h.env, kv, { source: 'auto', reason: 'Non-VVIP' });
+  assert.deepEqual([res.body.ok, res.body.excluded, res.body.caseExists], [true, false, true]);
+  assert.deepEqual([...kv.data.keys()].filter((key) => key.startsWith('excl')), [], 'neither the record nor its pointer is left');
+  const filter = h.calls.find((c) => c.body?.filter?.conjunction === 'or').body.filter;
+  assert.deepEqual(filter.conditions.map((c) => [c.field_name, c.value[0]]), [['Thread ID', 'THREAD1'], ['Chat ID', 'CHAT1']]);
+  assert.equal(writes(h.calls).length, 0, 'the other row is not touched');
+
+  for (const [label, row, body] of [
+    ['an earlier conversation of the same chat', caseRow('r', { 'Thread ID': 'OLDTHREAD' }), {}],
+    ['the same IDs in the other account', caseRow('r', { 'LiveChat Account': 'lc2' }), {}],
+    ['the row this tick just removed', caseRow('recGone'), { recordId: 'recGone' }],
+    ['only the chat ID is known and the case is old', caseRow('r', {}, 3 * 86400000), { threadId: '' }],
+  ]) {
+    const other = fakeLark(t, { caRows: [row] });
+    const kv2 = fakeKv();
+    assert.equal((await tick(other.env, kv2, { reason: 'No ID', ...body })).body.excluded, true, label);
+    assert.equal(exclusionKeys(kv2).length, 1, label);
+  }
+  const keptRow = fakeLark(t, { records: { recB: { record_id: 'recB', fields: { 'Agent Name': '96 Bob' } } } });
+  const kv3 = fakeKv();
+  await putExclusion(kv3, { threadId: 'THREAD1', chatId: 'CHAT1', account: 'lc1', agent: 'A', reason: 'No ID' });
+  assert.equal((await tick(keptRow.env, kv3, { recordId: 'recB' })).body.kept, 'otherAgent');
+  assert.deepEqual(exclusionKeys(kv3), [], 'a row that stays also ends the exclusion');
+});
+
+test('exclusion then case: saving the case or its link removes the exclusion; a KV problem never fails the save', async (t) => {
+  const { handler: recordHandler } = await import('./lark-record.js');
+  for (const extra of [{ inquiry: ['Deposit Challenge'], status: 'Given' }, { linkOnly: true }]) {
+    const h = fakeLark(t, { records: { recC: { record_id: 'recC', fields: { 'Agent Name': '96 Alice', Username: 'player1' } } } });
+    const save = (kv) => result(recordHandler({ env: { ...h.env, UNKNOWN_TICKS: kv }, body: JSON.stringify({ recordId: 'recC', agentName: '96 Alice', username: 'player1', brand: 'PP', accountKey: 'lc1', chatLink: LINK, ...extra }) }));
+    const kv = fakeKv();
+    await putExclusion(kv, { threadId: 'THREAD1', chatId: 'CHAT1', account: 'lc1', agent: '96 Alice', reason: 'No ID' });
+    await putExclusion(kv, { threadId: 'OTHER', chatId: 'CHAT2', account: 'lc1', agent: '96 Alice', reason: 'No ID' });
+    assert.equal((await save(kv)).body.ok, true);
+    assert.deepEqual([...kv.data.keys()].sort(), [exclusionKey(mytDay(Date.now()), 'lc1', 'OTHER'), 'exclref:OTHER'].sort());
+    assert.equal((await save({ ...fakeKv(), get: async () => JSON.stringify({ key: 'excl:x' }), delete: async () => { throw Error('KV busy'); } })).body.ok, true);
+    assert.equal((await save(undefined)).body.ok, true);
+  }
+});
+
+test('export safety net: a chat in both lists stays a case only, whichever page its case is on', async (t) => {
+  const rows = [caseRow('r1'), caseRow('r2', { 'Chat ID': 'CHAT2', 'Thread ID': '' }), caseRow('r3', { 'Chat ID': 'CHAT3', 'Thread ID': 'T3' }, 20 * 86400000), caseRow('r4', { 'Chat ID': 'CHAT4', 'Thread ID': 'T4', 'LiveChat Account': 'lc2' }), caseRow('r5', { 'Chat ID': 'CHAT5', 'Thread ID': 'T5-OLD' })];
+  const h = fakeLark(t, { caRows: rows });
+  const kv = fakeKv();
+  for (const [threadId, chatId] of [['THREAD1', 'CHAT1'], ['T2', 'CHAT2'], ['T3', 'CHAT3'], ['T4', 'CHAT4'], ['T5', 'CHAT5'], ['T6', 'CHAT6']]) await putExclusion(kv, { threadId, chatId, account: 'lc1', agent: 'A', reason: 'No ID' });
+  for (const query of [{}, { part: undefined }]) {
+    resetExportCache();
+    const { body } = await exportExclusions(h.env, kv, query);
+    assert.deepEqual(body.exclusions.map((item) => item.threadId), ['T3', 'T4', 'T5', 'T6'], 'matched by thread, else chat, plus account and range');
+    assert.ok(body.warnings.includes('2 exclusion(s) left out: the chat also has a case in this range.'), JSON.stringify(body.warnings));
+    assert.equal(body.exclusionsIncomplete, false);
+  }
+  const lark = globalThis.fetch;
+  resetExportCache();
+  globalThis.fetch = async (input, options) => (String(input).includes('/tables/cases/records/search') ? json({ code: 1254000, msg: 'fake failure' }) : lark(input, options));
+  const { body } = await exportExclusions(h.env, kv);
+  assert.equal(body.exclusions.length, 6, 'a failed check never hides exclusions');
+  assert.match(body.warnings.join(), /could not be compared/);
+});
+
 test('reasons: only an empty username is "No ID"; a Non-VVIP chat stays Non-VVIP; anything unknown writes nothing and warns', async (t) => {
   const cases = [
     ['new widget, no username', { reason: 'No ID' }, 'No ID'],

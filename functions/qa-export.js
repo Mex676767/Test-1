@@ -4,6 +4,7 @@ import { listFields, getFieldOptionMap, searchPage, runAsBackgroundCall as runWi
 import { text, RETENTION_MS } from './_lib/case-context.js';
 import { CLAIM_FIELDS, claimWarningKey } from './_lib/claim-history.js';
 import { EXCLUSION_PREFIX, exclusionItem, mytDay } from './_lib/exclusions.js';
+import { caseRowsOf, sameChat } from './_lib/case-chats.js';
 import { FOLLOW_UP_PREFIX, followUpItem } from './_lib/followups.js';
 import { decodeTicketsCursor, listTickets, resetTicketTimeline } from './_lib/ticket-timeline.js';
 
@@ -95,6 +96,19 @@ export async function listExclusions(kv, q, floor) {
   const { items, next, incomplete, warnings } = await listByDay(kv, q, floor, { prefix: EXCLUSION_PREFIX, cursor: q.exclusionsCursor, itemOf: exclusionItem, label: 'Exclusion' });
   return { exclusions: items, exclusionsNext: next, exclusionsIncomplete: incomplete, warnings };
 }
+// Safety net: a chat with a case in the same range and account is not an exclusion. The cases are searched by the chats
+// on this page, because a case can be on any page of the case list.
+async function dropExcludedCases(list, q, floor) {
+  if (!list.exclusions?.length || !TABLE_CUSTOMER_APPROACHING) return list;
+  try {
+    const cases = (await caseRowsOf(list.exclusions)).filter((row) => row.createdTime >= floor && row.createdTime < q.to && (q.account === 'all' || row.account === q.account));
+    const exclusions = list.exclusions.filter((item) => !cases.some((row) => sameChat(row, item)));
+    const dropped = list.exclusions.length - exclusions.length;
+    return dropped ? { ...list, exclusions, warnings: [...list.warnings, `${dropped} exclusion(s) left out: the chat also has a case in this range.`] } : list;
+  } catch (_) {
+    return { ...list, warnings: [...list.warnings, 'Exclusions could not be compared with the cases; a chat may be in both lists.'] };
+  }
+}
 export async function listFollowUps(kv, q, floor) {
   const { items, next, incomplete, warnings } = await listByDay(kv, q, floor, { prefix: FOLLOW_UP_PREFIX, cursor: q.followUpsCursor, itemOf: followUpItem, label: 'Follow-up' });
   return { followUps: items, followUpsNext: next, followUpsIncomplete: incomplete, warnings };
@@ -163,9 +177,9 @@ export async function handler(event) {
   const kv = env.UNKNOWN_TICKS;
   try {
     const floor = Math.max(q.from, Date.now() - RETENTION_MS);
-    // Exclusion-only and follow-up-only pages are KV reads only: no Lark traffic, so no lease.
+    // Exclusion-only and follow-up-only pages are KV reads (exclusions plus a few small case searches), so no lease.
     if (!withCases && q.part !== 'tickets') {
-      const list = q.part === 'followUps' ? await listFollowUps(kv, q, floor) : await listExclusions(kv, q, floor);
+      const list = q.part === 'followUps' ? await listFollowUps(kv, q, floor) : await dropExcludedCases(await listExclusions(kv, q, floor), q, floor);
       const body = { ok: true, ...list, retentionDays: 45 };
       if (!(list.exclusionsIncomplete || list.followUpsIncomplete)) {
         if (cache.size >= 8) cache.delete(cache.keys().next().value);
@@ -242,7 +256,7 @@ export async function handler(event) {
     if (unresolvedOptions) body.warnings.push(`${unresolvedOptions} Inquiry/Status option(s) could not be turned into text and were left out.`);
     if (withLists) {
       // Chats deliberately kept out of the CA table (Non-VVIP / No ID); paged separately with exclusionsCursor.
-      const { warnings, ...excl } = await listExclusions(kv, q, floor);
+      const { warnings, ...excl } = await dropExcludedCases(await listExclusions(kv, q, floor), q, floor);
       Object.assign(body, excl);
       body.warnings.push(...warnings);
       // Ticket follow-up chats need no case either; paged separately with followUpsCursor.
