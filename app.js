@@ -8288,7 +8288,7 @@ chatListEl.addEventListener("change", (e) => {
   if (unknownCheck) {
     const uState = state[unknownCheck.dataset.chat];
     if (uState) uState.notVipResult = false;
-    setUnknown(unknownCheck.dataset.chat, unknownCheck.checked);
+    setUnknown(unknownCheck.dataset.chat, unknownCheck.checked, { reason: uState ? unknownReason(uState) : "" });
     renderChats(activeChats);
     saveState();
   }
@@ -8296,6 +8296,15 @@ chatListEl.addEventListener("change", (e) => {
 
 // One chat's ticks are sent one after another, so an untick can never be overtaken by the tick before it.
 const unknownTickQueue = new Map();
+
+// Why an agent ticks Unknown by hand. "No ID": the username box is empty, or holds only the name this widget filled in
+// from an earlier record. "Non-VVIP": a lookup already said so for this name. Anything else is sent without a reason.
+function unknownReason(s) {
+  const same = (name) => String(name || "").trim().toLowerCase();
+  const typed = same(s.usernameDraft || s.username);
+  if (!typed || (typed === same(s.lastUsernameValue) && !s.matchedRow)) return "No ID";
+  return typed === same(s.generalSupportIdentity?.username) || typed === same(s.forcedVipFor) ? "Non-VVIP" : "";
+}
 
 // The server keeps the per-agent tick and, on a tick, removes the chat's case row (never one with a claim),
 // cleans the leftover rows listed, and writes the KV exclusion record. Resolves to the server's answer or null.

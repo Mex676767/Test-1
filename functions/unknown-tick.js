@@ -2,9 +2,9 @@ import { saveCaseContext, RETENTION_SECONDS } from "./_lib/case-context.js";
 import { isTrainingWrite, isTrainingRecord } from "./_lib/training.js";
 import { adapt } from "./_lib/adapt.js";
 import { putRetained } from './_lib/retained-kv.js';
-import { getRecord, deleteRecord, toDisplay, TABLE_CUSTOMER_APPROACHING } from "./_lib/lark.js";
+import { getRecord, deleteRecord, toDisplay, noteCounter, TABLE_CUSTOMER_APPROACHING } from "./_lib/lark.js";
 import { CA, ownedBy, isBlank, linkUrl, parseChatLink } from "./_lib/ca-row.js";
-import { putExclusion, clearExclusion, exclusionReason } from "./_lib/exclusions.js";
+import { putExclusion, clearExclusion, chatExclusion, exclusionReason } from "./_lib/exclusions.js";
 
 export const TICK_TTL_SECONDS = RETENTION_SECONDS;
 const reply = (statusCode, body) => ({ statusCode, body: JSON.stringify(body) });
@@ -34,6 +34,22 @@ async function removeCaseRow(record, recordId, agent, claimed) {
   if (claimed || releasedAmount(fields)) return { kept: "claimed" };
   await deleteRecord(TABLE_CUSTOMER_APPROACHING, recordId);
   return { deleted: recordId };
+}
+
+// Why the chat is excluded, or null when nothing says so. "No ID" is only for a customer who gave no username or UID.
+async function tickReason(body, record, kv, ids) {
+  const said = exclusionReason(body.reason);
+  if (said === "Non-VVIP") return said;
+  if (clean(body.reason) && !said) return null;
+  // The lookup already confirmed this player as Non-VVIP; a later tick in the same chat does not undo that (an untick does).
+  if (clean(toDisplay(record?.fields?.["VIP Status"])) === "Non-VVIP") return "Non-VVIP";
+  const prior = await chatExclusion(kv, ids);
+  if (prior?.source === "exclusion" && prior.reason === "Non-VVIP") return "Non-VVIP";
+  if (said) return said;
+  // Widgets not yet refreshed send no reason. They tick by themselves only on a confirmed Non-VVIP lookup; a tick by
+  // hand is "No ID" only when the username box was empty.
+  if (body.source === "auto") return "Non-VVIP";
+  return typeof body.username === "string" && !clean(body.username) ? "No ID" : null;
 }
 
 // Leftover blank rows of the same chat, created by earlier lookups of this agent.
@@ -98,7 +114,8 @@ export async function handler(event) {
     await putRetained(kv, tickKey(threadId, chatId, agent), "1", { threadId, chatId, agent, source, at });
     if (!(await kv.get("meta:since"))) await kv.put("meta:since", String(at));
 
-    const reason = exclusionReason(body.reason);
+    const reason = await tickReason(body, record, kv, exclusionIds);
+    if (!reason) { noteCounter("exclusionNoReason"); console.warn("Unknown tick without a usable reason"); }
     // The widget's own claim state counts too: never delete a row the agent claimed a bonus on.
     const claimed = body.claimed === true || await chatHasClaim(kv, threadId, chatId);
     let row = {};
@@ -112,7 +129,7 @@ export async function handler(event) {
     if (row.kept) {
       // Exception: a row with a claim (or another agent's row, or one that could not be removed) stays as before.
       // The row is marked as it was before exclusions existed, so it never reads as an unexplained blank case.
-      if (row.kept !== "otherAgent") warnings.push(...await saveCaseContext(body, reason === "No ID" ? { customerGaveId: "No" } : { snapshot: { status: "Non-VVIP", tier: "" }, customerGaveId: "Yes" }));
+      if (row.kept !== "otherAgent") warnings.push(...await saveCaseContext(body, !reason ? {} : reason === "No ID" ? { customerGaveId: "No" } : { snapshot: { status: "Non-VVIP", tier: "" }, customerGaveId: "Yes" }));
       return reply(200, { ok: true, ticked: true, excluded: false, kept: row.kept, staleDeleted, ...(warnings.length ? { warnings } : {}) });
     }
     if (claimed) return reply(200, { ok: true, ticked: true, excluded: false, kept: "claimed", staleDeleted, ...(warnings.length ? { warnings } : {}) });

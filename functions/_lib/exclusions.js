@@ -17,7 +17,9 @@ export const chatRef = (threadId, chatId) => clean(threadId) || (clean(chatId) ?
 export const mytDay = (ms) => new Date(ms + 8 * 3600000).toISOString().slice(0, 10).replace(/-/g, '');
 export const exclusionKey = (day, account, ref) => `${EXCLUSION_PREFIX}${day}:${account}:${ref}`;
 export const exclusionRefKey = (ref) => `${EXCLUSION_REF_PREFIX}${ref}`;
-export const exclusionReason = (value) => (value === 'Non-VVIP' ? 'Non-VVIP' : 'No ID');
+// Anything else is not a reason: it must never turn into "No ID", which means the customer gave no username or UID.
+export const exclusionReason = (value) => (EXCLUSION_REASONS.includes(value) ? value : null);
+export const NO_REASON_WARNING = 'The reason for the Unknown tick is not known, so no exclusion record was written.';
 
 function refsFor({ threadId, chatId }) {
   return [...new Set([clean(threadId), clean(chatId) ? `c-${clean(chatId)}` : ''].filter((ref) => ref && ID.test(ref.replace(/^c-/, ''))))];
@@ -29,6 +31,7 @@ async function readRef(kv, ref) {
 
 // One key per chat, updated in place. The first exclusion time fixes the dated key and the 45-day expiry.
 export async function putExclusion(kv, { chatId, threadId, account, agent, brand, reason }, now = Date.now()) {
+  if (!exclusionReason(reason)) return { skipped: NO_REASON_WARNING };
   const ref = chatRef(threadId, chatId);
   if (!ref) return { skipped: 'No chat id to key the exclusion by.' };
   if (!ACCOUNT.test(clean(account))) return { skipped: 'The LiveChat account (lc1/lc2) is unknown, so no exclusion record was written.' };

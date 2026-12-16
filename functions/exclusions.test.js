@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { initEnv } from './_lib/lark.js';
+import { initEnv as initLiveChat } from './_lib/livechat.js';
 import { CONTEXT_FIELDS, RETENTION_MS } from './_lib/case-context.js';
 import { putExclusion, clearExclusion, chatExclusion, mytDay, exclusionKey } from './_lib/exclusions.js';
 import { handler as tickHandler } from './unknown-tick.js';
@@ -76,7 +77,7 @@ const writes = (calls) => calls.filter((c) => ['PUT', 'DELETE'].includes(c.metho
 const result = async (promise) => { const r = await promise; return { status: r.statusCode, body: JSON.parse(r.body) }; };
 const LINK = 'https://my.livechatinc.com/chats/CHAT1/THREAD1';
 const lookup = (env, kv, extra = {}) => result(lookupHandler({ env: { ...env, UNKNOWN_TICKS: kv }, body: JSON.stringify({ username: 'player1', brand: 'PP', picName: '96 Alice', link: LINK, forceVip: false, ...extra }) }));
-const tick = (env, kv, extra = {}) => result(tickHandler({ env: { ...env, UNKNOWN_TICKS: kv }, body: JSON.stringify({ agentName: '96 Alice', ticked: true, threadId: 'THREAD1', chatId: 'CHAT1', caseChatId: 'CHAT1', accountKey: 'lc1', brand: 'PP', username: 'player1', ...extra }) }));
+const tick = (env, kv, extra = {}) => result(tickHandler({ env: { ...env, UNKNOWN_TICKS: kv }, body: JSON.stringify({ agentName: '96 Alice', ticked: true, threadId: 'THREAD1', chatId: 'CHAT1', caseChatId: 'CHAT1', accountKey: 'lc1', brand: 'PP', username: '', ...extra }) }));
 const exclusionKeys = (kv) => [...kv.data.keys()].filter((key) => key.startsWith('excl:'));
 const exportExclusions = (env, kv, query = {}) => result(exportHandler({ httpMethod: 'GET', headers: { 'x-export-key': 'fake-export' }, env: { ...env, UNKNOWN_TICKS: kv }, queryStringParameters: { from: mytDayDash(Date.now() - 86400000), to: mytDayDash(Date.now() + 86400000), account: 'all', part: 'exclusions', ...query } }));
 const mytDayDash = (ms) => new Date(ms + 8 * 3600000).toISOString().slice(0, 10);
@@ -174,6 +175,67 @@ test('a widget that has not been refreshed (no forceVip): the server removes the
   assert.equal(logged.status, 200);
   assert.deepEqual([logged.body.ok, logged.body.excluded], [true, true]);
   assert.equal(Object.keys(h.store).length, 0, 'the row is not re-created');
+});
+
+test('reasons: only an empty username is "No ID"; a Non-VVIP chat stays Non-VVIP; anything unknown writes nothing and warns', async (t) => {
+  const cases = [
+    ['new widget, no username', { reason: 'No ID' }, 'No ID'],
+    ['new widget, auto-tick', { reason: 'Non-VVIP', source: 'auto', username: 'player1' }, 'Non-VVIP'],
+    ['older widget, empty username', {}, 'No ID'],
+    ['older widget, auto-tick after a no-match', { source: 'auto', username: 'player1' }, 'Non-VVIP'],
+    ['older widget, ticked by hand with a username', { username: 'player1' }, null],
+    ['no username sent at all', { username: undefined }, null],
+    ['a reason nobody knows', { reason: 'Other', username: '' }, null],
+  ];
+  for (const [label, body, expected] of cases) {
+    const h = fakeLark(t);
+    const kv = fakeKv();
+    const res = await tick(h.env, kv, body);
+    assert.equal(res.body.reason, expected, label);
+    assert.deepEqual(exclusionKeys(kv).map((key) => kv.data.get(key).metadata.reason), expected ? [expected] : [], label);
+    assert.equal(res.body.excluded, !!expected, label);
+    assert.equal(!!res.body.warnings?.some((w) => /reason/.test(w)), !expected, label);
+    assert.ok(!JSON.stringify(res.body).includes('player1'), label);
+    assert.ok(kv.data.has('t:THREAD1:96 alice'), `${label}: the QA tick is still written`);
+  }
+  const marked = fakeLark(t, { records: { recM: { record_id: 'recM', fields: { 'Agent Name': '96 Alice', Username: 'player1', 'VIP Status': 'Non-VVIP' } } } });
+  assert.equal((await tick(marked.env, fakeKv(), { recordId: 'recM', username: 'player1' })).body.reason, 'Non-VVIP', 'the row an older widget kept says so');
+  assert.deepEqual(await putExclusion(fakeKv(), { threadId: 'T', account: 'lc1', agent: 'A' }).then((r) => Object.keys(r)), ['skipped']);
+});
+
+test('a later tick by hand does not turn a Non-VVIP chat into "No ID"; after an untick it can', async (t) => {
+  const h = fakeLark(t);
+  const kv = fakeKv();
+  const reasons = () => exclusionKeys(kv).map((key) => kv.data.get(key).metadata.reason);
+  await tick(h.env, kv, { source: 'auto', reason: 'Non-VVIP', username: 'player1' });
+  for (const body of [{}, { username: 'player1' }, { reason: 'No ID', agentName: '96 Bob' }]) {
+    await tick(h.env, kv, body);
+    assert.deepEqual(reasons(), ['Non-VVIP'], JSON.stringify(body));
+  }
+  await tick(h.env, kv, { ticked: false });
+  await tick(h.env, kv, { reason: 'No ID' });
+  assert.deepEqual(reasons(), ['No ID']);
+  await tick(h.env, kv, { source: 'auto', reason: 'Non-VVIP', username: 'player1' });
+  assert.deepEqual(reasons(), ['Non-VVIP'], 'the customer gave an ID after all');
+});
+
+test('the server-side tick for an older widget (no forceVip) writes "Non-VVIP"', async (t) => {
+  const h = fakeLark(t, { pnl: 'none' });
+  initLiveChat({ LIVECHAT_PAT: 'fake-pat' });
+  const lark = globalThis.fetch;
+  globalThis.fetch = async (input, options) => {
+    const url = String(input);
+    if (url.endsWith('/v2/info')) return json({ account_id: 'alice@example.com', client_id: 'client' });
+    if (url.endsWith('/get_chat')) return json({ users: [{ id: 'c', type: 'customer' }, { id: 'alice@example.com', type: 'agent', visibility: 'all', present: true }], thread: { id: 'THREAD1', active: true, events: [{ type: 'message', author_id: 'c', visibility: 'all' }] } });
+    return lark(input, options);
+  };
+  const kv = fakeKv();
+  const looked = await lookup({ ...h.env, LIVECHAT_CLIENT_ID: 'client' }, kv, { forceVip: undefined, chatAccess: { accountKey: 'lc1', agentToken: 'fake' } });
+  assert.deepEqual([looked.body.notVip, looked.body.readOnly], [true, false]);
+  assert.deepEqual(exclusionKeys(kv).map((key) => kv.data.get(key).metadata.reason), ['Non-VVIP']);
+  // That widget's own box is not ticked, so its agent ticks it by hand next, without a reason.
+  await tick(h.env, kv, { username: 'player1' });
+  assert.deepEqual(exclusionKeys(kv).map((key) => kv.data.get(key).metadata.reason), ['Non-VVIP']);
 });
 
 test('a forced lookup (Force lookup) still keeps the row as a VIP', async (t) => {
