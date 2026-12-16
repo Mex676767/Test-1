@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { initEnv } from './_lib/lark.js';
 import { RETENTION_MS } from './_lib/case-context.js';
 import { mytDay } from './_lib/exclusions.js';
-import { putFollowUp, parseFollowUpComment } from './_lib/followups.js';
+import { putFollowUp, parseFollowUpComment, followUpItem } from './_lib/followups.js';
 import { resetTicketRateLimit, resetTicketReadCache } from './_lib/tickets.js';
 import { handler as commentHandler } from './ticket-comment.js';
 import { handler as exportHandler, resetExportCache } from './qa-export.js';
@@ -90,8 +90,9 @@ test('a follow-up comment saves one 45-day record without player data, and the e
   assert.ok(!JSON.stringify([...kv.data]).includes('player1'), 'neither the remark nor the player is stored');
   const expires = kv.data.get(keys(kv)[0]).expiration * 1000 - Date.now();
   assert.ok(expires > RETENTION_MS - 120_000 && expires <= RETENTION_MS);
-  const { time, ...rest } = (await read(exportWorld(t), kv)).body.followUps[0];
-  assert.deepEqual(rest, { chatId: 'CHAT1', threadId: 'THREAD1', account: 'lc1', agent: '96 Alice', ticketRef: REF, ticketId: '4321' });
+  const { time, lastTime, times, ...rest } = (await read(exportWorld(t), kv)).body.followUps[0];
+  assert.deepEqual(rest, { chatId: 'CHAT1', threadId: 'THREAD1', account: 'lc1', agent: '96 Alice', ticketRef: REF, ticketId: '4321', timesTruncated: false }, 'the chat and thread come from the comment\'s chat link');
+  assert.deepEqual([lastTime, times], [time, [time]]);
   assert.ok(Math.abs(Date.now() - time) < 60_000);
 });
 
@@ -129,12 +130,56 @@ test('a second follow-up in the same chat updates the one record, even on a late
   const first = Date.now() - 3 * DAY;
   const base = { chatId: 'CHAT1', threadId: 'THREAD1', account: 'lc1' };
   await putFollowUp(kv, { ...base, agent: 'A', ticketRef: REF, ticketId: 1 }, first);
-  await putFollowUp(kv, { ...base, agent: 'B', ticketRef: 'TK2612120002', ticketId: 2 });
+  const second = Date.now();
+  await putFollowUp(kv, { ...base, agent: 'B', ticketRef: 'TK2612120002', ticketId: 2 }, second);
   assert.equal(keys(kv).length, 1);
-  assert.deepEqual(metaOf(kv), { ...base, agent: 'B', ticketRef: 'TK2612120002', ticketId: '2', time: first });
+  assert.deepEqual(metaOf(kv), { ...base, agent: 'B', ticketRef: 'TK2612120002', ticketId: '2', time: first, lastTime: second, times: [first, second] });
   await putFollowUp(kv, { chatId: 'CHATONLY', account: 'lc2', ticketRef: REF });
   assert.ok(keys(kv).some((key) => key.endsWith(':lc2:c-CHATONLY')), 'without a thread the chat id is the key');
   for (const bad of [{ account: 'lc3' }, { ticketRef: 'nope' }, { threadId: '', chatId: '' }, { threadId: 'a:b' }]) assert.deepEqual(await putFollowUp(kv, { ...base, ticketRef: REF, ...bad }), { skipped: true });
+});
+
+test('every follow-up time is kept: the first stays, the last moves, and 21 keep the newest 20', async () => {
+  const kv = fakeKv();
+  const start = Date.now() - 2 * DAY, hour = 3_600_000;
+  const record = { chatId: 'CHAT1', threadId: 'THREAD1', account: 'lc1', agent: 'A', ticketRef: REF, ticketId: 1 };
+  const item = () => followUpItem({ metadata: metaOf(kv) });
+  await putFollowUp(kv, record, start);
+  assert.deepEqual([item().time, item().lastTime, item().times, item().timesTruncated], [start, start, [start], false]);
+  await putFollowUp(kv, record, start + 5 * hour);
+  assert.deepEqual([item().time, item().lastTime, item().times, item().timesTruncated], [start, start + 5 * hour, [start, start + 5 * hour], false]);
+  for (let n = 6; n <= 24; n += 1) await putFollowUp(kv, record, start + n * hour);
+  assert.deepEqual([item().time, item().lastTime, item().times.length, item().times[0], item().timesTruncated], [start, start + 24 * hour, 20, start + 5 * hour, true]);
+  await putFollowUp(kv, record, start + 25 * hour);
+  assert.deepEqual([item().time, item().times.length, item().times.at(-1)], [start, 20, start + 25 * hour]);
+  assert.equal(keys(kv).length, 1);
+});
+
+test('oversized metadata never goes over the KV metadata limit; the newest times stay', async () => {
+  const kv = fakeKv();
+  const start = Date.now() - 2 * DAY;
+  const record = { chatId: 'C'.repeat(80), threadId: 'T'.repeat(80), account: 'lc1', agent: '\u0001'.repeat(90) /* six bytes each in JSON */, ticketRef: REF, ticketId: '9'.repeat(40) };
+  for (let n = 0; n < 20; n += 1) await putFollowUp(kv, record, start + n * 60_000);
+  const meta = metaOf(kv);
+  assert.ok(Buffer.byteLength(JSON.stringify(meta)) <= 1024);
+  assert.equal(meta.timesTruncated, true);
+  assert.ok(meta.times.length > 1 && meta.times.length < 20);
+  assert.deepEqual([meta.time, meta.lastTime, meta.times.at(-1)], [start, start + 19 * 60_000, start + 19 * 60_000]);
+});
+
+test('an expired record starts again; one saved before all times were kept still counts its first time', async () => {
+  const record = { chatId: 'CHAT1', threadId: 'THREAD1', account: 'lc1', agent: 'A', ticketRef: REF, ticketId: 1 };
+  const now = Date.now(), old = now - 46 * DAY, recent = now - DAY;
+  const expired = fakeKv();
+  await expired.put('followupref:lc1:THREAD1', JSON.stringify({ key: 'followup:x', time: old, times: [old], timesTruncated: true }));
+  await putFollowUp(expired, record, now);
+  assert.deepEqual([metaOf(expired).time, metaOf(expired).times, metaOf(expired).timesTruncated], [now, [now], undefined]);
+  const legacy = fakeKv();
+  await legacy.put('followupref:lc1:THREAD1', JSON.stringify({ key: 'followup:x', time: recent }));
+  await putFollowUp(legacy, record, now);
+  assert.deepEqual([metaOf(legacy).time, metaOf(legacy).lastTime, metaOf(legacy).times], [recent, now, [recent, now]]);
+  const { time, lastTime, times } = followUpItem({ metadata: { account: 'lc1', ticketRef: REF, time: recent } });
+  assert.deepEqual([time, lastTime, times], [recent, recent, [recent]]);
 });
 
 test('training: a follow-up on the training player or a training record writes nothing', async (t) => {
