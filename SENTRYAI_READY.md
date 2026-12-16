@@ -8,7 +8,7 @@ Only new fields were added to `GET /qa-export`; existing ones keep their names, 
 
 **Read path.** Since 14/12/2026 12:26 MYT, SentryAI reads only `GET /qa-export`. There is no database read path.
 
-**Ticket audit rules** (confirmed by Mexha on 15/12/2026) and the fields that answer them:
+**Ticket audit rules** (confirmed by Mexha on 15/12/2026, dates updated 16/12/2026) and the fields that answer them:
 
 | Rule | Fields |
 |---|---|
@@ -17,7 +17,10 @@ Only new fields were added to `GET /qa-export`; existing ones keep their names, 
 | 3. X. VOID TICKET (`X_VOID_TICKET`) is closed, no follow-up deduction | `closed_reason` is `void`; `void_at` |
 | 4. A department Solved (`PYM_SOLVED`, `COMP_TEAM_SOLVED`) starts the 2 hours for CS to set CS TEAM SOLVED (`SOLVED`) | From `dept_solved_at` to `cs_solved_at`. Do not use `solved_at` for this: it can be either kind of Solved |
 | 5. A follow-up counts only in a LiveChat chat with that customer after the department Solved | A time in the follow-up's `times` later than `dept_solved_at`; `chatId`, `threadId` and `account` give the chat |
-| 6. Tickets created 12–14/12/2026 go to QA only; from 15/12/2026 the 5 marks are deducted when the agent was on shift | Decided by SentryAI from its roster, including pausing the clock off shift. Not in this repository |
+| 6. Tickets created 12–16/12/2026 go to QA only (no auto deduction). From tickets created 17/12/2026 the 5 follow-up marks are deducted when the agent was on shift; the 2-hour clock pauses off shift | `created_at` gives the day. Agent shifts come from the HR Portal on the SentryAI side (ticket TKT-2694), not from this repository. Until that link is live, all tickets go to QA only |
+| 7. The missed chat rule for a first response above 15 seconds is paused (16/12/2026) | None: this repository has no first-response-time logic for the audit |
+
+No roster, shift, deduction or first-response-time rule belongs in this repository.
 
 **Exclusion reasons.** `No ID` means the customer gave no username or UID. `Non-VVIP` means a lookup confirmed no P&L match. A Non-VVIP chat stays `Non-VVIP` when somebody ticks Unknown in it later; an untick clears it. When the reason is not known nothing is written: `/unknown-tick` answers with a warning and `/queue-stats` counts `exclusionNoReason`. Such a chat is not in the export at all. Before this fix every tick by hand was stored as `No ID`, so `No ID` from 12/12/2026 until this is deployed also holds Non-VVIP and other chats. Stored records are not corrected.
 
