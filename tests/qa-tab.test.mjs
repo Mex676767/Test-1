@@ -15,7 +15,7 @@ function tabs({ previewMode, activeMainTab, qaView = false, selectedAgent = '' }
   const element = (extra = {}) => ({ hidden: true, style: {}, ...extra });
   const frame = { src: '', dataset: { src: '/qa/index.html' } };
   const els = { unknownChatsTab: element(), unknownChatsView: element({ querySelector: () => frame }), chatList: element({ hidden: false }), mainTabs: element(), retentionTab: element(), ticketsTab: element(), blastTab: element(), knowledgeTab: element(), agentBadge: element({ hidden: false }) };
-  const context = vm.createContext({
+  const context = vm.createContext({ renderArchivedFollowUp() {},
     activeMainTab, previewMode, qaView, QA_VIEW_ALSO_KNOWLEDGE: true, blastRunInProgress: false, selectedAgent, DEPARTMENT_TABS_LIVE: false, BLAST_LIVE: true, CONFIGURED_LIVECHAT_ACCOUNT: '',
     mainTabAvailability: () => ({ customer: true, blast: true, tickets: false, knowledge: false }), ESCALATION_TICKET_ENABLED: true,
     document: { getElementById: (id) => els[id] || null, querySelector: () => null, querySelectorAll: () => [] },

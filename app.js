@@ -1486,6 +1486,9 @@ let previewMode = !IS_EMBEDDED_APP;
 const BONUS_SHOWCASE_PREVIEW = !IS_EMBEDDED_APP;
 let showPreviewClosedChat = false;
 let activeMainTab = "customer";
+// The archived chat on screen (renderArchivedFollowUp). Declared here: syncMainTabs can run early in the page load.
+let archivedView = null;
+const archivedFollowUps = new Map();
 const MAIN_TAB_SESSION_KEY = `rc-main-tab:${CONFIGURED_LIVECHAT_ACCOUNT || "default"}`;
 // LiveChat reloads the widget when a chat opens after the agent had none; the agent stays on the tab they chose.
 function savedMainTab() {
@@ -1602,6 +1605,7 @@ function syncMainTabs() {
   }
   const needsAttention = document.getElementById("needsAttentionPanel");
   if (needsAttention) needsAttention.style.display = activeMainTab === "customer" ? "" : "none";
+  renderArchivedFollowUp();
 }
 
 function chatFromProfile(profile) {
@@ -1926,9 +1930,57 @@ function openFreshArchivedCard(threadId, entry, profile) {
   setStatus("Archived chat from your unrecorded list — look the player up and record it, or tick Unknown player.");
 }
 
+// Follow up from an archived chat, without a ticket: /ticket-followup reopens it with the agent's own LiveChat login.
+// The reopened chat is an ordinary one: it is logged as usual and nothing is put on a ticket. No message is sent.
+function setArchivedView(profile) {
+  const chat = profile?.source === "archives" ? profile.chat : null;
+  const threadId = String(chat?.id || "");
+  archivedView = threadId ? { threadId, link: chat.chat_id ? `https://my.livechatinc.com/chats/${chat.chat_id}/${threadId}` : archiveUrlFor(threadId) } : null;
+  renderArchivedFollowUp();
+}
+
+function renderArchivedFollowUp() {
+  const panel = document.getElementById("archivedFollowUp");
+  if (!panel) return;
+  panel.hidden = previewMode || !archivedView || activeMainTab !== "customer";
+  if (panel.hidden) { panel.innerHTML = ""; return; }
+  const done = archivedFollowUps.get(archivedView.threadId) || {};
+  if (done.url) {
+    panel.innerHTML = `<p role="status">✓ ${done.resumed ? "Chat reopened" : "This chat is already open"}. Find it in your LiveChat chat list and message the customer.</p><a href="${escapeHtml(done.url)}" target="_blank" rel="noopener">Open chat ↗</a>`;
+    return;
+  }
+  panel.innerHTML = `<button type="button" class="ticket-inbox-primary" data-archived-follow-up ${done.busy ? "disabled" : ""}>${done.busy ? "Opening chat…" : "Follow up with customer"}</button>
+    <p>Reopens this chat in your name. If the customer has a ticket, follow up from the ticket instead.</p>
+    ${done.error ? `<p class="archived-followup-error" role="alert">${escapeHtml(done.error)}</p>` : ""}`;
+}
+
+async function startArchivedFollowUp() {
+  const view = archivedView;
+  if (previewMode || !view || archivedFollowUps.get(view.threadId)?.busy) return;
+  const show = (result) => { archivedFollowUps.set(view.threadId, result); renderArchivedFollowUp(); };
+  const accountKey = currentLiveChatAccount;
+  const agentToken = liveChatAgentTokens()[accountKey];
+  if (!agentToken) { show({ error: "Connect LiveChat in the widget first, then press Follow up again." }); return; }
+  show({ busy: true });
+  try {
+    const res = await fetch("/ticket-followup", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accountKey, agentToken, link: view.link }) });
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error || "The chat could not be opened.");
+    show({ url: data.url, resumed: data.resumed === true });
+    // The new chat may be closed again later, so the button comes back.
+    setTimeout(() => { archivedFollowUps.delete(view.threadId); renderArchivedFollowUp(); }, 60_000);
+  } catch (err) {
+    show({ error: `Follow up: ${err.message}` });
+  }
+}
+document.getElementById("archivedFollowUp")?.addEventListener("click", (event) => {
+  if (event.target.closest("[data-archived-follow-up]")) void startArchivedFollowUp();
+});
+
 function applyProfile(profile) {
   reportQaChat(profile); globalThis.AutoGreet?.nudge?.();
   archiveOpening = "";
+  setArchivedView(profile);
   if (!profile || !profile.chat || !profile.chat.id) {
     stopChatStatusPolling();
     activeChats = [];
