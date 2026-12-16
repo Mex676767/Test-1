@@ -101,12 +101,37 @@ export async function listFollowUps(kv, q, floor) {
 }
 const nullable = value => text(value) || null;
 function numberOrNull(value) { return value === '' || value === null || value === undefined ? null : Number.isFinite(Number(value)) ? Number(value) : null; }
-export function exportRow(record) {
+// A select cell as text, whatever shape Lark sends: "A", ["A"], [{ text }], { id, text }, { name }, { value: [...] } or a
+// bare option id, which is looked up in the column's options. An id nobody can name is counted, never returned.
+const OPTION_ID = /^opt[A-Za-z0-9]{6,}$/;
+const filled = (value) => (Array.isArray(value) ? value.some(filled) : value !== null && value !== undefined && String(value).trim() !== '');
+export function selectTexts(value, options = new Map(), unresolved = () => {}) {
+  if (value === null || value === undefined || value === '') return [];
+  if (Array.isArray(value)) return value.flatMap((item) => selectTexts(item, options, unresolved));
+  if (typeof value === 'object') {
+    const key = ['value', 'text', 'name', 'text_arr'].find((part) => filled(value[part]));
+    if (key) return selectTexts(value[key], options, unresolved);
+    if (value.id === undefined) return [];
+    const name = options.get(String(value.id));
+    if (!name) unresolved();
+    return name ? [name] : [];
+  }
+  const raw = String(value).trim();
+  if (options.has(raw)) return [options.get(raw)];
+  if (OPTION_ID.test(raw)) { unresolved(); return []; }
+  return raw ? [raw] : [];
+}
+const optionNames = (field) => new Map((field?.property?.options || []).map((option) => [String(option.id), String(option.name ?? '').trim()]).filter(([, name]) => name));
+// The column as it is named in Lark now: a stray space or other capitals must not empty it in the export.
+const sameName = (a, b) => String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
+
+export function exportRow(record, { inquiryOptions, statusOptions, unresolved } = {}) {
   const f = record.fields || {};
+  const inquiry = selectTexts(f.Inquiry, inquiryOptions, unresolved);
   return {
     recordId: record.record_id, createdTime: Number(record.created_time) || null,
     agent: nullable(f['Agent Name']), brand: nullable(f.Brand), username: nullable(f.Username),
-    inquiry: f.Inquiry == null ? null : [].concat(f.Inquiry).map(text), status: nullable(f.Status),
+    inquiry: inquiry.length || (Array.isArray(f.Inquiry) && !f.Inquiry.length) ? inquiry : null, status: selectTexts(f.Status, statusOptions, unresolved).join(', ') || null,
     releasedAmount: numberOrNull(f['Released amount']), chatId: nullable(f['Chat ID']), threadId: nullable(f['Thread ID']),
     account: nullable(f['LiveChat Account']), vipStatus: nullable(f['VIP Status']), tierAtLookup: nullable(f['Player Tier at Lookup']),
     customerGaveId: nullable(f['Customer Gave ID']), ticketIds: text(f['Ticket ID']) ? text(f['Ticket ID']).split('\n').filter(Boolean) : null,
@@ -167,15 +192,19 @@ export async function handler(event) {
     const names = new Set(fields.map(f => f.field_name));
     if (!fields.some(f => f.field_name === dateField && f.type === 1001)) return reply(503, { ok: false, error: 'Export needs the configured automatic Created time field.' });
     if (q.account !== 'all' && !names.has('LiveChat Account')) return reply(503, { ok: false, error: 'LiveChat Account field is missing; account-scoped export is unavailable.' });
+    const actual = new Map(CASE_FIELDS.map((name) => [name, names.has(name) ? name : fields.find((field) => sameName(field.field_name, name))?.field_name]).filter(([, name]) => name));
+    const optionsOf = (name) => optionNames(fields.find((field) => field.field_name === actual.get(name)));
+    let unresolvedOptions = 0;
+    const shapes = { inquiryOptions: optionsOf('Inquiry'), statusOptions: optionsOf('Status'), unresolved: () => { unresolvedOptions += 1; } };
     const conditions = [
       { field_name: dateField, operator: 'isGreater', value: ['ExactDate', String(floor - 86400000)] },
       { field_name: dateField, operator: 'isLess', value: ['ExactDate', String(q.to)] },
       ...(q.account === 'all' ? [] : [{ field_name: 'LiveChat Account', operator: 'is', value: [q.account] }]),
     ];
-    const page = await runWithRequestStart(() => searchPage(TABLE_CUSTOMER_APPROACHING, conditions, { pageSize: q.size, pageToken: q.cursor, automaticFields: true, fieldNames: CASE_FIELDS.filter(f => names.has(f)) }));
+    const page = await runWithRequestStart(() => searchPage(TABLE_CUSTOMER_APPROACHING, conditions, { pageSize: q.size, pageToken: q.cursor, automaticFields: true, fieldNames: [...actual.values()] }));
     const rows = [];
     for (const record of page.items) {
-      const row = exportRow(record);
+      const row = exportRow({ ...record, fields: Object.fromEntries([...actual].map(([name, column]) => [name, record.fields?.[column]])) }, shapes);
       if (!row.createdTime || row.createdTime < floor || row.createdTime >= q.to || (q.account !== 'all' && row.account !== q.account)) continue;
       row.claims = [];
       row.claimsComplete = true;
@@ -204,12 +233,13 @@ export async function handler(event) {
     }
     let inquiryOptions = null;
     try {
-      const optionMap = await runWithRequestStart(() => getFieldOptionMap(TABLE_CUSTOMER_APPROACHING, 'Inquiry', undefined, { fresh: true, allowStale: false }));
+      const optionMap = await runWithRequestStart(() => getFieldOptionMap(TABLE_CUSTOMER_APPROACHING, actual.get('Inquiry') || 'Inquiry', undefined, { fresh: true, allowStale: false }));
       const options = Array.from(optionMap.values()).filter(Boolean);
       if (options.length) inquiryOptions = options;
     } catch (_) { /* Keep the case export available when inquiry metadata cannot load. */ }
-    const body = { ok: true, rows, next: page.next || null, warnings: CASE_FIELDS.filter(f => !names.has(f)).map(f => `Missing field: ${f}`), retentionDays: 45,
+    const body = { ok: true, rows, next: page.next || null, warnings: CASE_FIELDS.filter(f => !actual.has(f)).map(f => `Missing field: ${f}`), retentionDays: 45,
       inquiryOptions, ...(inquiryOptions === null ? { inquiryOptionsError: true } : {}) };
+    if (unresolvedOptions) body.warnings.push(`${unresolvedOptions} Inquiry/Status option(s) could not be turned into text and were left out.`);
     if (withLists) {
       // Chats deliberately kept out of the CA table (Non-VVIP / No ID); paged separately with exclusionsCursor.
       const { warnings, ...excl } = await listExclusions(kv, q, floor);

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { initEnv } from './_lib/lark.js';
 import { saveCaseContext, vipSnapshot, RETENTION_MS, CONTEXT_FIELDS } from './_lib/case-context.js';
-import { handler as exportHandler, exportRow, exportQuery, resetExportCache } from './qa-export.js';
+import { handler as exportHandler, exportRow, exportQuery, selectTexts, resetExportCache } from './qa-export.js';
 import { handler as retention, expiredRecord } from './qa-retention.js';
 import { appendClaim, stableClaimToken, persistClaimHistory, CLAIM_FIELDS } from './_lib/claim-history.js';
 import { putRetained } from './_lib/retained-kv.js';
@@ -13,7 +13,7 @@ import { handler as ticketHandler } from './ticket-create.js';
 
 const json = data => new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
 let serial = 0;
-function fake(t, { fields = CONTEXT_FIELDS, rows = [], records = {}, pageToken = '', missing = [], claims = [], inquiryOptions = ['Deposit Challange', '12hour VIP Deposit Booster '], inquiryFailure = false } = {}) {
+function fake(t, { fields = CONTEXT_FIELDS, rows = [], records = {}, pageToken = '', missing = [], claims = [], inquiryOptions = ['Deposit Challange', '12hour VIP Deposit Booster '], inquiryFailure = false, optionFields = {} } = {}) {
   const env = { LARK_APP_ID: `fake${++serial}`, LARK_APP_SECRET: 'fake', LARK_BASE_APP_TOKEN: `fake-base${serial}`, LARK_TABLE_CUSTOMER_APPROACHING: 'cases', LARK_TABLE_BONUS_CLAIM_LOG: 'claims', QA_EXPORT_KEY: 'fake-export', QA_EXPORT_CREATED_TIME_FIELD: 'Created Time', SCAN_KEY: 'fake-admin' };
   initEnv(env); resetExportCache();
   const calls = [];
@@ -27,7 +27,7 @@ function fake(t, { fields = CONTEXT_FIELDS, rows = [], records = {}, pageToken =
     const claimTable = url.pathname.includes('/tables/claims/');
     if (url.pathname.endsWith('/fields')) {
       if (!claimTable && ++fieldReads > 1 && inquiryFailure) return new Response('{}', { status: 400 });
-      return json({ code: 0, data: { items: (claimTable ? CLAIM_FIELDS : [...new Set([...fields, 'Username', 'Brand', 'Agent Name', 'Inquiry', 'Status', 'Released amount', 'Created Time', 'Agent Acknowledgment For Double Bonus'])]).filter(name => !missing.includes(name)).map(name => ({ field_name: name, type: name === 'Created Time' ? 1001 : 1, ...(name === 'Inquiry' ? { property: { options: inquiryOptions.map((name, id) => ({ id, name })) } } : {}) })) } });
+      return json({ code: 0, data: { items: (claimTable ? CLAIM_FIELDS : [...new Set([...fields, 'Username', 'Brand', 'Agent Name', 'Inquiry', 'Status', 'Released amount', 'Created Time', 'Agent Acknowledgment For Double Bonus'])]).filter(name => !missing.includes(name)).map(name => ({ field_name: name, type: name === 'Created Time' ? 1001 : 1, ...(name === 'Inquiry' ? { property: { options: inquiryOptions.map((name, id) => ({ id, name })) } } : {}), ...(optionFields[name] ? { property: { options: optionFields[name] } } : {}) })) } });
     }
     if (url.pathname.endsWith('/records/search')) return json({ code: 0, data: { items: claimTable ? claims : rows, has_more: !claimTable && !!pageToken, page_token: pageToken } });
     if (options.method === 'PUT') return json({ code: 0, data: { record: { record_id: url.pathname.split('/').at(-1), fields: body.fields } } });
@@ -120,6 +120,44 @@ test('export includes incomplete cases, uses server filters/cursor, and excludes
 test('old export rows remain null rather than deriving account or chat identifiers', () => {
   const row = exportRow({ record_id: 'r', fields: { link: '/chats/C/T' } });
   assert.equal(row.account, null); assert.equal(row.chatId, null); assert.equal(row.createdTime, null);
+});
+
+test('a filled Inquiry or Status is text in every shape Lark can send, and an option id never leaves', () => {
+  const options = new Map([['optDeposit1', 'Deposit Challenge'], ['optBooster1', '12hour VIP Deposit Booster'], ['optGiven01', 'Given']]);
+  const shapes = { inquiryOptions: options, statusOptions: options };
+  for (const [value, expected] of [
+    [['Deposit Challenge', 'VIP SMS'], ['Deposit Challenge', 'VIP SMS']],
+    ['Deposit Challenge', ['Deposit Challenge']],
+    ['12hour VIP Deposit Booster ', ['12hour VIP Deposit Booster']],
+    [[{ text: 'Deposit Challenge', type: 'text' }, { text: 'VIP SMS' }], ['Deposit Challenge', 'VIP SMS']],
+    [{ id: 'optDeposit1', text: 'Deposit Challenge' }, ['Deposit Challenge']],
+    [[{ id: 'optDeposit1', name: 'Deposit Challenge' }], ['Deposit Challenge']],
+    [{ type: 4, value: ['optDeposit1', 'optBooster1'] }, ['Deposit Challenge', '12hour VIP Deposit Booster']],
+    [{ type: 1, value: [{ text: 'VIP SMS' }] }, ['VIP SMS']],
+    [{ text_arr: ['VIP SMS'] }, ['VIP SMS']],
+    [{ id: 'optDeposit1', text: '' }, ['Deposit Challenge']],
+    [['optDeposit1'], ['Deposit Challenge']], [{ id: 'optBooster1' }, ['12hour VIP Deposit Booster']], [{ text: 'optDeposit1' }, ['Deposit Challenge']],
+    [[], []], [null, null], [undefined, null], ['', null], [[''], null],
+  ]) assert.deepEqual(exportRow({ fields: { Inquiry: value } }, shapes).inquiry, expected, JSON.stringify(value));
+  for (const value of ['Given', ['Given'], [{ text: 'Given' }], { id: 'optGiven01', text: 'Given' }, { name: 'Given' }, 'optGiven01', { id: 'optGiven01' }, { value: ['optGiven01'] }]) {
+    assert.equal(exportRow({ fields: { Status: value } }, shapes).status, 'Given', JSON.stringify(value));
+  }
+  let lost = 0;
+  for (const value of ['optNobody99', ['optNobody99'], { id: 'optNobody99' }, { text: 'optNobody99' }]) {
+    assert.deepEqual(selectTexts(value, options, () => { lost += 1; }), [], JSON.stringify(value));
+  }
+  assert.equal(lost, 4, 'each one is counted');
+});
+
+test('the export reads option ids through the column\'s own options, accepts a renamed column, and warns about an id it cannot name', async t => {
+  const now = Date.now(); const today = new Date(now + 8*3600000).toISOString().slice(0,10);
+  const h = fake(t, { missing: ['Inquiry'], fields: [...CONTEXT_FIELDS, 'Inquiry '], optionFields: { 'Inquiry ': [{ id: 'optDeposit1', name: 'Deposit Challenge' }], Status: [{ id: 'optGiven01', name: 'Given' }] },
+    rows: [{ record_id: 'r1', created_time: now, fields: { 'Inquiry ': ['optDeposit1'], Status: 'optGiven01' } }, { record_id: 'r2', created_time: now, fields: { 'Inquiry ': ['optGone0001'], Status: 'Given' } }] });
+  const { body } = await result(exportHandler({ env: h.env, headers: { 'x-export-key': 'fake-export' }, httpMethod: 'GET', queryStringParameters: { from: today, to: today, account: 'all', part: 'cases' } }));
+  assert.deepEqual(body.rows.map(row => [row.inquiry, row.status]), [[['Deposit Challenge'], 'Given'], [null, 'Given']]);
+  assert.deepEqual(body.inquiryOptions, ['Deposit Challenge']);
+  assert.deepEqual(body.warnings, ['1 Inquiry/Status option(s) could not be turned into text and were left out.']);
+  assert.ok(!JSON.stringify(body).includes('optGone'));
 });
 
 test('export double-bonus acknowledgement preserves stored values and returns null for empty/missing', () => {
