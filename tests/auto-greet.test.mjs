@@ -94,7 +94,7 @@ test('settings default to off and the delay is fixed at 1 second', () => {
   assert.equal(core.normalizeSettings({ enabled: 'yes' }).enabled, false);
 });
 
-function harness({ settings, chats, chatDetail, sendFails = 0, onSleep, listStatus, random = () => 0, identity = { ok: true, login: 'uuid-1', email: ME, organizationId: 'org-1' }, local, tabId = 'tab-A' } = {}) {
+function harness({ settings, chats, chatDetail, sendFails = 0, sendHangs = false, onSleep, listStatus, random = () => 0, identity = { ok: true, login: 'uuid-1', email: ME, organizationId: 'org-1' }, local, tabId = 'tab-A' } = {}) {
   let time = NOW;
   const timers = [];
   const sockets = [];
@@ -125,6 +125,7 @@ function harness({ settings, chats, chatDetail, sendFails = 0, onSleep, listStat
     if (action === 'list_chats') { const status = listStatus?.() || 200; return status === 200 ? json({ chats_summary: chats() }) : json({ error: { type: 'too_many_requests', message: 'slow down' } }, status); }
     if (action === 'get_chat') return json(chatDetail(body));
     if (action === 'send_event') {
+      if (sendHangs) return new Promise(() => {});
       if (failuresLeft > 0) { failuresLeft -= 1; return json({ error: { type: 'internal', message: 'boom' } }, 500); }
       return json({ event_id: 'E1' });
     }
@@ -825,4 +826,65 @@ test('ordinary lines on a normal chat are not mistaken for a transfer or re-assi
     assert.equal(kind(text), '', text);
   }
   for (const type of ['routing.assigned', 'routing.idle', 'customer_banned', 'rating.chat_rated']) assert.equal(kind('', type), '', type);
+});
+
+// LiveChat reloads the widget often (for example when the agent clicks a chat). A page killed at any point of a greeting
+// must not keep the reloaded widget from greeting that chat.
+const killedPage = async ({ during, pagehide }) => {
+  const shared = memoryStorage();
+  let reached;
+  const atPoint = new Promise((resolve) => { reached = resolve; });
+  const never = new Promise(() => {});
+  let reads = 0;
+  const page1 = harness({ settings: LIVE, chats: () => [summary({ createdAt: NOW })], local: shared, tabId: 'page-1',
+    chatDetail: () => { reads += 1; return detail()(); },
+    onSleep: (ms) => { if ((during === 'first-read' && ms === 50) || (during === 'delay' && reads === 1)) { reached(); return never; } return undefined; } });
+  page1.greeter.tick();
+  await atPoint;
+  if (pagehide) page1.greeter.shutdown();
+  const page2 = harness({ chats: () => [summary()], chatDetail: detail(), local: shared, tabId: 'page-2' });
+  return { page1, page2 };
+};
+
+for (const during of ['first-read', 'delay']) {
+  test(`widget reloaded in the middle of a greeting (${during}): the reloaded widget greets the chat at once`, async () => {
+    const { page1, page2 } = await killedPage({ during, pagehide: true });
+    assert.deepEqual([...await page2.greeter.tick()], ['greeted']);
+    assert.equal(page1.sends().length + page2.sends().length, 1);
+  });
+
+  test(`widget killed without any notice in the middle of a greeting (${during}): greeted within 10 s, also with the live connection on`, async () => {
+    const { page1, page2 } = await killedPage({ during, pagehide: false });
+    for (let second = 0; second <= 10 && !page2.sends().length; second += 1) {
+      await page2.greeter.tick();
+      if (page2.sockets.length === 1 && page2.greeter.liveState() !== 'live') page2.sockets[0].login();
+      page2.advance(1000);
+    }
+    assert.equal(page1.sends().length + page2.sends().length, 1);
+  });
+}
+
+test('a page that lost its chat to another one while waiting does not send as well', async () => {
+  const shared = memoryStorage();
+  const a = harness({ settings: LIVE, chats: () => [summary()], chatDetail: detail(), local: shared, tabId: 'page-1', random: () => 0.5,
+    onSleep: (ms) => { if (ms === 300) shared.setItem('ca-autogreet-claim:T1', JSON.stringify({ owner: 'page-2', at: NOW + 60_000 })); } });
+  assert.deepEqual([...await a.greeter.tick()], ['claimed-elsewhere']);
+  assert.equal(a.sends().length, 0);
+});
+
+test('reloaded while the greeting itself is being sent: the mark stays for a moment, then the chat is read again and not greeted twice', async () => {
+  const shared = memoryStorage();
+  const events = [];
+  const page1 = harness({ settings: LIVE, chats: () => [summary()], local: shared, tabId: 'page-1',
+    chatDetail: detail(events), sendHangs: true });
+  page1.greeter.tick();
+  while (!page1.sends().length) await new Promise((resolve) => setImmediate(resolve));
+  page1.greeter.shutdown();
+  assert.ok(shared.getItem('ca-autogreet-claim:T1'), 'still marked: the message may be on its way');
+  events.push({ type: 'message', author_id: ME, custom_id: page1.sends()[0].body.event.custom_id });
+  const page2 = harness({ chats: () => [summary()], chatDetail: detail(events), local: shared, tabId: 'page-2' });
+  assert.deepEqual([...await page2.greeter.tick()], ['claimed-elsewhere']);
+  for (let i = 0; i < 12; i += 1) { page2.advance(1000); await page2.greeter.tick(); }
+  assert.equal(page2.sends().length, 0);
+  assert.match(page2.greeter.readLog().map((e) => e.msg).join('\n'), /Skipped C1: you already replied/);
 });
