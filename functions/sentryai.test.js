@@ -117,6 +117,87 @@ test('export includes incomplete cases, uses server filters/cursor, and excludes
   assert.equal(writes(h.calls).length, 0);
 });
 
+// A claim table that filters and pages like Lark, for a page of cases.
+function claimWorld(t, { cases, claims, failWhen = () => null }) {
+  const h = fake(t, { rows: cases });
+  const base = globalThis.fetch;
+  const searches = [];
+  globalThis.fetch = async (input, options = {}) => {
+    const url = new URL(input);
+    if (!url.pathname.endsWith('/tables/claims/records/search')) return base(input, options);
+    const { filter } = JSON.parse(options.body);
+    searches.push(filter);
+    assert.ok(filter.conditions.length <= 50, 'no more conditions than Lark takes');
+    const failure = failWhen(filter, searches.length);
+    if (failure) return failure;
+    const test = (row) => (condition) => String(row.fields[condition.field_name]) === condition.value[0];
+    const hits = claims.filter(row => filter.conditions[filter.conjunction === 'or' ? 'some' : 'every'](test(row)));
+    const size = Number(url.searchParams.get('page_size')), start = Number(url.searchParams.get('page_token') || 0);
+    return json({ code: 0, data: { items: hits.slice(start, start + size), has_more: start + size < hits.length, page_token: String(start + size) } });
+  };
+  const read = async (kv) => {
+    resetExportCache();
+    const day = new Date(Date.now() + 8*3600000).toISOString().slice(0,10);
+    return (await result(exportHandler({ env: { ...h.env, UNKNOWN_TICKS: kv }, headers: { 'x-export-key': 'fake-export' }, httpMethod: 'GET', queryStringParameters: { from: day, to: day, account: 'all', part: 'cases', limit: '100' } }))).body;
+  };
+  return { searches, read };
+}
+const caseOf = (n, extra = {}) => ({ record_id: `r${n}`, created_time: Date.now(), fields: { 'Chat ID': `C${n}`, 'LiveChat Account': n % 2 ? 'lc1' : 'lc2', ...extra } });
+const claimOf = (id, chat, account, program, amount, extra = {}) => ({ record_id: id, created_time: Date.now(), fields: { 'Chat ID': chat, 'LiveChat Account': account, Program: program, Amount: amount, ...extra } });
+
+test('a 100-case page reads its claims in two searches, with the same claims and totals as one search per case', async t => {
+  const cases = Array.from({ length: 100 }, (_, n) => caseOf(n));
+  cases[7] = caseOf(7, { 'Chat ID': 'C5' }); // two cases in one chat
+  const claims = [];
+  for (let n = 0; n < 100; n += 1) for (let k = 0; k < n % 12; k += 1) claims.push(claimOf(`c${n}-${k}`, `C${n}`, n % 2 ? 'lc1' : 'lc2', k % 4 === 3 ? 'undo:Grace' : k % 2 ? 'Grace' : 'LTV', k % 4 === 3 ? -5.1 : 10.2));
+  claims.push(claimOf('other-account', 'C5', 'lc2', 'LTV', 99), { ...claimOf('expired', 'C5', 'lc1', 'LTV', 99), created_time: Date.now() - RETENTION_MS - 1 });
+  assert.ok(claims.length > 500, 'more than one page of claims');
+  const w = claimWorld(t, { cases, claims });
+  const { rows } = await w.read();
+  assert.equal(w.searches.length, 2);
+  assert.equal(rows.length, 100);
+  for (const [n, row] of rows.entries()) {
+    // What one search per case gave: that chat and account, kept 45 days.
+    const own = claims.filter(c => c.fields['Chat ID'] === row.chatId && c.fields['LiveChat Account'] === row.account && c.record_id !== 'expired');
+    const net = {};
+    for (const c of own) { const program = c.fields.Program.replace('undo:', ''); net[program] = Math.round(((net[program] || 0) + c.fields.Amount) * 100) / 100; }
+    assert.equal(row.recordId, cases[n].record_id, 'same order');
+    assert.deepEqual(row.claims.map(c => c.recordId), own.map(c => c.record_id));
+    assert.deepEqual(row.claimNetByProgram, net);
+    assert.deepEqual([row.claimsComplete, row.warnings], [true, []]);
+  }
+});
+
+test('claims over several pages are all joined; only a chat with more than 100 is partial', async t => {
+  const many = (chat, account, count) => Array.from({ length: count }, (_, k) => claimOf(`${chat}-${k}`, chat, account, 'LTV', 1));
+  const cases = [caseOf(1), ...[2, 4, 6, 8, 10, 12].map(n => caseOf(n))];
+  const claims = [...many('C1', 'lc1', 101), ...[2, 4, 6, 8, 10, 12].flatMap(n => many(`C${n}`, 'lc2', 100))];
+  const w = claimWorld(t, { cases, claims });
+  const { rows } = await w.read();
+  assert.equal(w.searches.length, 2, '701 claims are two pages of one search');
+  assert.deepEqual(rows.map(row => row.claims.length), [100, 100, 100, 100, 100, 100, 100]);
+  assert.deepEqual(rows.map(row => row.claimsComplete), [false, true, true, true, true, true, true]);
+  assert.deepEqual(rows[0].warnings, ['Claim history exceeds 100 entries; totals are partial.']);
+});
+
+test('claim warnings are as before: no chat or account, a persistence marker, and a read that fails', async t => {
+  const cases = [caseOf(1), caseOf(3, { 'Chat ID': '' }), caseOf(5, { 'LiveChat Account': '' }), ...Array.from({ length: 11 }, (_, k) => caseOf(21 + k * 2))];
+  const claims = [claimOf('c1', 'C1', 'lc1', 'LTV', 5), claimOf('c21', 'C21', 'lc1', 'LTV', 7)];
+  const kv = memoryKv();
+  await kv.put('qa-claim-warning:lc1:r1', 'x');
+  const broken = claimWorld(t, { cases, claims, failWhen: filter => filter.conditions.some(c => c.value[0] === 'C41') && json({ code: 1254000, msg: 'fake failure' }) });
+  const { rows } = await broken.read(kv);
+  const missing = 'Claim history cannot be joined: account/chat or table configuration missing.';
+  assert.deepEqual(rows.slice(0, 4).map(row => [row.claims.length, row.claimsComplete, row.warnings]), [
+    [1, false, ['Claim persistence previously failed or was uncertain.']], [0, false, [missing]], [0, false, [missing]], [1, true, []]]);
+  assert.deepEqual([rows.at(-1).claims, rows.at(-1).claimsComplete, rows.at(-1).warnings], [[], false, ['Claim history could not be read.']]);
+  assert.equal(broken.searches.length, 3, 'the failed batch is tried once more in small parts');
+  const limited = claimWorld(t, { cases, claims, failWhen: () => new Response(JSON.stringify({ code: 99991400, msg: 'too many requests' }), { status: 429, headers: { 'Retry-After': '1' } }) });
+  const held = (await limited.read()).rows;
+  assert.equal(limited.searches.length, 1, 'no more calls while Lark is limiting them');
+  assert.ok(held.every(row => row.claimsComplete === false && row.warnings.length === 1));
+});
+
 test('old export rows remain null rather than deriving account or chat identifiers', () => {
   const row = exportRow({ record_id: 'r', fields: { link: '/chats/C/T' } });
   assert.equal(row.account, null); assert.equal(row.chatId, null); assert.equal(row.createdTime, null);

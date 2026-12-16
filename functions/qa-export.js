@@ -4,7 +4,7 @@ import { listFields, getFieldOptionMap, searchPage, runAsBackgroundCall as runWi
 import { text, RETENTION_MS } from './_lib/case-context.js';
 import { CLAIM_FIELDS, claimWarningKey } from './_lib/claim-history.js';
 import { EXCLUSION_PREFIX, exclusionItem, mytDay } from './_lib/exclusions.js';
-import { caseRowsOf, sameChat } from './_lib/case-chats.js';
+import { caseRowsOf, inBatches, sameChat, searchAny } from './_lib/case-chats.js';
 import { FOLLOW_UP_PREFIX, followUpItem } from './_lib/followups.js';
 import { decodeTicketsCursor, listTickets, resetTicketTimeline } from './_lib/ticket-timeline.js';
 
@@ -156,6 +156,31 @@ export function exportClaim(record) {
   const f = record.fields || {};
   return { recordId: record.record_id, chatId: nullable(f['Chat ID']), threadId: nullable(f['Thread ID']), account: nullable(f['LiveChat Account']), agent: nullable(f['Agent Name']), brand: nullable(f.Brand), program: nullable(f.Program), inquiry: nullable(f.Inquiry), amount: numberOrNull(f.Amount), time: numberOrNull(f['Claim Time']), caRecordId: nullable(f['CA Record ID']) };
 }
+// The claims of every case on the page, in one search per 50 chats instead of one per case.
+// Answers a function: the claim rows of a chat and account, or null when they could not be read.
+// A batch that fails is tried once more in tens, so one bad chat does not cost fifty cases their claims; not when
+// Lark is limiting calls, which more calls would only make worse.
+const CLAIMS_PER_CASE = 100;
+const SMALL_BATCH = 10;
+async function claimsOfPage(table, rows) {
+  const chats = [...new Set(rows.map((row) => row.chatId))];
+  const found = new Map(), unread = new Set();
+  const keyOf = (account, chatId) => JSON.stringify([account, chatId]);
+  const read = async (batch) => {
+    try {
+      for (const claim of await searchAny(table, batch.map((chatId) => ({ field_name: 'Chat ID', operator: 'is', value: [chatId] })), CLAIM_FIELDS)) {
+        const key = keyOf(text(claim.fields?.['LiveChat Account']), text(claim.fields?.['Chat ID']));
+        if (!found.has(key)) found.set(key, []);
+        found.get(key).push(claim);
+      }
+    } catch (error) {
+      if (batch.length > SMALL_BATCH && !error?.rateLimited) { for (const part of inBatches(batch, SMALL_BATCH)) await read(part); }
+      else for (const chatId of batch) unread.add(chatId);
+    }
+  };
+  for (const batch of inBatches(chats)) await read(batch);
+  return (row) => (unread.has(row.chatId) ? null : found.get(keyOf(row.account, row.chatId)) || []);
+}
 const reply = (statusCode, body) => ({ statusCode, headers: { 'Cache-Control': 'no-store', ...(statusCode === 429 ? { 'Retry-After': '30' } : {}) }, body: JSON.stringify(body) });
 
 export async function handler(event) {
@@ -216,24 +241,28 @@ export async function handler(event) {
       ...(q.account === 'all' ? [] : [{ field_name: 'LiveChat Account', operator: 'is', value: [q.account] }]),
     ];
     const page = await runWithRequestStart(() => searchPage(TABLE_CUSTOMER_APPROACHING, conditions, { pageSize: q.size, pageToken: q.cursor, automaticFields: true, fieldNames: [...actual.values()] }));
+    const claimTable = env.LARK_TABLE_BONUS_CLAIM_LOG;
     const rows = [];
     for (const record of page.items) {
       const row = exportRow({ ...record, fields: Object.fromEntries([...actual].map(([name, column]) => [name, record.fields?.[column]])) }, shapes);
       if (!row.createdTime || row.createdTime < floor || row.createdTime >= q.to || (q.account !== 'all' && row.account !== q.account)) continue;
+      rows.push(row);
+    }
+    const joinable = (row) => row.chatId && row.account && claimTable;
+    const claimsOf = await claimsOfPage(claimTable, rows.filter(joinable));
+    await Promise.all(rows.map(async (row) => {
       row.claims = [];
       row.claimsComplete = true;
       row.warnings = [];
-      if (!row.chatId || !row.account || !env.LARK_TABLE_BONUS_CLAIM_LOG) {
+      if (!joinable(row)) {
         row.claimsComplete = false;
         row.warnings.push('Claim history cannot be joined: account/chat or table configuration missing.');
       } else {
         try {
-          const claims = await runWithRequestStart(() => searchPage(env.LARK_TABLE_BONUS_CLAIM_LOG, [
-            { field_name: 'Chat ID', operator: 'is', value: [row.chatId] },
-            { field_name: 'LiveChat Account', operator: 'is', value: [row.account] },
-          ], { pageSize: 100, automaticFields: true, fieldNames: CLAIM_FIELDS }));
-          row.claims = claims.items.filter(c => Number(c.created_time) >= Date.now() - RETENTION_MS && text(c.fields?.['Chat ID']) === row.chatId && text(c.fields?.['LiveChat Account']) === row.account).map(exportClaim);
-          if (claims.next) { row.claimsComplete = false; row.warnings.push('Claim history exceeds 100 entries; totals are partial.'); }
+          const claims = claimsOf(row);
+          if (!claims) throw Error('unread');
+          row.claims = claims.slice(0, CLAIMS_PER_CASE).filter(c => Number(c.created_time) >= Date.now() - RETENTION_MS).map(exportClaim);
+          if (claims.length > CLAIMS_PER_CASE) { row.claimsComplete = false; row.warnings.push('Claim history exceeds 100 entries; totals are partial.'); }
           const issue = await kv?.get(claimWarningKey(row.account, row.recordId));
           if (issue) { row.claimsComplete = false; row.warnings.push('Claim persistence previously failed or was uncertain.'); }
         } catch (_) { row.claimsComplete = false; row.warnings.push('Claim history could not be read.'); }
@@ -243,8 +272,7 @@ export async function handler(event) {
         const program = claim.program.replace(/^undo:/, '');
         row.claimNetByProgram[program] = Math.round(((row.claimNetByProgram[program] || 0) + claim.amount) * 100) / 100;
       }
-      rows.push(row);
-    }
+    }));
     let inquiryOptions = null;
     try {
       const optionMap = await runWithRequestStart(() => getFieldOptionMap(TABLE_CUSTOMER_APPROACHING, actual.get('Inquiry') || 'Inquiry', undefined, { fresh: true, allowStale: false }));
