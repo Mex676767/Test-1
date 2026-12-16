@@ -2,6 +2,32 @@
 
 Prepared on `feature/sentryai-ready`. No merge, deployment, production write, schema change, or execution of the inquiry migration script is part of this work. Production/domain settings are unchanged.
 
+## SentryAI audit rules and export fixes — 15 December 2026 (branch `fix/sentryai-export-15dec`)
+
+Only new fields were added to `GET /qa-export`; existing ones keep their names, types and meaning.
+
+**Read path.** Since 14/12/2026 12:26 MYT, SentryAI reads only `GET /qa-export`. There is no database read path.
+
+**Ticket audit rules** (confirmed by Mexha on 15/12/2026) and the fields that answer them:
+
+| Rule | Fields |
+|---|---|
+| 1. Only CS TO FOLLOW UP (`CS_TO_FOLLOW_UP`) starts the 2 hours for CS to reply to the department | `cs_to_follow_up_at`: one clock per time in the list; `comments` for the reply |
+| 2. PYM TO FOLLOW UP and any other "<DEPT> TO FOLLOW UP" is the department's own working status | None needed: never in `cs_to_follow_up_at` |
+| 3. X. VOID TICKET (`X_VOID_TICKET`) is closed, no follow-up deduction | `closed_reason` is `void`; `void_at` |
+| 4. A department Solved (`PYM_SOLVED`, `COMP_TEAM_SOLVED`) starts the 2 hours for CS to set CS TEAM SOLVED (`SOLVED`) | From `dept_solved_at` to `cs_solved_at`. Do not use `solved_at` for this: it can be either kind of Solved |
+| 5. A follow-up counts only in a LiveChat chat with that customer after the department Solved | A time in the follow-up's `times` later than `dept_solved_at`; `chatId`, `threadId` and `account` give the chat |
+| 6. Tickets created 12–14/12/2026 go to QA only; from 15/12/2026 the 5 marks are deducted when the agent was on shift | Decided by SentryAI from its roster, including pausing the clock off shift. Not in this repository |
+
+**Exclusion reasons.** `No ID` means the customer gave no username or UID. `Non-VVIP` means a lookup confirmed no P&L match. A Non-VVIP chat stays `Non-VVIP` when somebody ticks Unknown in it later; an untick clears it. When the reason is not known nothing is written: `/unknown-tick` answers with a warning and `/queue-stats` counts `exclusionNoReason`. Such a chat is not in the export at all. Before this fix every tick by hand was stored as `No ID`, so `No ID` from 12/12/2026 until this is deployed also holds Non-VVIP and other chats. Stored records are not corrected.
+
+**No chat in both cases and exclusions.** Saving a case removes the chat's exclusion, and an exclusion is not written for a chat that has a case row (any agent's). As a safety net the export leaves out an exclusion whose chat has a case in the same range and account, and says how many in `warnings`. Chats are matched by thread ID, or by chat ID when one side has no thread ID. If that check fails, the exclusions are still returned, with a warning.
+
+**What the data cannot tell**
+
+- Exclusions exist only from 12/12/2026 about 15:45 MYT. Non-VVIP chats before that were never stored and cannot be added. "Not logged" before 13/12/2026 is not reliable.
+- A case is exported as it is at that moment. The row is created at the lookup, and Inquiry and Status are filled when the agent saves, so a case read in between has null for both. Read a day again after it has ended before judging missing values.
+
 ## Decisions implemented
 
 - Canonical inquiries: Deposit Challenge, PG Maintenance, Reload - Ang Pao, Unknown, Technical Issue, VIP SMS, Telegram Transition Message, Complain, and `12hour VIP Deposit Booster` (no trailing space). Old labels are accepted only as compatibility aliases and normalized before case/claim writes. The Special Reload bonus keeps its existing eligibility source and now uses the canonical Ang Pao inquiry.
@@ -83,7 +109,7 @@ Training usernames/record IDs and read-only/preview requests are guarded before 
 - `account`: lc1, lc2, or all. `all` includes legacy missing-account rows. Account-specific exports exclude those rows.
 - Inclusive date range in Asia/Kuala_Lumpur; limit 1–100, default 25. Pass the returned `next` as `cursor` until null, even when a filtered page has no rows.
 - Explicit case allowlist: recordId, createdTime, agent, brand, username, inquiry, status, releasedAmount, chatId, threadId, account, vipStatus, tierAtLookup, customerGaveId, ticketIds. Missing historical values remain null.
-- Each row includes allowed claim fields, `claimNetByProgram`, `claimsComplete`, and warnings. Claim reads are scoped by account + actual chat ID. At most 100 claim entries are joined per case; overflow is explicitly incomplete and totals must not be treated as final. This bound avoids an unbounded agent-queue workload.
+- Each row includes allowed claim fields, `claimNetByProgram`, `claimsComplete`, and warnings. Claims are read in one search per 50 chats and joined by account + actual chat ID. At most 100 claim entries are joined per case; overflow is explicitly incomplete and totals must not be treated as final. This bound avoids an unbounded agent-queue workload.
 - Never exports DOB, customer/player name, notes, remarks, credentials, or raw upstream records.
 - Only records within the 45-day window are returned. Ten-second in-memory caching, bounded sequential reads, and an advisory KV lease limit load. Each background read rejoins the shared queue with a fresh request age. KV is eventually consistent: the lease is not a distributed lock. The existing queue has no separate priority lane, so this reduces contention but cannot promise zero impact; Luna should poll off-peak and respect 429/Retry-After.
 - Export never edits Lark records. Its only KV changes are the short-lived coordination lease. There is no full-table fallback if field/filter configuration is invalid.
@@ -94,7 +120,7 @@ Owner decision: confirmed Non-VVIP chats and Unknown-player (no ID) chats are no
 
 Owner decision (12 December 2026): SentryAI reads Customer Approaching data from `GET /qa-export` only. Do not add database views or other read paths.
 
-**How to read it.** Same endpoint and key as the cases: `GET /qa-export` with header `x-export-key`. There is no database or view in this repository. `part=exclusions` returns only the exclusion list (KV reads, no Lark traffic); `part=cases` returns only the cases; without `part` everything is returned.
+**How to read it.** Same endpoint and key as the cases: `GET /qa-export` with header `x-export-key`. There is no database or view in this repository. `part=exclusions` returns only the exclusion list (KV reads, plus a few small Lark searches for chats that also have a case); `part=cases` returns only the cases; without `part` everything is returned.
 
 | `exclusions` item | Meaning |
 |---|---|
@@ -108,12 +134,12 @@ Owner decision (12 December 2026): SentryAI reads Customer Approaching data from
 
 - `exclusionsNext`: send it back as `exclusionsCursor` until it is null, even when a page is empty.
 - `exclusionsIncomplete`: always present. true means records are missing from this page that paging will not return (the list could not be read, was cut short, or a record was damaged): send the same request again. `exclusions` is null when nothing could be read; it is never a silent empty list. More pages to read are announced by `exclusionsNext` alone.
-- If a chat is both in `rows` and in `exclusions`, the case wins (KV can lag by about a minute).
+- A chat with a case in the same range is left out of `exclusions`, so a page can hold fewer items than `limit`. If one is still in both, the case wins.
 - `doubleBonusAck` (each case): the stored value of Agent Acknowledgment For Double Bonus, null if empty or the field is missing.
 - `inquiryOptions` (top level, with the cases): current Inquiry option names exactly as in Lark, cached for 10 seconds. On a load failure it is null and `inquiryOptionsError` is true.
 
 **How it is written.**
-- The widget sends `forceVip: false` on a normal lookup. On a confirmed no-match it ticks Unknown; `/unknown-tick` removes the chat's case row and the agent's blank leftover rows for that chat, then writes the exclusion. A widget that has not been refreshed sends no `forceVip`, and its Non-VVIP rows are kept as before.
+- The widget sends `forceVip: false` on a normal lookup. On a confirmed no-match it ticks Unknown; `/unknown-tick` removes the chat's case row and the agent's blank leftover rows for that chat, then writes the exclusion. A widget that has not been refreshed sends no `forceVip`; since 14 December 2026 the server does the same for it.
 - A chat with a claimed bonus (claim log, released amount, or the widget's claim state) keeps its row as before and gets no exclusion. So does a row that could not be deleted, or that belongs to another agent.
 - P&L unavailable (`VIP Status = Unknown`), Force lookup and VVIP matches keep the row and delete any exclusion of the chat. Unticking Unknown deletes it too.
 - KV binding `UNKNOWN_TICKS`: key `excl:{YYYYMMDD MYT}:{lc1|lc2}:{threadId | c-chatId}`, metadata only, expiring 45 days after the first exclusion. `exclref:{threadId | c-chatId}` points to it so a chat keeps one key. The per-agent `t:` tick is still written. Nothing is written when the LiveChat account is unknown (the response warns). `/qa-retention` leaves these keys to their expiry and lists only its own key prefixes, so they cannot use up the maintenance run's page budget.
@@ -136,6 +162,13 @@ A ticket follow-up (the agent reopens the customer's chat from a ticket to updat
 | ticketRef | Ticket reference, such as TK2612120001 |
 | ticketId | The ticket system's ID, as text; null if it could not be read |
 | time | First follow-up in that conversation, epoch milliseconds (Malaysia days for `from`/`to`) |
+| lastTime | Latest follow-up in that conversation, epoch milliseconds |
+| times | Every follow-up time, oldest first; the newest 20 |
+| timesTruncated | true when older times were left out of `times`; `time` is still the first |
+
+- The list is filtered by `time`, the first follow-up. A later one in the same conversation stays under that first day, so to check a ticket read `followUps` from the day the ticket was raised.
+- `ticketRef` is the latest ticket followed up in the conversation; `times` holds the follow-ups of all its tickets.
+- For follow-ups made before this release only the first time was kept.
 
 - `followUpsNext`: send it back as `followUpsCursor` until it is null, even when a page is empty.
 - `followUpsIncomplete`: always present; same meaning as `exclusionsIncomplete`. `followUps` is null when nothing could be read.
@@ -162,12 +195,18 @@ The list holds every ticket on a case in the range (whenever the ticket was rais
 | status, status_code | Current status: the name people see and the stored code (`CS TEAM SOLVED` is `SOLVED`, `PYM PROCESSING` is `IN_PROGRESS`) |
 | status_history | `[{ status, status_code, at, by }]`, oldest first, starting with the status it was raised in; null if unreadable |
 | comments | `[{ at, author, author_type, is_internal }]`, oldest first, replies included, deleted ones left out; never the text; null if unreadable |
-| solved_at | First time it reached a solved status; null if it has not |
+| solved_at | First time it reached a solved status, a department's or CS's; null if it has not |
+| dept_solved_at | First time a department solved it (`PYM_SOLVED`, `COMP_TEAM_SOLVED` or a later "<DEPT>_SOLVED"); null if none |
+| cs_solved_at | First CS TEAM SOLVED (`SOLVED`) after `dept_solved_at`, or the first one at all when no department solved it; null if none |
+| cs_to_follow_up_at | Every time the status became CS TO FOLLOW UP, oldest first; empty if never |
+| void_at | When it became X. VOID TICKET (the latest time, if voided again); null if never |
+| closed_reason | `void`, `cs_solved` or null, from the current status |
 | chatId, threadId, account, caRecordId | The case it belongs to; null for a ticket without a chat |
 | username, brand, amount | From the ticket |
 | has_screenshot | Whether a file is attached to the ticket itself (not to a comment) |
 | complete | false: something about this ticket could not be read |
 
+- The five fields after `solved_at` come from `status_history` only. When it is null they are all null, `cs_to_follow_up_at` included: unknown, not "none".
 - Times are ISO with `+08:00`. The ticket API itself answers in UTC; its day filters and the date in a ticket number are GMT+7.
 - `author_type`: `rtn_agent` raised one of Retention's 250 newest tickets (or this one); `system` has no person or an automation name; everyone else is `department`. The ticket API gives no department for a comment's author.
 - `is_internal` is null: the ticket API does not say.
