@@ -323,14 +323,16 @@ test('retries a failed send, and the custom_id check stops a duplicate if the fi
     chatDetail: () => detail(delivered ? [{ type: 'message', author_id: ME, custom_id: 'frt-T1' }] : [])() });
   assert.deepEqual([...await h.greeter.tick()], ['failed']);
   delivered = true;
+  h.advance(1000);
   assert.deepEqual([...await h.greeter.tick()], ['answered']);
   assert.equal(h.sends().length, 1);
 });
 
-test('gives up on a chat after three failed sends', async () => {
+test('keeps trying through a LiveChat fault for about a minute, then gives up on the chat', async () => {
   const h = harness({ settings: { enabled: true, messageNew: 'Hi' }, chats: () => [summary()], chatDetail: detail(), sendFails: 99 });
-  for (let i = 0; i < 5; i += 1) await h.greeter.tick();
-  assert.equal(h.sends().length, 3);
+  for (let i = 0; i < 120; i += 1) { await h.greeter.tick(); h.advance(1000); }
+  assert.equal(h.sends().length, 12);
+  assert.equal(h.greeter.readLog().filter((e) => /failed/.test(e.msg)).length, 4, 'the log is not flooded');
 });
 
 test('without a LiveChat token it only logs once and calls nothing', async () => {
