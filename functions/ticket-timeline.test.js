@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { initEnv } from './_lib/lark.js';
 import { resetTicketRateLimit, resetTicketReadCache } from './_lib/tickets.js';
-import { mytIso } from './_lib/ticket-timeline.js';
+import { mytIso, ticketMoments } from './_lib/ticket-timeline.js';
 import { handler as exportHandler, resetExportCache } from './qa-export.js';
 
 // Fakes only: Lark and the ticket system are one fake fetch that refuses anything but the expected reads.
@@ -96,9 +96,48 @@ test('a ticket on a case carries its times, status history, comment times and th
       { at: mytIso(iso(380)), author: 'Sorin', author_type: 'department', is_internal: null },
       { at: mytIso(iso(370)), author: '96 Alice', author_type: 'rtn_agent', is_internal: null },
     ],
-    solved_at: mytIso(iso(300)), chatId: 'CHAT1', threadId: 'THREAD1', account: 'lc1', caRecordId: 'rec1',
+    solved_at: mytIso(iso(300)), dept_solved_at: null, cs_solved_at: mytIso(iso(300)), cs_to_follow_up_at: [], void_at: null, closed_reason: 'cs_solved', chatId: 'CHAT1', threadId: 'THREAD1', account: 'lc1', caRecordId: 'rec1',
     username: 'player1', brand: 'PP96', amount: 50, has_screenshot: true, complete: true,
   }], 'and nothing else');
+});
+
+// Each step is [status code, hour]; the last one is the current status.
+const moments = (...steps) => ticketMoments(steps.map(([status_code, hour]) => ({ status_code, at: `h${hour}` })), steps.at(-1)[0]);
+test('a department Solved and CS TEAM SOLVED are separate moments', () => {
+  const none = { dept_solved_at: null, cs_solved_at: null, cs_to_follow_up_at: [], void_at: null, closed_reason: null };
+  assert.deepEqual(moments(['OPEN', 0], ['IN_PROGRESS', 1], ['PYM_SOLVED', 2], ['SOLVED', 3]), { ...none, dept_solved_at: 'h2', cs_solved_at: 'h3', closed_reason: 'cs_solved' });
+  assert.deepEqual(moments(['OPEN', 0], ['COMP_TEAM_SOLVED', 2]), { ...none, dept_solved_at: 'h2' }, 'still waiting for CS');
+  assert.equal(moments(['OPEN', 0], ['RISK_SOLVED', 2]).dept_solved_at, 'h2', 'a future department');
+  assert.deepEqual(moments(['OPEN', 0], ['SOLVED', 3]), { ...none, cs_solved_at: 'h3', closed_reason: 'cs_solved' }, 'CS closed it without a department Solved');
+  assert.equal(moments(['OPEN', 0], ['SOLVED', 1], ['PYM_SOLVED', 2]).cs_solved_at, null, 'a CS Solved before the department does not count');
+});
+
+test('a ticket solved again keeps the first department Solved and the first CS Solved after it', () => {
+  const twice = moments(['OPEN', 0], ['PYM_SOLVED', 1], ['IN_PROGRESS', 2], ['PYM_SOLVED', 3], ['SOLVED', 4], ['IN_PROGRESS', 5], ['SOLVED', 6]);
+  assert.deepEqual([twice.dept_solved_at, twice.cs_solved_at, twice.closed_reason], ['h1', 'h4', 'cs_solved']);
+  assert.equal(moments(['PYM_SOLVED', 1], ['SOLVED', 2], ['IN_PROGRESS', 3]).closed_reason, null, 'reopened');
+});
+
+test('each change to CS TO FOLLOW UP is listed; PYM TO FOLLOW UP is not', () => {
+  assert.deepEqual(moments(['OPEN', 0], ['CS_TO_FOLLOW_UP', 1], ['CS_TO_FOLLOW_UP', 2], ['IN_PROGRESS', 3], ['PYM_TO_FOLLOW_UP', 4], ['CS_TO_FOLLOW_UP', 5]).cs_to_follow_up_at, ['h1', 'h5']);
+});
+
+test('a void ticket says when and why it closed; a reopened one is not closed', () => {
+  const voided = moments(['OPEN', 0], ['X_VOID_TICKET', 2]);
+  assert.deepEqual([voided.void_at, voided.closed_reason, voided.dept_solved_at, voided.cs_solved_at], ['h2', 'void', null, null]);
+  const reopened = moments(['OPEN', 0], ['X_VOID_TICKET', 2], ['IN_PROGRESS', 3]);
+  assert.deepEqual([reopened.void_at, reopened.closed_reason], ['h2', null]);
+  assert.equal(moments(['X_VOID_TICKET', 2], ['OPEN', 3], ['X_VOID_TICKET', 4]).void_at, 'h4');
+});
+
+test('the export gives a department Solved its own time and leaves solved_at as it was', async (t) => {
+  const history = [change(50, 'PYM_SOLVED', 'SOLVED'), change(300, 'IN_PROGRESS', 'PYM_SOLVED'), change(400, 'OPEN', 'IN_PROGRESS')];
+  const w = world(t, { tickets: [ticket(1)], cases: [row(1, ref(1))], histories: { [ref(1)]: [history] } });
+  const [item] = (await w.read()).body.tickets;
+  assert.deepEqual([item.solved_at, item.dept_solved_at, item.cs_solved_at], [mytIso(iso(300)), mytIso(iso(300)), mytIso(iso(50))]);
+  const unread = world(t, { tickets: [ticket(1)], cases: [row(1, ref(1))], fail: (api) => (api.endsWith('/history') ? 500 : null) });
+  const [broken] = (await unread.read()).body.tickets;
+  assert.deepEqual([broken.complete, broken.status_history, broken.dept_solved_at, broken.cs_to_follow_up_at, broken.closed_reason], [false, null, null, null, null], 'unreadable is null, not "none"');
 });
 
 test('times are Malaysia time with +08:00, whatever the ticket system sends', () => {

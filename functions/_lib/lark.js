@@ -727,14 +727,14 @@ async function searchAllRecordsWith(token, tableId, conditions, { maxPages = 5, 
 }
 
 export function searchPage(tableId, conditions, opts = {}) { return withToken((token) => searchPageWith(token, tableId, conditions, opts)); }
-async function searchPageWith(token, tableId, conditions, { pageSize = 500, pageToken = "", automaticFields = false, fieldNames } = {}) {
+async function searchPageWith(token, tableId, conditions, { pageSize = 500, pageToken = "", automaticFields = false, fieldNames, conjunction = "and" } = {}) {
   if (!tableId) throw new Error("Missing table ID — check env vars.");
   const res = await larkFetch(
     `https://open.larksuite.com/open-apis/bitable/v1/apps/${BASE_APP_TOKEN}/tables/${tableId}/records/search?page_size=${pageSize}`
       + (pageToken ? `&page_token=${encodeURIComponent(pageToken)}` : ""),
     { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
       body: JSON.stringify({
-        filter: { conjunction: "and", conditions: conditions || [] },
+        filter: { conjunction, conditions: conditions || [] },
         ...(automaticFields ? { automatic_fields: true } : {}),
         ...(fieldNames?.length ? { field_names: fieldNames } : {}),
       }) }

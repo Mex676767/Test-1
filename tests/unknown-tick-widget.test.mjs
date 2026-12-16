@@ -140,11 +140,25 @@ test('ticking Unknown sends the case row and this chat\'s leftover rows to /unkn
   assert.deepEqual(h.calls.resolved, [['THREAD', 'Ignored']], 'an unrecorded-list entry for the chat is written off');
 });
 
+test('a tick by hand says "No ID" only when the customer gave no username, and "Non-VVIP" when a lookup said so', () => {
+  const reason = vm.runInNewContext(`${fn('unknownReason')}; unknownReason`);
+  for (const [state, expected] of [
+    [{ username: '', usernameDraft: '' }, 'No ID'], [{ username: ' ' }, 'No ID'],
+    [{ username: 'old1', lastUsernameValue: 'old1' }, 'No ID'],
+    [{ username: 'old1', lastUsernameValue: 'old1', matchedRow: {} }, ''],
+    [{ username: 'p1', generalSupportIdentity: { username: 'P1' }, matchedRow: {} }, 'Non-VVIP'],
+    [{ username: 'p1', forcedVipFor: 'p1', matchedRow: {} }, 'Non-VVIP'],
+    [{ username: 'p1', matchedRow: {} }, ''], [{ username: '', usernameDraft: 'typed' }, ''],
+    [{ username: 'p1', usernameDraft: 'p2', generalSupportIdentity: { username: 'p1' }, matchedRow: {} }, ''],
+  ]) assert.equal(reason(state), expected, JSON.stringify(state));
+  assert.match(app, /setUnknown\(unknownCheck\.dataset\.chat, unknownCheck\.checked, \{ reason: uState \? unknownReason\(uState\) : "" \}\)/);
+});
+
 test('the leftover row is also found by the link of a chat opened from the archive', async () => {
   const h = unknownHarness({ staleRecords: [{ recordId: 'rec-9', threadId: 'ARCH' }], chatUrl: 'https://my.livechatinc.com/archives/ARCH', reply: { ok: true, staleDeleted: ['rec-9'] } });
   await h.run();
   assert.deepEqual(h.calls.fetched[0][1].staleRecordIds, ['rec-9']);
-  assert.equal(h.calls.fetched[0][1].reason, undefined, 'a manual tick is "No ID" on the server');
+  assert.equal(h.calls.fetched[0][1].reason, undefined, 'no reason known: none is sent');
 });
 
 test('a claimed chat keeps its row (the server is told it is claimed); a refused removal is taken back and can be retried', async () => {

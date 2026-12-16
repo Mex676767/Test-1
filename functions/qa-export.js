@@ -4,6 +4,7 @@ import { listFields, getFieldOptionMap, searchPage, runAsBackgroundCall as runWi
 import { text, RETENTION_MS } from './_lib/case-context.js';
 import { CLAIM_FIELDS, claimWarningKey } from './_lib/claim-history.js';
 import { EXCLUSION_PREFIX, exclusionItem, mytDay } from './_lib/exclusions.js';
+import { caseRowsOf, inBatches, sameChat, searchAny } from './_lib/case-chats.js';
 import { FOLLOW_UP_PREFIX, followUpItem } from './_lib/followups.js';
 import { decodeTicketsCursor, listTickets, resetTicketTimeline } from './_lib/ticket-timeline.js';
 
@@ -95,18 +96,56 @@ export async function listExclusions(kv, q, floor) {
   const { items, next, incomplete, warnings } = await listByDay(kv, q, floor, { prefix: EXCLUSION_PREFIX, cursor: q.exclusionsCursor, itemOf: exclusionItem, label: 'Exclusion' });
   return { exclusions: items, exclusionsNext: next, exclusionsIncomplete: incomplete, warnings };
 }
+// Safety net: a chat with a case in the same range and account is not an exclusion. The cases are searched by the chats
+// on this page, because a case can be on any page of the case list.
+async function dropExcludedCases(list, q, floor) {
+  if (!list.exclusions?.length || !TABLE_CUSTOMER_APPROACHING) return list;
+  try {
+    const cases = (await caseRowsOf(list.exclusions)).filter((row) => row.createdTime >= floor && row.createdTime < q.to && (q.account === 'all' || row.account === q.account));
+    const exclusions = list.exclusions.filter((item) => !cases.some((row) => sameChat(row, item)));
+    const dropped = list.exclusions.length - exclusions.length;
+    return dropped ? { ...list, exclusions, warnings: [...list.warnings, `${dropped} exclusion(s) left out: the chat also has a case in this range.`] } : list;
+  } catch (_) {
+    return { ...list, warnings: [...list.warnings, 'Exclusions could not be compared with the cases; a chat may be in both lists.'] };
+  }
+}
 export async function listFollowUps(kv, q, floor) {
   const { items, next, incomplete, warnings } = await listByDay(kv, q, floor, { prefix: FOLLOW_UP_PREFIX, cursor: q.followUpsCursor, itemOf: followUpItem, label: 'Follow-up' });
   return { followUps: items, followUpsNext: next, followUpsIncomplete: incomplete, warnings };
 }
 const nullable = value => text(value) || null;
 function numberOrNull(value) { return value === '' || value === null || value === undefined ? null : Number.isFinite(Number(value)) ? Number(value) : null; }
-export function exportRow(record) {
+// A select cell as text, whatever shape Lark sends: "A", ["A"], [{ text }], { id, text }, { name }, { value: [...] } or a
+// bare option id, which is looked up in the column's options. An id nobody can name is counted, never returned.
+const OPTION_ID = /^opt[A-Za-z0-9]{6,}$/;
+const filled = (value) => (Array.isArray(value) ? value.some(filled) : value !== null && value !== undefined && String(value).trim() !== '');
+export function selectTexts(value, options = new Map(), unresolved = () => {}) {
+  if (value === null || value === undefined || value === '') return [];
+  if (Array.isArray(value)) return value.flatMap((item) => selectTexts(item, options, unresolved));
+  if (typeof value === 'object') {
+    const key = ['value', 'text', 'name', 'text_arr'].find((part) => filled(value[part]));
+    if (key) return selectTexts(value[key], options, unresolved);
+    if (value.id === undefined) return [];
+    const name = options.get(String(value.id));
+    if (!name) unresolved();
+    return name ? [name] : [];
+  }
+  const raw = String(value).trim();
+  if (options.has(raw)) return [options.get(raw)];
+  if (OPTION_ID.test(raw)) { unresolved(); return []; }
+  return raw ? [raw] : [];
+}
+const optionNames = (field) => new Map((field?.property?.options || []).map((option) => [String(option.id), String(option.name ?? '').trim()]).filter(([, name]) => name));
+// The column as it is named in Lark now: a stray space or other capitals must not empty it in the export.
+const sameName = (a, b) => String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
+
+export function exportRow(record, { inquiryOptions, statusOptions, unresolved } = {}) {
   const f = record.fields || {};
+  const inquiry = selectTexts(f.Inquiry, inquiryOptions, unresolved);
   return {
     recordId: record.record_id, createdTime: Number(record.created_time) || null,
     agent: nullable(f['Agent Name']), brand: nullable(f.Brand), username: nullable(f.Username),
-    inquiry: f.Inquiry == null ? null : [].concat(f.Inquiry).map(text), status: nullable(f.Status),
+    inquiry: inquiry.length || (Array.isArray(f.Inquiry) && !f.Inquiry.length) ? inquiry : null, status: selectTexts(f.Status, statusOptions, unresolved).join(', ') || null,
     releasedAmount: numberOrNull(f['Released amount']), chatId: nullable(f['Chat ID']), threadId: nullable(f['Thread ID']),
     account: nullable(f['LiveChat Account']), vipStatus: nullable(f['VIP Status']), tierAtLookup: nullable(f['Player Tier at Lookup']),
     customerGaveId: nullable(f['Customer Gave ID']), ticketIds: text(f['Ticket ID']) ? text(f['Ticket ID']).split('\n').filter(Boolean) : null,
@@ -116,6 +155,31 @@ export function exportRow(record) {
 export function exportClaim(record) {
   const f = record.fields || {};
   return { recordId: record.record_id, chatId: nullable(f['Chat ID']), threadId: nullable(f['Thread ID']), account: nullable(f['LiveChat Account']), agent: nullable(f['Agent Name']), brand: nullable(f.Brand), program: nullable(f.Program), inquiry: nullable(f.Inquiry), amount: numberOrNull(f.Amount), time: numberOrNull(f['Claim Time']), caRecordId: nullable(f['CA Record ID']) };
+}
+// The claims of every case on the page, in one search per 50 chats instead of one per case.
+// Answers a function: the claim rows of a chat and account, or null when they could not be read.
+// A batch that fails is tried once more in tens, so one bad chat does not cost fifty cases their claims; not when
+// Lark is limiting calls, which more calls would only make worse.
+const CLAIMS_PER_CASE = 100;
+const SMALL_BATCH = 10;
+async function claimsOfPage(table, rows) {
+  const chats = [...new Set(rows.map((row) => row.chatId))];
+  const found = new Map(), unread = new Set();
+  const keyOf = (account, chatId) => JSON.stringify([account, chatId]);
+  const read = async (batch) => {
+    try {
+      for (const claim of await searchAny(table, batch.map((chatId) => ({ field_name: 'Chat ID', operator: 'is', value: [chatId] })), CLAIM_FIELDS)) {
+        const key = keyOf(text(claim.fields?.['LiveChat Account']), text(claim.fields?.['Chat ID']));
+        if (!found.has(key)) found.set(key, []);
+        found.get(key).push(claim);
+      }
+    } catch (error) {
+      if (batch.length > SMALL_BATCH && !error?.rateLimited) { for (const part of inBatches(batch, SMALL_BATCH)) await read(part); }
+      else for (const chatId of batch) unread.add(chatId);
+    }
+  };
+  for (const batch of inBatches(chats)) await read(batch);
+  return (row) => (unread.has(row.chatId) ? null : found.get(keyOf(row.account, row.chatId)) || []);
 }
 const reply = (statusCode, body) => ({ statusCode, headers: { 'Cache-Control': 'no-store', ...(statusCode === 429 ? { 'Retry-After': '30' } : {}) }, body: JSON.stringify(body) });
 
@@ -138,9 +202,9 @@ export async function handler(event) {
   const kv = env.UNKNOWN_TICKS;
   try {
     const floor = Math.max(q.from, Date.now() - RETENTION_MS);
-    // Exclusion-only and follow-up-only pages are KV reads only: no Lark traffic, so no lease.
+    // Exclusion-only and follow-up-only pages are KV reads (exclusions plus a few small case searches), so no lease.
     if (!withCases && q.part !== 'tickets') {
-      const list = q.part === 'followUps' ? await listFollowUps(kv, q, floor) : await listExclusions(kv, q, floor);
+      const list = q.part === 'followUps' ? await listFollowUps(kv, q, floor) : await dropExcludedCases(await listExclusions(kv, q, floor), q, floor);
       const body = { ok: true, ...list, retentionDays: 45 };
       if (!(list.exclusionsIncomplete || list.followUpsIncomplete)) {
         if (cache.size >= 8) cache.delete(cache.keys().next().value);
@@ -167,30 +231,38 @@ export async function handler(event) {
     const names = new Set(fields.map(f => f.field_name));
     if (!fields.some(f => f.field_name === dateField && f.type === 1001)) return reply(503, { ok: false, error: 'Export needs the configured automatic Created time field.' });
     if (q.account !== 'all' && !names.has('LiveChat Account')) return reply(503, { ok: false, error: 'LiveChat Account field is missing; account-scoped export is unavailable.' });
+    const actual = new Map(CASE_FIELDS.map((name) => [name, names.has(name) ? name : fields.find((field) => sameName(field.field_name, name))?.field_name]).filter(([, name]) => name));
+    const optionsOf = (name) => optionNames(fields.find((field) => field.field_name === actual.get(name)));
+    let unresolvedOptions = 0;
+    const shapes = { inquiryOptions: optionsOf('Inquiry'), statusOptions: optionsOf('Status'), unresolved: () => { unresolvedOptions += 1; } };
     const conditions = [
       { field_name: dateField, operator: 'isGreater', value: ['ExactDate', String(floor - 86400000)] },
       { field_name: dateField, operator: 'isLess', value: ['ExactDate', String(q.to)] },
       ...(q.account === 'all' ? [] : [{ field_name: 'LiveChat Account', operator: 'is', value: [q.account] }]),
     ];
-    const page = await runWithRequestStart(() => searchPage(TABLE_CUSTOMER_APPROACHING, conditions, { pageSize: q.size, pageToken: q.cursor, automaticFields: true, fieldNames: CASE_FIELDS.filter(f => names.has(f)) }));
+    const page = await runWithRequestStart(() => searchPage(TABLE_CUSTOMER_APPROACHING, conditions, { pageSize: q.size, pageToken: q.cursor, automaticFields: true, fieldNames: [...actual.values()] }));
+    const claimTable = env.LARK_TABLE_BONUS_CLAIM_LOG;
     const rows = [];
     for (const record of page.items) {
-      const row = exportRow(record);
+      const row = exportRow({ ...record, fields: Object.fromEntries([...actual].map(([name, column]) => [name, record.fields?.[column]])) }, shapes);
       if (!row.createdTime || row.createdTime < floor || row.createdTime >= q.to || (q.account !== 'all' && row.account !== q.account)) continue;
+      rows.push(row);
+    }
+    const joinable = (row) => row.chatId && row.account && claimTable;
+    const claimsOf = await claimsOfPage(claimTable, rows.filter(joinable));
+    await Promise.all(rows.map(async (row) => {
       row.claims = [];
       row.claimsComplete = true;
       row.warnings = [];
-      if (!row.chatId || !row.account || !env.LARK_TABLE_BONUS_CLAIM_LOG) {
+      if (!joinable(row)) {
         row.claimsComplete = false;
         row.warnings.push('Claim history cannot be joined: account/chat or table configuration missing.');
       } else {
         try {
-          const claims = await runWithRequestStart(() => searchPage(env.LARK_TABLE_BONUS_CLAIM_LOG, [
-            { field_name: 'Chat ID', operator: 'is', value: [row.chatId] },
-            { field_name: 'LiveChat Account', operator: 'is', value: [row.account] },
-          ], { pageSize: 100, automaticFields: true, fieldNames: CLAIM_FIELDS }));
-          row.claims = claims.items.filter(c => Number(c.created_time) >= Date.now() - RETENTION_MS && text(c.fields?.['Chat ID']) === row.chatId && text(c.fields?.['LiveChat Account']) === row.account).map(exportClaim);
-          if (claims.next) { row.claimsComplete = false; row.warnings.push('Claim history exceeds 100 entries; totals are partial.'); }
+          const claims = claimsOf(row);
+          if (!claims) throw Error('unread');
+          row.claims = claims.slice(0, CLAIMS_PER_CASE).filter(c => Number(c.created_time) >= Date.now() - RETENTION_MS).map(exportClaim);
+          if (claims.length > CLAIMS_PER_CASE) { row.claimsComplete = false; row.warnings.push('Claim history exceeds 100 entries; totals are partial.'); }
           const issue = await kv?.get(claimWarningKey(row.account, row.recordId));
           if (issue) { row.claimsComplete = false; row.warnings.push('Claim persistence previously failed or was uncertain.'); }
         } catch (_) { row.claimsComplete = false; row.warnings.push('Claim history could not be read.'); }
@@ -200,19 +272,19 @@ export async function handler(event) {
         const program = claim.program.replace(/^undo:/, '');
         row.claimNetByProgram[program] = Math.round(((row.claimNetByProgram[program] || 0) + claim.amount) * 100) / 100;
       }
-      rows.push(row);
-    }
+    }));
     let inquiryOptions = null;
     try {
-      const optionMap = await runWithRequestStart(() => getFieldOptionMap(TABLE_CUSTOMER_APPROACHING, 'Inquiry', undefined, { fresh: true, allowStale: false }));
+      const optionMap = await runWithRequestStart(() => getFieldOptionMap(TABLE_CUSTOMER_APPROACHING, actual.get('Inquiry') || 'Inquiry', undefined, { fresh: true, allowStale: false }));
       const options = Array.from(optionMap.values()).filter(Boolean);
       if (options.length) inquiryOptions = options;
     } catch (_) { /* Keep the case export available when inquiry metadata cannot load. */ }
-    const body = { ok: true, rows, next: page.next || null, warnings: CASE_FIELDS.filter(f => !names.has(f)).map(f => `Missing field: ${f}`), retentionDays: 45,
+    const body = { ok: true, rows, next: page.next || null, warnings: CASE_FIELDS.filter(f => !actual.has(f)).map(f => `Missing field: ${f}`), retentionDays: 45,
       inquiryOptions, ...(inquiryOptions === null ? { inquiryOptionsError: true } : {}) };
+    if (unresolvedOptions) body.warnings.push(`${unresolvedOptions} Inquiry/Status option(s) could not be turned into text and were left out.`);
     if (withLists) {
       // Chats deliberately kept out of the CA table (Non-VVIP / No ID); paged separately with exclusionsCursor.
-      const { warnings, ...excl } = await listExclusions(kv, q, floor);
+      const { warnings, ...excl } = await dropExcludedCases(await listExclusions(kv, q, floor), q, floor);
       Object.assign(body, excl);
       body.warnings.push(...warnings);
       // Ticket follow-up chats need no case either; paged separately with followUpsCursor.

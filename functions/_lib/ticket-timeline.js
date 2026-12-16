@@ -165,6 +165,28 @@ function solvedAt(ticket, history) {
   if (ticket.delay?.firstSolvedAt) return mytIso(ticket.delay.firstSolvedAt);
   return history?.find((step) => /(^|_)SOLVED$/i.test(step.status_code || ''))?.at || null;
 }
+// A department's own Solved: PYM_SOLVED, COMP_TEAM_SOLVED or any later "<DEPT> SOLVED". Plain SOLVED is "CS TEAM SOLVED".
+const isDeptSolved = (code) => /^[A-Z]+_(TEAM_)?SOLVED$/i.test(code || '');
+const isStatus = (step, code) => (step?.status_code || '').toUpperCase() === code;
+// The moments SentryAI's ticket rules need, read from status_history alone (oldest first). All null when it is unreadable.
+export function ticketMoments(history, currentStatus) {
+  if (!history) return { dept_solved_at: null, cs_solved_at: null, cs_to_follow_up_at: null, void_at: null, closed_reason: null };
+  const dept = history.findIndex((step) => isDeptSolved(step.status_code));
+  const voidAt = history.findLast((step) => isStatus(step, 'X_VOID_TICKET'))?.at || null;
+  const current = clean(currentStatus).toUpperCase();
+  return {
+    // First time a department solved it: CS then has 2 hours to set CS TEAM SOLVED.
+    dept_solved_at: history[dept]?.at || null,
+    // First CS TEAM SOLVED after that; the first one at all when no department solved it.
+    cs_solved_at: history.slice(dept + 1).find((step) => isStatus(step, 'SOLVED'))?.at || null,
+    // Every change to CS TO FOLLOW UP: each one starts a 2-hour clock for CS to answer the department.
+    cs_to_follow_up_at: history.filter((step, i) => isStatus(step, 'CS_TO_FOLLOW_UP') && !isStatus(history[i - 1], 'CS_TO_FOLLOW_UP')).map((step) => step.at),
+    // When it was voided (the latest time, if it was reopened and voided again).
+    void_at: voidAt,
+    // Why it is closed now; null while it is open.
+    closed_reason: current === 'X_VOID_TICKET' && voidAt ? 'void' : current === 'SOLVED' ? 'cs_solved' : null,
+  };
+}
 function commentTimes(ticket, people) {
   const raisedInRetention = ticket.raisedBy?.id != null && String(ticket.raisedBy.id);
   const type = (author) => {
@@ -201,7 +223,7 @@ export function ticketItem(ref, { ticket = null, history = null, link = null, la
     created_at: mytIso(t.createdAt), created_by: nullable(t.raisedBy?.name),
     raised_by_department: nullable(t.raisedByDepartment?.code), department: nullable(t.currentDepartment?.code),
     category: labelOf(labels, 'query_type', f.query_type), status: labelOf(labels, 'status', f.status), status_code: nullable(f.status),
-    status_history: steps, comments, solved_at: solvedAt(t, steps),
+    status_history: steps, comments, solved_at: solvedAt(t, steps), ...ticketMoments(steps, f.status),
     chatId: where.chatId || null, threadId: where.threadId || null, account: where.account || null, caRecordId: where.caRecordId || null,
     username: nullable(f.member_id), brand: labelOf(labels, 'member_platform', f.member_platform),
     amount: f.amount == null || f.amount === '' || !Number.isFinite(Number(f.amount)) ? null : Number(f.amount),

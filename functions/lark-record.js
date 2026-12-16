@@ -1,10 +1,10 @@
 import { normalizeInquiries } from "./_lib/inquiries.js";
-import { saveCaseContext } from "./_lib/case-context.js";
+import { saveCaseContext, contextFields } from "./_lib/case-context.js";
 import { adapt } from "./_lib/adapt.js";
 import { isTrainingWrite } from "./_lib/training.js";
 import { updateRecord, TABLE_CUSTOMER_APPROACHING } from "./_lib/lark.js";
 import { readOwnershipMerged, ownedBy, parseChatLink } from "./_lib/ca-row.js";
-import { chatExclusion } from "./_lib/exclusions.js";
+import { chatExclusion, clearExclusion } from "./_lib/exclusions.js";
 import { runWithRequestStart } from "./_lib/lark.js";
 
 function extractAmount(str) {
@@ -23,6 +23,14 @@ function toEpochMs(dateStr) {
 
 // The agent's answer when they give a second free bonus on the same day (widget popup).
 const DOUBLE_BONUS_FIELD = "Agent Acknowledgment For Double Bonus";
+
+// A chat with a case row is not an exclusion. The case is already saved, so a storage problem never fails it.
+async function clearChatExclusion(env, body) {
+  if (!env?.UNKNOWN_TICKS) return;
+  const { "Chat ID": chatId, "Thread ID": threadId } = contextFields(body);
+  try { await clearExclusion(env.UNKNOWN_TICKS, { chatId, threadId }); }
+  catch (error) { console.warn("Exclusion record not cleared", String(error?.message || error).slice(0, 160)); }
+}
 
 export function handler(event) { return runWithRequestStart(() => recordHandler(event)); }
 
@@ -80,6 +88,7 @@ async function recordHandler(event) {
       var linked = await updateRecord(TABLE_CUSTOMER_APPROACHING, recordId, {
         "link": { link: chatLink, text: chatLink }
       });
+      await clearChatExclusion(event.env, body);
       const warnings = await saveCaseContext(body);
       return { statusCode: 200, body: JSON.stringify({ ok: true, record: linked, warnings }) };
     }
@@ -108,6 +117,7 @@ async function recordHandler(event) {
 
     if (doubleBonusAck) fields[DOUBLE_BONUS_FIELD] = doubleBonusAck;
     var record = await updateRecord(TABLE_CUSTOMER_APPROACHING, recordId, fields);
+    await clearChatExclusion(event.env, body);
     const warnings = await saveCaseContext(body);
     return { statusCode: 200, body: JSON.stringify({ ok: true, record: record, warnings }) };
   } catch (err) {
