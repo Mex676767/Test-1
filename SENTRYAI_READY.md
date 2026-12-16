@@ -17,7 +17,7 @@ Only new fields were added to `GET /qa-export`; existing ones keep their names, 
 | 3. X. VOID TICKET (`X_VOID_TICKET`) is closed, no follow-up deduction | `closed_reason` is `void`; `void_at` |
 | 4. A department Solved (`PYM_SOLVED`, `COMP_TEAM_SOLVED`) starts the 2 hours for CS to set CS TEAM SOLVED (`SOLVED`) | From `dept_solved_at` to `cs_solved_at`. Do not use `solved_at` for this: it can be either kind of Solved |
 | 5. A follow-up counts only in a LiveChat chat with that customer after the department Solved | A time in the follow-up's `times` later than `dept_solved_at`; `chatId`, `threadId` and `account` give the chat |
-| 6. Tickets created 12–16/12/2026 go to QA only (no auto deduction). From tickets created 17/12/2026 the 5 follow-up marks are deducted when the agent was on shift; the 2-hour clock pauses off shift | `created_at` gives the day. Agent shifts come from the HR Portal on the SentryAI side (ticket TKT-2694), not from this repository. Until that link is live, all tickets go to QA only |
+| 6. Tickets created 12–16/12/2026 go to QA only (no auto deduction). From tickets created 17/12/2026 the 5 follow-up marks are deducted when the agent was on shift; the 2-hour clock pauses off shift | `created_at` gives the day. Agent shifts come from the HR Portal on the SentryAI side, not from this repository. Until that link is live, all tickets go to QA only |
 | 7. The missed chat rule for a first response above 15 seconds is paused (16/12/2026) | None: this repository has no first-response-time logic for the audit |
 
 No roster, shift, deduction or first-response-time rule belongs in this repository.
