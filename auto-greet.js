@@ -49,13 +49,27 @@
   // share storage, and with the live connection they all hear about a chat at the same instant. So each waits a random
   // extra moment, up to this long, and then reads the chat once more: whoever is later sees the other's greeting.
   const SEND_STAGGER_MS = 600;
+  // The same agent on two computers (or two browsers): they share nothing, so both could greet. The one that finds a chat
+  // already greeted by the other waits this much longer from then on, so the other always goes first.
+  const YIELD_MS = 1800;
+  const DOUBLE_CHECK_MS = 2000;
+  const YIELD_KEY = "ca-autogreet-yield";
+  const YIELD_TTL_MS = 2 * 60 * 60_000;
   // LiveChat asked us to slow down (HTTP 429): no calls for this long.
   const RATE_LIMIT_PAUSE_MS = 10_000;
   // How long a "this page is greeting this chat" mark counts. It is renewed at every step of a greeting, so it only runs
   // out when the page that set it is gone: LiveChat reloads the widget often, also in the middle of a greeting.
   const CLAIM_TTL_MS = 8000;
   const GREETED_TTL_MS = 24 * 60 * 60_000;
+  // LiveChat refusing a greeting (4xx) is tried this often. No network, no answer or a LiveChat fault is tried longer,
+  // after 1, 2, 4 and then every 5 seconds.
   const MAX_SEND_FAILURES = 3;
+  const MAX_NETWORK_FAILURES = 12;
+  const RETRY_MAX_MS = 5000;
+  // A request without an answer counts as failed after this long. Shorter than CLAIM_TTL_MS.
+  const REQUEST_TIMEOUT_MS = 7000;
+  // Pings are answered, so a live connection this long without a word is dead even if the browser still calls it open.
+  const LIVE_SILENCE_MS = 35_000;
   // The same for every agent: the greeting goes out this long after the chat reaches them. Not adjustable.
   const SEND_DELAY_MS = 1000;
   const LOG_LIMIT = 60;
@@ -219,6 +233,12 @@
     return author?.type === "agent";
   }
 
+  // True when the chat has meanwhile gone from this agent to someone else.
+  function leftChat(chat, myIds) {
+    const me = (Array.isArray(chat?.users) ? chat.users : []).filter((user) => isMe(user, myIds));
+    return me.length > 0 && me.every((user) => user.present === false);
+  }
+
   // A chat the customer started has something from the customer in it (a message, a file, the pre-chat form). A chat an
   // agent opened (Blast reopening a chat, an agent starting one) has nothing from the customer yet: it is not greeted.
   function customerWrote(chat) {
@@ -262,7 +282,7 @@
     let pauseUntil = 0;
     let lastPollAt = 0;
     const WebSocketImpl = deps.WebSocket;
-    const live = { socket: null, token: "", state: "off", stopped: null, retryAt: 0, backoff: 0, login: 0 };
+    const live = { socket: null, token: "", state: "off", stopped: null, retryAt: 0, backoff: 0, login: 0, heardAt: 0 };
     const orgByToken = new Map();
     const orgAsked = new Set();
     const pushWork = new Set();
@@ -270,6 +290,8 @@
     const quiet = new Map();
     const inFlight = new Set();
     const sending = new Set();
+    // Chats to look at again at a given time, without waiting for the slow check the live connection allows.
+    const again = new Map();
     const settled = new Map();
     const failures = new Map();
     const warned = new Set();
@@ -334,6 +356,23 @@
       return readJson(local, key, null)?.owner === tabId;
     }
     const stillClaimed = (threadId) => readJson(local, CLAIM_PREFIX + threadId, null)?.owner === tabId;
+    // A greeting of mine that no tab of this browser sent: the widget is open on another computer or browser too.
+    function noticeOtherDevice(chat, threadId, ids) {
+      if (isGreeted(threadId) || failures.has(threadId)) return;
+      const greetId = greetIdFor(threadId, ids);
+      if ((chat?.thread?.events || []).some((event) => event?.custom_id === greetId)) writeJson(local, YIELD_KEY, now());
+    }
+    // Both may have sent at the same instant. Looked at once, a moment after greeting: the later of the two waits from now on.
+    function checkDouble(token, chatId, threadId, ids, eventId) {
+      if (!eventId || now() - Number(readJson(local, YIELD_KEY, 0)) < YIELD_TTL_MS) return;
+      setTimer(() => {
+        api(token, "get_chat", { chat_id: chatId, thread_id: threadId }).then((chat) => {
+          const greetId = greetIdFor(threadId, ids);
+          const greetings = (chat?.thread?.events || []).filter((event) => event?.custom_id === greetId);
+          if (greetings.length > 1 && greetings[0].id !== eventId) writeJson(local, YIELD_KEY, now());
+        }).catch(() => { });
+      }, DOUBLE_CHECK_MS);
+    }
     // Renews the mark; false when another page has taken the chat over meanwhile.
     function keepClaim(threadId) {
       if (!stillClaimed(threadId)) return false;
@@ -344,13 +383,20 @@
       try { if (stillClaimed(threadId)) local.removeItem(CLAIM_PREFIX + threadId); } catch (_) { }
     }
 
+    // One hanging request must not hold up a chat, or every check after it.
+    function withTimeout(work) {
+      return new Promise((resolve, reject) => {
+        work.then(resolve, reject);
+        setTimer(() => reject(new Error("no answer")), REQUEST_TIMEOUT_MS);
+      });
+    }
+
     async function api(token, name, body) {
-      const response = await fetchImpl(API + name, {
+      const [response, text] = await withTimeout(fetchImpl(API + name, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
         body: JSON.stringify(body || {}),
-      });
-      const text = await response.text();
+      }).then(async (answer) => [answer, await answer.text()]));
       let data = {};
       try { data = text ? JSON.parse(text) : {}; } catch (_) { }
       if (!response.ok || data.error) {
@@ -372,12 +418,11 @@
       }
       if (now() < identityRetryAt) return null;
       try {
-        const response = await fetchImpl("/livechat-agent-identity", {
+        const data = await withTimeout(fetchImpl("/livechat-agent-identity", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ accountKey: account, agentToken: token }),
-        });
-        const data = await response.json();
+        }).then((response) => response.json()));
         const ids = [data?.login, data?.email].map(lower).filter(Boolean);
         if (!data?.ok || !ids.length) throw new Error(data?.error || "unknown agent");
         const set = new Set(ids);
@@ -413,26 +458,30 @@
       const { chatId, threadId } = candidate;
       if (inFlight.has(threadId)) return "in-flight";
       // The page that marked it may have been reloaded: look again at the next second, not at the next slow check.
-      if (!claim(threadId)) { lastPollAt = 0; return "claimed-elsewhere"; }
+      if (!claim(threadId)) { again.set(threadId, now() + POLL_MS); return "claimed-elsewhere"; }
       inFlight.add(threadId);
       try {
         await sleep(50 + Math.floor(random() * 100));
         if (!keepClaim(threadId)) return "claimed-elsewhere";
         const chat = await api(token, "get_chat", { chat_id: chatId, thread_id: threadId });
         if (chat?.thread?.active === false) { settled.set(threadId, "closed"); return "closed"; }
+        if (leftChat(chat, myIds)) return "left";
         if (openedByAgent(chat)) {
           settled.set(threadId, "opened-by-agent");
           log(`Skipped ${chatId}: opened by an agent (Blast or by hand). Not greeted, also not if the customer replies.`, "info");
           return "opened-by-agent";
         }
         if (threadAnswered(chat, threadId, myIds)) {
+          noticeOtherDevice(chat, threadId, myIds);
           settled.set(threadId, "answered");
           log(`Skipped ${chatId}: you already replied in this chat.`, "info");
           return "answered";
         }
         if (!customerWrote(chat)) {
           // Not final: the customer's first message may simply not be in yet. tick() decides when to look again.
+          // Right after the chat started that is every second: the message may have come in during this very read.
           if (!quiet.has(threadId)) quiet.set(threadId, now());
+          if (now() - quiet.get(threadId) <= QUIET_RECHECK_MS) again.set(threadId, now() + POLL_MS);
           return "agent-opened";
         }
         const settings = getSettings();
@@ -441,7 +490,7 @@
         const status = classifyCustomer(customer);
         const arrival = classifyArrival(chat, transferReasons.get(threadId));
         const text = transferReply(settings, arrival.kind) || pickMessage(settings, status);
-        if (!text) return "no-message";
+        if (!text) { settled.set(threadId, "no-message"); return "no-message"; }
         const time = now();
         const arrived = Math.max(candidate.arrivedAt, arrivedAtFromChat(chat));
         const fresh = arrived <= time && time - arrived <= FRESH_THREAD_MS;
@@ -450,23 +499,27 @@
           await sleep(wait);
           if (!getSettings().enabled) return "disabled";
         }
-        const stagger = Math.floor(random() * SEND_STAGGER_MS);
+        const yielding = now() - Number(readJson(local, YIELD_KEY, 0)) < YIELD_TTL_MS;
+        const stagger = Math.floor(random() * SEND_STAGGER_MS) + (yielding ? YIELD_MS : 0);
         if (stagger > 0) await sleep(stagger);
         if (!keepClaim(threadId)) return "claimed-elsewhere";
         const latest = await api(token, "get_chat", { chat_id: chatId, thread_id: threadId });
         if (latest?.thread?.active === false) { settled.set(threadId, "closed"); return "closed"; }
+        if (leftChat(latest, myIds)) return "left";
         if (threadAnswered(latest, threadId, myIds)) {
+          noticeOtherDevice(latest, threadId, myIds);
           settled.set(threadId, "answered");
           log(`Skipped ${chatId}: already greeted or replied to a moment ago.`, "info");
           return "answered";
         }
         if (!keepClaim(threadId)) return "claimed-elsewhere";
         sending.add(threadId);
-        await api(token, "send_event", {
+        const sent = await api(token, "send_event", {
           chat_id: chatId,
           event: { type: "message", text, visibility: "all", custom_id: greetIdFor(threadId, myIds) },
         });
         markGreeted(threadId);
+        checkDouble(token, chatId, threadId, myIds, sent.event_id);
         settled.set(threadId, "greeted");
         const kind = status.isReturning === true ? "returning" : status.isReturning === false ? "new" : "unknown → new";
         const name = customer?.name ? ` (${customer.name})` : "";
@@ -474,11 +527,13 @@
         log(`Greeted ${chatId}${name}: ${kind} customer${status.detail ? `, ${status.detail}` : ""}.${how}`, "ok");
         return "greeted";
       } catch (error) {
-        if (error.status === 429) { pauseUntil = now() + RATE_LIMIT_PAUSE_MS; return "rate-limited"; }
+        if (error.status === 429) { pauseUntil = now() + RATE_LIMIT_PAUSE_MS; again.set(threadId, pauseUntil); return "rate-limited"; }
         const count = (failures.get(threadId) || 0) + 1;
         failures.set(threadId, count);
-        if (count >= MAX_SEND_FAILURES) settled.set(threadId, "failed");
-        log(`Greeting ${chatId} failed (${error.message})${count >= MAX_SEND_FAILURES ? " — giving up on this chat." : " — will retry."}`, "err");
+        const refused = error.status >= 400 && error.status < 500;
+        const giveUp = count >= (refused ? MAX_SEND_FAILURES : MAX_NETWORK_FAILURES);
+        if (giveUp) settled.set(threadId, "failed"); else again.set(threadId, now() + Math.min(RETRY_MAX_MS, 1000 * 2 ** (count - 1)));
+        if (giveUp || count <= MAX_SEND_FAILURES) log(`Greeting ${chatId} failed (${error.message})${giveUp ? " — giving up on this chat." : " — will retry."}`, "err");
         return "failed";
       } finally {
         inFlight.delete(threadId);
@@ -527,6 +582,8 @@
       if (settled.has(id) || isGreeted(id) || inFlight.has(id)) return;
       const time = now();
       if (!firstSeen.has(id)) firstSeen.set(id, time);
+      if (time < pauseUntil) { again.set(id, pauseUntil); return; }
+      again.delete(id);
       const work = greet({ chatId: String(chatId), threadId: id, arrivedAt: time, fromCustomer: true }, token, ids, firstSeen.get(id))
         .catch(() => "failed")
         .finally(() => pushWork.delete(work));
@@ -596,6 +653,7 @@
       live.socket = socket;
       live.token = token;
       live.state = "connecting";
+      live.heardAt = now();
       const current = () => live.socket === socket;
       socket.onopen = () => {
         if (!current()) return;
@@ -603,6 +661,7 @@
       };
       socket.onmessage = (event) => {
         if (!current()) return;
+        live.heardAt = now();
         let message;
         try { message = JSON.parse(event.data); } catch (_) { return; }
         try { onLiveMessage(message, socket, token, ids); } catch (error) { log(`Live connection error: ${error.message}`, "err"); }
@@ -618,8 +677,8 @@
     function askOrg(account, token) {
       if (orgAsked.has(token)) return;
       orgAsked.add(token);
-      fetchImpl("/livechat-agent-identity", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accountKey: account, agentToken: token }) })
-        .then((response) => response.json())
+      withTimeout(fetchImpl("/livechat-agent-identity", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accountKey: account, agentToken: token }) })
+        .then((response) => response.json()))
         .then((data) => {
           if (data?.organizationId) orgByToken.set(token, String(data.organizationId));
           else { live.token = token; stopLive("LiveChat did not give the organisation id"); }
@@ -633,6 +692,7 @@
       const record = readJson(local, liveOwnerKey(account), null);
       if (record && record.owner !== tabId && now() - Number(record.at || 0) < LIVE_OWNER_TTL_MS) { closeLive(); return record.live === true; }
       if (live.socket && live.token !== token) closeLive();
+      if (live.socket && now() - live.heardAt > LIVE_SILENCE_MS) dropLive("LiveChat stopped answering");
       if (!live.socket && live.stopped?.token !== token && now() >= live.retryAt) {
         const org = orgByToken.get(token);
         if (org) openLive(token, org, ids); else askOrg(account, token);
@@ -648,7 +708,7 @@
       try {
         if (now() < pauseUntil) return [];
         const settings = getSettings();
-        if (!settings.enabled || (!settings.messageNew.trim() && !settings.messageReturning.trim())) { closeLive(); return []; }
+        if (!settings.enabled || ![settings.messageNew, settings.messageReturning, settings.replyTransferred, settings.replyReassigned].some((text) => text.trim())) { closeLive(); return []; }
         const account = accountKey();
         const token = account && agentToken(account);
         if (!token) closeLive();
@@ -656,23 +716,26 @@
         warned.delete(`token:${account}`);
         const ids = await myIds(account, token);
         if (!ids) return [];
-        if (keepLive(settings, account, token, ids) && now() - lastPollAt < BACKUP_POLL_MS) return [];
+        const due = [...again].filter(([, when]) => when <= now()).map(([id]) => id);
+        if (keepLive(settings, account, token, ids) && !due.length && now() - lastPollAt < BACKUP_POLL_MS) return [];
         lastPollAt = now();
         let chats;
         try {
           chats = await listActiveChats(token);
         } catch (error) {
+          lastPollAt = 0;
           if (error.status === 429) pauseUntil = now() + RATE_LIMIT_PAUSE_MS;
           else if (error.status === 401) warnOnce("list-401", "LiveChat login expired. Connect LiveChat again to keep auto greeting.");
           else warnOnce(`list:${error.message}`, `Could not list chats (${error.message}).`);
           return [];
         }
         for (const key of [...warned]) if (key.startsWith("list")) warned.delete(key);
+        due.forEach((id) => again.delete(id));
         const time = now();
         const started = [];
         for (const candidate of pickCandidates(chats, ids, time)) {
           const id = candidate.threadId;
-          if (settled.has(id) || isGreeted(id) || inFlight.has(id)) continue;
+          if (settled.has(id) || isGreeted(id) || inFlight.has(id) || (failures.has(id) && again.get(id) > time)) continue;
           if (quiet.has(id) && !candidate.fromCustomer && time - quiet.get(id) > QUIET_RECHECK_MS) {
             if (quiet.get(id) > 0) {
               quiet.set(id, -1);
