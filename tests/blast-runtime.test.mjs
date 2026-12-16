@@ -56,7 +56,7 @@ test('SDK connection preserves selected Blast and queue pins its existing iframe
   const view={hidden:false,querySelector:()=>frame};
   const buttons=['customer','blast'].map(tab=>({dataset:{mainTab:tab},classList:{toggle(){}}}));
   let connect;
-  const context=vm.createContext({
+  const context=vm.createContext({renderArchivedFollowUp(){},
     activeMainTab:'blast',blastRunInProgress:false,previewMode:true,qaView:false,
     DEPARTMENT_TABS_LIVE:false,BLAST_LIVE:true,CONFIGURED_LIVECHAT_ACCOUNT:'lc2',
     mainTabAvailability:()=>({customer:true,blast:true,tickets:false,knowledge:false}),

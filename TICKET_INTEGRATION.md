@@ -220,6 +220,12 @@ So one key carries about 10 agents; beyond that claims, edits and comments start
 agent can read, open, edit and raise tickets between chats, and notifications are checked the same way. The Knowledge tab is off for everyone
 (`KNOWLEDGE_TAB_ENABLED = false` in `app.js`; set it to `true` to bring it back for Retention and Customer Service).
 
+## Follow up from an archived chat (2026-12-16)
+
+With an archived chat open, the Retention tab shows "Follow up with customer". It reopens the chat through `/ticket-followup` with the agent's own LiveChat
+login and needs no ticket; no message is sent. The reopened chat is an ordinary chat: it is logged as usual, gets no ticket comment and is not in the export's
+`followUps`. When there is a ticket, follow up from the ticket, so the chat is linked to it.
+
 ## Rollout checklist (2026-10-19)
 
 Things the installed widget depends on, all outside the code: the Lark column **Default Market** in "Livechat App Agent Logins"; an active ticket-system
