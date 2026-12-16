@@ -51,7 +51,9 @@
   const SEND_STAGGER_MS = 600;
   // LiveChat asked us to slow down (HTTP 429): no calls for this long.
   const RATE_LIMIT_PAUSE_MS = 10_000;
-  const CLAIM_TTL_MS = 60_000;
+  // How long a "this page is greeting this chat" mark counts. It is renewed at every step of a greeting, so it only runs
+  // out when the page that set it is gone: LiveChat reloads the widget often, also in the middle of a greeting.
+  const CLAIM_TTL_MS = 8000;
   const GREETED_TTL_MS = 24 * 60 * 60_000;
   const MAX_SEND_FAILURES = 3;
   // The same for every agent: the greeting goes out this long after the chat reaches them. Not adjustable.
@@ -267,6 +269,7 @@
     const transferReasons = new Map();
     const quiet = new Map();
     const inFlight = new Set();
+    const sending = new Set();
     const settled = new Map();
     const failures = new Map();
     const warned = new Set();
@@ -331,6 +334,12 @@
       return readJson(local, key, null)?.owner === tabId;
     }
     const stillClaimed = (threadId) => readJson(local, CLAIM_PREFIX + threadId, null)?.owner === tabId;
+    // Renews the mark; false when another page has taken the chat over meanwhile.
+    function keepClaim(threadId) {
+      if (!stillClaimed(threadId)) return false;
+      writeJson(local, CLAIM_PREFIX + threadId, { owner: tabId, at: now() });
+      return true;
+    }
     function release(threadId) {
       try { if (stillClaimed(threadId)) local.removeItem(CLAIM_PREFIX + threadId); } catch (_) { }
     }
@@ -403,11 +412,12 @@
     async function greet(candidate, token, myIds, seenAt) {
       const { chatId, threadId } = candidate;
       if (inFlight.has(threadId)) return "in-flight";
-      if (!claim(threadId)) return "claimed-elsewhere";
+      // The page that marked it may have been reloaded: look again at the next second, not at the next slow check.
+      if (!claim(threadId)) { lastPollAt = 0; return "claimed-elsewhere"; }
       inFlight.add(threadId);
       try {
         await sleep(50 + Math.floor(random() * 100));
-        if (!stillClaimed(threadId)) return "claimed-elsewhere";
+        if (!keepClaim(threadId)) return "claimed-elsewhere";
         const chat = await api(token, "get_chat", { chat_id: chatId, thread_id: threadId });
         if (chat?.thread?.active === false) { settled.set(threadId, "closed"); return "closed"; }
         if (openedByAgent(chat)) {
@@ -442,6 +452,7 @@
         }
         const stagger = Math.floor(random() * SEND_STAGGER_MS);
         if (stagger > 0) await sleep(stagger);
+        if (!keepClaim(threadId)) return "claimed-elsewhere";
         const latest = await api(token, "get_chat", { chat_id: chatId, thread_id: threadId });
         if (latest?.thread?.active === false) { settled.set(threadId, "closed"); return "closed"; }
         if (threadAnswered(latest, threadId, myIds)) {
@@ -449,6 +460,8 @@
           log(`Skipped ${chatId}: already greeted or replied to a moment ago.`, "info");
           return "answered";
         }
+        if (!keepClaim(threadId)) return "claimed-elsewhere";
+        sending.add(threadId);
         await api(token, "send_event", {
           chat_id: chatId,
           event: { type: "message", text, visibility: "all", custom_id: greetIdFor(threadId, myIds) },
@@ -469,6 +482,7 @@
         return "failed";
       } finally {
         inFlight.delete(threadId);
+        sending.delete(threadId);
         release(threadId);
       }
     }
@@ -686,9 +700,11 @@
       liveState: () => live.state,
       // The page is going away (LiveChat reloads the widget often): close the connection and give up the "one
       // connection per browser" mark at once, so the reloaded widget can connect immediately instead of waiting for
-      // the mark to expire.
+      // the mark to expire. The same for chats it was about to greet, so the reloaded widget greets them; one whose
+      // message is already on its way keeps its mark until it expires, so it is not greeted twice.
       shutdown() {
         closeLive();
+        for (const threadId of inFlight) if (!sending.has(threadId)) release(threadId);
         try {
           const account = accountKey();
           if (account && readJson(local, liveOwnerKey(account), null)?.owner === tabId) local.removeItem(liveOwnerKey(account));
