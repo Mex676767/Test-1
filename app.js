@@ -3003,10 +3003,13 @@ const CASE_CONTENT_KEYS = [
   "vs96FeedbackQuery1", "vs96FeedbackQuery2", "riskReloadAmount", "graceDepositAmount", "reloadDeposits", "doubleBonusAck", "birthdayCheck",
   "halloweenChoice", "halloweenDeposit", "halloweenShared", "halloweenMethod", "halloweenPostLink", "halloweenClaim",
 ];
+// Optional player feedback, picked under Inquiry and Status. Saved to the case row's Feedback / Still Deposited? columns.
+const CASE_FEEDBACK_KEYS = ["caseFeedback", "stillDeposited"];
 const CASE_KEYS = [
   ...CASE_CONTENT_KEYS,
   "caseNo", "caRecordId", "matchedRow", "otherBrandMatches", "claimSecretManual",
   "logged", "autoRecordError", "loggedSnapshot", "caLinkSaved", "caOwner",
+  ...CASE_FEEDBACK_KEYS, "feedbackTouched",
   "claimTickets",
 ];
 
@@ -3039,6 +3042,8 @@ const addingCaseFor = new Set();
 function caseContentJson(s) {
   const o = {};
   for (const k of CASE_CONTENT_KEYS) o[k] = s[k] === undefined ? null : s[k];
+  // Listed only when set, so a case logged before this feature existed does not look edited.
+  for (const k of CASE_FEEDBACK_KEYS) if (s[k]) o[k] = s[k];
   return JSON.stringify(o);
 }
 function markCaseRecorded(s) { s.loggedSnapshot = caseContentJson(s); }
@@ -3055,6 +3060,7 @@ function snapshotCase(s) {
   return o;
 }
 function loadCaseInto(s, snap) {
+  s.caseFeedback = ""; s.stillDeposited = ""; s.feedbackTouched = false;
   s.vs96FeedbackQuery1 = "";
   s.vs96FeedbackQuery2 = "";
   s.riskReloadAmount = ""; s.reloadDeposits = {}; s.doubleBonusAck = ""; s.birthdayCheck = null; resetHalloweenInput(s);
@@ -3154,6 +3160,7 @@ async function addCaseFlow(chatId) {
     s.caRecordId = caRecordId;
     s.caOwner = selectedAgent;
     s.caLinkSaved = !!(s.chatUrl || (chatDef && chatDef.link));
+    s.caseFeedback = ""; s.stillDeposited = ""; s.feedbackTouched = false;
     s.matchedRow = row;
     if (row?.pnlBirthday && !s.dob) s.dob = row.pnlBirthday;
     s.otherBrandMatches = otherBrands;
@@ -3866,6 +3873,22 @@ function renderExpiryLine(ms) {
   return `<div class="ticket-expiry ${cls}">📅 ${label}: ${escapeHtml(dateStr)} (${escapeHtml(timeStr)})</div>`;
 }
 
+const CASE_FEEDBACK_CHOICES = [["Bonus", "Bonus"], ["Turnover", "Turnover"], ["Other", "Other"]];
+const STILL_DEPOSITED_CHOICES = [["Y", "Yes"], ["N", "No"]];
+function renderCaseFeedback(chatId) {
+  const s = state[chatId];
+  if (!s) return "";
+  const row = (field, choices) => `<div class="feedback-choices">${choices.map(([value, label]) => {
+    const on = (s[field] || "") === value;
+    return `<button type="button" class="feedback-choice ${on ? "active" : ""}" data-action="setCaseFeedback" data-chat="${chatId}" data-field="${field}" data-value="${value}" aria-pressed="${on}">${label}</button>`;
+  }).join("")}</div>`;
+  return `
+      <label class="field-label">Player feedback <span class="auto-tag">optional</span></label>
+      ${row("caseFeedback", CASE_FEEDBACK_CHOICES)}
+      <label class="field-label">Still deposited? <span class="auto-tag">optional</span></label>
+      ${row("stillDeposited", STILL_DEPOSITED_CHOICES)}`;
+}
+
 function renderInquiryChips(chatId) {
   const s = state[chatId];
   if (!s.inquiry.length) return "";
@@ -4115,6 +4138,7 @@ function renderExpandedCard(chat) {
         <div class="status-box"><div class="status-chip-slot">${renderStatusChip(chat.chatId)}</div><input type="text" class="status-search" placeholder="${s.status ? "" : "Select status…"}" autocomplete="off" /><span class="inquiry-caret">▾</span></div>
         <div class="status-dropdown ${s.statusDropdownOpen ? "" : "hidden"}">${renderStatusDropdown(chat.chatId, "")}</div>
       </div>
+      <div class="case-feedback-slot">${renderCaseFeedback(chat.chatId)}</div>
       <div class="toggle-row"><label class="field-label">Telegram chat <span class="auto-tag">auto</span></label><label class="switch"><input type="checkbox" class="tg-check" data-chat="${chat.chatId}" ${s.telegram ? "checked" : ""} /><span class="slider"></span></label></div>
     </section>
 
@@ -6760,6 +6784,7 @@ function ensureChatState(chat) {
     username: "", matchedRow: undefined, otherBrandMatches: [], caRecordId: null, claimedPrograms: {},
     liveChatAccount: currentLiveChatAccount,
     vs96FeedbackQuery1: "", vs96FeedbackQuery2: "", riskReloadAmount: "", graceDepositAmount: "", reloadDeposits: {},
+    caseFeedback: "", stillDeposited: "", feedbackTouched: false,
     logs: [], caseNo: 1, loggedSnapshot: "",
     notVipResult: false, forcedVipFor: "",
     gracePeriodActivated: false,
@@ -7957,6 +7982,15 @@ chatListEl.addEventListener("click", async (e) => {
     card.querySelector(".status-dropdown").classList.add("hidden");
   }
 
+  if (btn.dataset.action === "setCaseFeedback") {
+    // Pressing the picked answer again clears it: both answers are optional.
+    const field = btn.dataset.field === "stillDeposited" ? "stillDeposited" : "caseFeedback";
+    s[field] = s[field] === btn.dataset.value ? "" : btn.dataset.value;
+    s.feedbackTouched = true;
+    const slot = card.querySelector(".case-feedback-slot");
+    if (slot) slot.innerHTML = renderCaseFeedback(chatId);
+  }
+
   if (btn.dataset.action === "clearStatus") {
     s.status = "";
     s.statusDropdownOpen = false;
@@ -8667,6 +8701,9 @@ async function resyncLoggedRecord(chatId) {
         telegram: !!s.telegram,
         vs96FeedbackQuery1: s.vs96FeedbackQuery1 || "",
         vs96FeedbackQuery2: s.vs96FeedbackQuery2 || "",
+        caseFeedback: s.caseFeedback || "",
+        stillDeposited: s.stillDeposited || "",
+        feedbackTouched: !!s.feedbackTouched,
         doubleBonusAck: s.doubleBonusAck || "",
       });
     markCaseRecorded(s);
@@ -8813,6 +8850,9 @@ async function submitRecordOnce(chatId, { auto, reason } = {}) {
         telegram: !!s.telegram,
         vs96FeedbackQuery1: s.vs96FeedbackQuery1 || "",
         vs96FeedbackQuery2: s.vs96FeedbackQuery2 || "",
+        caseFeedback: s.caseFeedback || "",
+        stillDeposited: s.stillDeposited || "",
+        feedbackTouched: !!s.feedbackTouched,
         doubleBonusAck: s.doubleBonusAck || "",
       });
     s.logged = true;

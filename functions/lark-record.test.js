@@ -53,6 +53,65 @@ test("VS96 claim requires and saves both feedback answers", async () => {
   }
 });
 
+let feedbackSerial = 0;
+async function feedbackCall(columns, extra, { failFeedbackWrite = false } = {}) {
+  // A new base per call: the field catalog is cached per base and table.
+  initEnv({ LARK_APP_ID: "fb-app", LARK_APP_SECRET: "app-secret", LARK_BASE_APP_TOKEN: `fb-base-${++feedbackSerial}`, LARK_TABLE_CUSTOMER_APPROACHING: "customer-table" });
+  const original = globalThis.fetch;
+  const writes = [];
+  globalThis.fetch = async (url, options = {}) => {
+    if (String(url).includes("tenant_access_token")) return { json: async () => ({ code: 0, tenant_access_token: "token", expire: 3600 }) };
+    if (String(url).includes("/fields")) return { json: async () => ({ code: 0, data: { items: columns.map((field_name) => ({ field_name })), has_more: false } }) };
+    if (options.method === "PUT") {
+      const fields = JSON.parse(options.body).fields;
+      if (failFeedbackWrite && "Feedback" in fields) return { json: async () => ({ code: 1254068, msg: "FieldConvFail" }) };
+      writes.push(fields);
+      return { json: async () => ({ code: 0, data: { record: { record_id: "rec-1", fields } } }) };
+    }
+    return { json: async () => ({ code: 0, data: { record: { record_id: "rec-1", fields: { "Agent Name": "Alice", Inquiry: [], Status: null } } } }) };
+  };
+  try {
+    const result = await handler({ body: JSON.stringify({ recordId: "rec-1", agentName: "Alice", brand: "VS", inquiry: ["Feedback"], status: "Solved", ...extra }) });
+    return { statusCode: result.statusCode, body: JSON.parse(result.body), writes };
+  } finally { globalThis.fetch = original; }
+}
+const FEEDBACK_COLUMNS = ["Feedback", "Still Deposited?"];
+
+test("optional feedback is saved on the case row in the same update", async () => {
+  const r = await feedbackCall(FEEDBACK_COLUMNS, { caseFeedback: "turnover", stillDeposited: "Y" });
+  assert.equal(r.statusCode, 200);
+  assert.equal(r.writes.length, 1);
+  assert.equal(r.writes[0].Feedback, "Turnover");
+  assert.equal(r.writes[0]["Still Deposited?"], "Y");
+  assert.equal(r.writes[0].Status, "Solved");
+});
+
+test("a case without feedback does not touch the feedback columns, unless the agent cleared an answer", async () => {
+  const untouched = await feedbackCall(FEEDBACK_COLUMNS, {});
+  assert.equal("Feedback" in untouched.writes[0], false);
+  assert.equal("Still Deposited?" in untouched.writes[0], false);
+  const cleared = await feedbackCall(FEEDBACK_COLUMNS, { caseFeedback: "", stillDeposited: "N", feedbackTouched: true });
+  assert.equal(cleared.writes[0].Feedback, null);
+  assert.equal(cleared.writes[0]["Still Deposited?"], "N");
+  const invalid = await feedbackCall(FEEDBACK_COLUMNS, { caseFeedback: "something else" });
+  assert.equal("Feedback" in invalid.writes[0], false);
+});
+
+test("missing or mistyped feedback columns never stop the case from being recorded", async () => {
+  const missing = await feedbackCall([], { caseFeedback: "Bonus", stillDeposited: "N" });
+  assert.equal(missing.statusCode, 200);
+  assert.equal(missing.writes.length, 1);
+  assert.equal("Feedback" in missing.writes[0], false);
+  assert.equal(missing.writes[0].Status, "Solved");
+  assert.ok(missing.body.warnings.some((warning) => /Missing Lark field: Feedback/.test(warning)));
+
+  const mistyped = await feedbackCall(FEEDBACK_COLUMNS, { caseFeedback: "Bonus" }, { failFeedbackWrite: true });
+  assert.equal(mistyped.statusCode, 200);
+  assert.equal(mistyped.writes.length, 1);
+  assert.equal("Feedback" in mistyped.writes[0], false);
+  assert.ok(mistyped.body.warnings.some((warning) => /Feedback not saved/.test(warning)));
+});
+
 async function recordCall(body, ownerOnRow) {
   initEnv({ LARK_APP_ID: "own-app", LARK_APP_SECRET: "app-secret", LARK_BASE_APP_TOKEN: "base-token", LARK_TABLE_CUSTOMER_APPROACHING: "customer-table" });
   const original = globalThis.fetch;
