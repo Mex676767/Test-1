@@ -28,6 +28,9 @@ const DOUBLE_BONUS_FIELD = "Agent Acknowledgment For Double Bonus";
 // the row's own Username, Player Tier at Lookup, created date and Agent Name, so only these two columns are new.
 export const FEEDBACK_FIELD = "Feedback";
 export const STILL_DEPOSITED_FIELD = "Still Deposited?";
+// What the agent typed when the feedback is "Other". Kept only with "Other": another answer clears it.
+export const FEEDBACK_NOTE_FIELD = "Feedback Note";
+const FEEDBACK_NOTE_MAX = 500;
 const FEEDBACK_OPTIONS = { bonus: "Bonus", turnover: "Turnover", other: "Other" };
 const STILL_DEPOSITED_OPTIONS = { y: "Y", yes: "Y", n: "N", no: "N" };
 const pick = (options, value) => options[String(value || "").trim().toLowerCase()] || "";
@@ -39,6 +42,8 @@ export function feedbackFieldsFrom(body) {
   const fields = {};
   if (feedback || body.feedbackTouched === true) fields[FEEDBACK_FIELD] = feedback || null;
   if (deposited || body.feedbackTouched === true) fields[STILL_DEPOSITED_FIELD] = deposited || null;
+  const note = feedback === "Other" ? String(body.feedbackNote ?? "").trim().slice(0, FEEDBACK_NOTE_MAX) : "";
+  if (note || body.feedbackTouched === true) fields[FEEDBACK_NOTE_FIELD] = note || null;
   return fields;
 }
 
@@ -146,7 +151,7 @@ async function recordHandler(event) {
         record = await updateRecord(TABLE_CUSTOMER_APPROACHING, recordId, { ...fields, ...feedbackFields });
       } catch (error) {
         if (error?.rateLimited || !/Field|Option|Convert/i.test(`${error?.larkMsg || ""} ${error?.message || ""}`)) throw error;
-        feedbackWarnings.push("Feedback not saved: check the Feedback and Still Deposited? columns in Lark.");
+        feedbackWarnings.push("Feedback not saved: check the Feedback, Still Deposited? and Feedback Note columns in Lark.");
       }
     }
     if (!record) record = await updateRecord(TABLE_CUSTOMER_APPROACHING, recordId, fields);

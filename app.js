@@ -1648,6 +1648,33 @@ function showTrackedArchivedChat(trackedId, profile) {
   s.expanded = true;
   renderChats(activeChats);
   setStatus("Archived chat — showing its saved card.");
+  detectTelegramOnce(trackedId);
+}
+
+// Only an open chat is polled, so a card whose chat has already closed never had its Telegram toggle filled in.
+// One check does it. It only ever switches the toggle on, and never after the agent set it by hand.
+const telegramCheckedFor = new Set();
+async function detectTelegramOnce(chatId) {
+  const s = state[chatId];
+  if (!s || previewMode || s.chatOpen || s.logged || s.telegram || s.telegramManual || telegramCheckedFor.has(chatId)) return;
+  telegramCheckedFor.add(chatId);
+  try {
+    const realChatId = s.chatUrl?.match(/\/chats\/([^/]+)\//)?.[1] || null;
+    const res = await fetch("/livechat-chat-status", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chatId, realChatId, accountKey: s.liveChatAccount || currentLiveChatAccount || undefined }),
+    });
+    const data = await res.json();
+    if (!data.ok || data.error) { telegramCheckedFor.delete(chatId); return; }
+    if (data.isTelegram !== true || s.telegram || s.telegramManual || s.logged) return;
+    s.telegram = true;
+    saveState();
+    logDiagnostic(`Auto-detected Telegram chat = true on a closed chat (thread ${chatId}).`);
+    if (activeChats[0]?.chatId === chatId) renderChats(activeChats);
+  } catch (_) {
+    telegramCheckedFor.delete(chatId);
+  }
 }
 
 let liveWidget = null;
@@ -2025,6 +2052,7 @@ function applyProfile(profile) {
   renderChats(activeChats);
   resolveBrandFromGroupId(chat.chatId, profile.chat.groupID);
   startChatStatusPolling(chat.chatId);
+  detectTelegramOnce(chat.chatId);
   if (!state[chat.chatId].caRecordId) restoreCardFromLark(chat.chatId, { customerName: chat.customerName });
 }
 
@@ -3004,7 +3032,7 @@ const CASE_CONTENT_KEYS = [
   "halloweenChoice", "halloweenDeposit", "halloweenShared", "halloweenMethod", "halloweenPostLink", "halloweenClaim",
 ];
 // Optional player feedback, picked under Inquiry and Status. Saved to the case row's Feedback / Still Deposited? columns.
-const CASE_FEEDBACK_KEYS = ["caseFeedback", "stillDeposited"];
+const CASE_FEEDBACK_KEYS = ["caseFeedback", "stillDeposited", "feedbackNote"];
 const CASE_KEYS = [
   ...CASE_CONTENT_KEYS,
   "caseNo", "caRecordId", "matchedRow", "otherBrandMatches", "claimSecretManual",
@@ -3060,7 +3088,7 @@ function snapshotCase(s) {
   return o;
 }
 function loadCaseInto(s, snap) {
-  s.caseFeedback = ""; s.stillDeposited = ""; s.feedbackTouched = false;
+  s.caseFeedback = ""; s.stillDeposited = ""; s.feedbackNote = ""; s.feedbackTouched = false;
   s.vs96FeedbackQuery1 = "";
   s.vs96FeedbackQuery2 = "";
   s.riskReloadAmount = ""; s.reloadDeposits = {}; s.doubleBonusAck = ""; s.birthdayCheck = null; resetHalloweenInput(s);
@@ -3160,7 +3188,7 @@ async function addCaseFlow(chatId) {
     s.caRecordId = caRecordId;
     s.caOwner = selectedAgent;
     s.caLinkSaved = !!(s.chatUrl || (chatDef && chatDef.link));
-    s.caseFeedback = ""; s.stillDeposited = ""; s.feedbackTouched = false;
+    s.caseFeedback = ""; s.stillDeposited = ""; s.feedbackNote = ""; s.feedbackTouched = false;
     s.matchedRow = row;
     if (row?.pnlBirthday && !s.dob) s.dob = row.pnlBirthday;
     s.otherBrandMatches = otherBrands;
@@ -3885,6 +3913,7 @@ function renderCaseFeedback(chatId) {
   return `
       <label class="field-label">Player feedback <span class="auto-tag">optional</span></label>
       ${row("caseFeedback", CASE_FEEDBACK_CHOICES)}
+      ${s.caseFeedback === "Other" ? `<textarea class="case-feedback-note" data-chat="${chatId}" maxlength="500" rows="2" placeholder="Type the player's feedback…" aria-label="Player feedback in your own words">${escapeHtml(s.feedbackNote || "")}</textarea>` : ""}
       <label class="field-label">Still deposited? <span class="auto-tag">optional</span></label>
       ${row("stillDeposited", STILL_DEPOSITED_CHOICES)}`;
 }
@@ -6784,7 +6813,7 @@ function ensureChatState(chat) {
     username: "", matchedRow: undefined, otherBrandMatches: [], caRecordId: null, claimedPrograms: {},
     liveChatAccount: currentLiveChatAccount,
     vs96FeedbackQuery1: "", vs96FeedbackQuery2: "", riskReloadAmount: "", graceDepositAmount: "", reloadDeposits: {},
-    caseFeedback: "", stillDeposited: "", feedbackTouched: false,
+    caseFeedback: "", stillDeposited: "", feedbackNote: "", feedbackTouched: false,
     logs: [], caseNo: 1, loggedSnapshot: "",
     notVipResult: false, forcedVipFor: "",
     gracePeriodActivated: false,
@@ -7989,6 +8018,7 @@ chatListEl.addEventListener("click", async (e) => {
     s.feedbackTouched = true;
     const slot = card.querySelector(".case-feedback-slot");
     if (slot) slot.innerHTML = renderCaseFeedback(chatId);
+    if (field === "caseFeedback" && s.caseFeedback === "Other") slot?.querySelector(".case-feedback-note")?.focus();
   }
 
   if (btn.dataset.action === "clearStatus") {
@@ -8119,6 +8149,15 @@ chatListEl.addEventListener("input", (e) => {
       if (matches) visible++;
     });
     menu?.querySelector(".ticket-choice-empty")?.classList.toggle("hidden", visible > 0);
+    return;
+  }
+  const feedbackNote = e.target.closest(".case-feedback-note");
+  if (feedbackNote) {
+    const s = state[feedbackNote.dataset.chat];
+    if (!s) return;
+    s.feedbackNote = feedbackNote.value.slice(0, 500);
+    s.feedbackTouched = true;
+    saveState();
     return;
   }
   const feedbackInput = e.target.closest(".vs96-feedback-input");
@@ -8703,6 +8742,7 @@ async function resyncLoggedRecord(chatId) {
         vs96FeedbackQuery2: s.vs96FeedbackQuery2 || "",
         caseFeedback: s.caseFeedback || "",
         stillDeposited: s.stillDeposited || "",
+        feedbackNote: s.caseFeedback === "Other" ? String(s.feedbackNote || "").trim() : "",
         feedbackTouched: !!s.feedbackTouched,
         doubleBonusAck: s.doubleBonusAck || "",
       });
@@ -8852,6 +8892,7 @@ async function submitRecordOnce(chatId, { auto, reason } = {}) {
         vs96FeedbackQuery2: s.vs96FeedbackQuery2 || "",
         caseFeedback: s.caseFeedback || "",
         stillDeposited: s.stillDeposited || "",
+        feedbackNote: s.caseFeedback === "Other" ? String(s.feedbackNote || "").trim() : "",
         feedbackTouched: !!s.feedbackTouched,
         doubleBonusAck: s.doubleBonusAck || "",
       });

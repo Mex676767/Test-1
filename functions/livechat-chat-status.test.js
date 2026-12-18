@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { handler, getArchiveForThread } from "./livechat-chat-status.js";
+import { handler, getArchiveForThread, detectTelegram } from "./livechat-chat-status.js";
 import { initEnv } from "./_lib/livechat.js";
 
 test("old archive lookup uses the exact thread_ids filter", async (t) => {
@@ -49,6 +49,17 @@ test("handler resolves an archive after the recent chat lookup misses", async (t
   assert.equal(body.lookup, "archive");
   assert.equal(body.isActive, false);
   assert.equal(body.isTelegram, true);
+});
+
+test("a Telegram chat is known by a session field's name or value, or by the chat's own properties", () => {
+  const customer = (session_fields) => [{ type: "agent", session_fields: [{ telegram: "x" }] }, { type: "customer", session_fields }];
+  assert.equal(detectTelegram(customer([{ "Telegram ID": "42" }])), true);
+  assert.equal(detectTelegram(customer([{ source: "Telegram" }])), true);
+  assert.equal(detectTelegram(customer([{ "Telegram ID": "" }, { page: "https://example.com" }])), false);
+  assert.equal(detectTelegram(customer([]), { source: { client_id: "abc" } }, { routing: { idle: false } }), false);
+  assert.equal(detectTelegram(customer([]), undefined, { integration: { name: "telegram-business" } }), true);
+  assert.equal(detectTelegram(undefined), false);
+  assert.equal(detectTelegram([{ type: "customer", session_fields: "odd" }]), false);
 });
 
 function twoAccountFetch(calls) {

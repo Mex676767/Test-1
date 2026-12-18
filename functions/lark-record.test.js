@@ -97,6 +97,25 @@ test("a case without feedback does not touch the feedback columns, unless the ag
   assert.equal("Feedback" in invalid.writes[0], false);
 });
 
+test("what the agent typed is saved with Other only, trimmed and capped; a missing note column loses only the note", async () => {
+  const columns = [...FEEDBACK_COLUMNS, "Feedback Note"];
+  const typed = await feedbackCall(columns, { caseFeedback: "Other", feedbackNote: "  Wants faster withdrawal  ", feedbackTouched: true });
+  assert.equal(typed.writes[0].Feedback, "Other");
+  assert.equal(typed.writes[0]["Feedback Note"], "Wants faster withdrawal");
+  const long = await feedbackCall(columns, { caseFeedback: "Other", feedbackNote: "x".repeat(900) });
+  assert.equal(long.writes[0]["Feedback Note"].length, 500);
+  const switched = await feedbackCall(columns, { caseFeedback: "Bonus", feedbackNote: "left over", feedbackTouched: true });
+  assert.equal(switched.writes[0]["Feedback Note"], null);
+  const untouched = await feedbackCall(columns, { caseFeedback: "Bonus", feedbackNote: "left over" });
+  assert.equal("Feedback Note" in untouched.writes[0], false);
+
+  const noColumn = await feedbackCall(FEEDBACK_COLUMNS, { caseFeedback: "Other", feedbackNote: "Slow game" });
+  assert.equal(noColumn.statusCode, 200);
+  assert.equal(noColumn.writes[0].Feedback, "Other");
+  assert.equal("Feedback Note" in noColumn.writes[0], false);
+  assert.ok(noColumn.body.warnings.some((warning) => /Missing Lark field: Feedback Note/.test(warning)));
+});
+
 test("missing or mistyped feedback columns never stop the case from being recorded", async () => {
   const missing = await feedbackCall([], { caseFeedback: "Bonus", stillDeposited: "N" });
   assert.equal(missing.statusCode, 200);

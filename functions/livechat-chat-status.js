@@ -48,12 +48,18 @@ async function getChatFor(pat, realChatId) {
   return data;
 }
 
-function detectTelegram(users) {
+// A Telegram chat is known by the customer's session fields (a field named after Telegram, or one whose value names it)
+// or by the chat's or conversation's own properties naming Telegram as where it came from.
+export function detectTelegram(users, ...properties) {
   const customer = (users || []).find((u) => u.type === "customer") || {};
-  const sessionFields = customer.session_fields || [];
-  return sessionFields.some((f) =>
-    Object.entries(f).some(([k, v]) => /telegram/i.test(k) && !!v)
+  const sessionFields = Array.isArray(customer.session_fields) ? customer.session_fields : [];
+  const inFields = sessionFields.some((f) =>
+    Object.entries(f || {}).some(([k, v]) => !!v && (/telegram/i.test(k) || (typeof v === "string" && /telegram/i.test(v))))
   );
+  if (inFields) return true;
+  return properties.some((item) => {
+    try { return !!item && /telegram/i.test(JSON.stringify(item)); } catch (_) { return false; }
+  });
 }
 
 export async function handler(event) {
@@ -81,7 +87,7 @@ export async function handler(event) {
             body: JSON.stringify({
               ok: true,
               isActive: typeof data.thread.active === "boolean" ? data.thread.active : null,
-              isTelegram: detectTelegram(data.users),
+              isTelegram: detectTelegram(data.users, data.properties, data.thread.properties),
               chatId: body.realChatId,
               threadId,
               chatUrl,
@@ -126,7 +132,7 @@ export async function handler(event) {
             body: JSON.stringify({
               ok: true,
               isActive: typeof archiveThread.active === "boolean" ? archiveThread.active : false,
-              isTelegram: detectTelegram(archive.users),
+              isTelegram: detectTelegram(archive.users, archive.properties, archiveThread.properties),
               chatId: archive.id,
               threadId,
               chatUrl: `https://my.livechatinc.com/chats/${archive.id}/${threadId}`,
@@ -163,7 +169,7 @@ export async function handler(event) {
       body: JSON.stringify({
         ok: true,
         isActive: typeof thread.active === "boolean" ? thread.active : null,
-        isTelegram: detectTelegram(match.users),
+        isTelegram: detectTelegram(match.users, match.properties, thread.properties),
         chatId: realChatId,
         threadId,
         chatUrl,
