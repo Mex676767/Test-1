@@ -10,6 +10,8 @@ const grab = (name) => {
   return match[0];
 };
 const source = ['reloadDepositValid', 'halloweenActionable', 'halloweenInput', 'halloweenPreviewClaimText', 'halloweenPreviewUndoText', 'claimHalloween'].map(grab).join('\n');
+// The ATL step for amounts above RM300 has its own tests (atl-approval.test.mjs); these claims are below it.
+const noAtlNeeded = async () => '';
 
 // A Day 2 card for a Tier 3 player (RM18), ready to claim without sharing.
 function widget({ verdict, preview = false }) {
@@ -22,7 +24,7 @@ function widget({ verdict, preview = false }) {
     matchedRow: { halloween: { day: 2, state: 'day2', brand: 'EZ', fullBrand: 'EZ96', tier: 'Tier 3', redPacket: 18, shareExtra: 28 } },
   };
   const context = vm.createContext({
-    state: { A: s }, previewMode: preview, BONUS_SHOWCASE_PREVIEW: false, selectedAgent: 'Aina', activeChats: [{ chatId: 'A', link: 'https://chat/1' }],
+    state: { A: s }, previewMode: preview, BONUS_SHOWCASE_PREVIEW: false, selectedAgent: 'Aina', activeChats: [{ chatId: 'A', link: 'https://chat/1' }], atlApprovalFor: noAtlNeeded,
     HALLOWEEN_INQUIRY_PREFIX: 'Halloween Day ', inquiryOptions: ['Halloween Day 2'],
     setStatus: (text, kind) => calls.status.push({ text, kind }),
     fetch: async (url, init) => {

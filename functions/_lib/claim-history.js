@@ -1,10 +1,13 @@
-import { createRecord, searchPage } from './lark.js';
+import { createRecord, listFields, searchPage } from './lark.js';
 import { RETENTION_SECONDS, RETENTION_MS, supportedFields, text } from './case-context.js';
 import { isTrainingWrite, isTrainingRecord } from './training.js';
 import { normalizeInquiries } from './inquiries.js';
 import { stableToken } from './idempotency.js';
+import { CLAIM_ATL_FIELD, atlName } from './atl.js';
 
 export const CLAIM_FIELDS = ['Chat ID', 'Thread ID', 'LiveChat Account', 'Agent Name', 'Brand', 'Program', 'Inquiry', 'Amount', 'Claim Time', 'CA Record ID'];
+// CLAIM_ATL_FIELD is deliberately not in CLAIM_FIELDS: a claim is saved with or without that column.
+export const ATL_NOT_SAVED = `Claim saved, but the ATL name was not: the Bonus Claim Log needs a text column "${CLAIM_ATL_FIELD}".`;
 export const claimWarningKey = (account, recordId) => `qa-claim-warning:${account}:${recordId}`;
 export const stableClaimToken = stableToken;
 export function claimFields(body, claim) {
@@ -37,9 +40,18 @@ export async function appendClaim(env, body, claim) {
   if (match) return { recordId: match.record_id, existing: true };
   if (existing.next) throw Error('Claim retry search is incomplete; do not risk a duplicate insert.');
   const token = await stableClaimToken(identity.map(name => fields[name]));
+  // The ATL column is optional: missing, renamed or not text, the claim is saved without the name.
+  const atl = atlName(claim.atlApprovedBy);
+  let atlSkipped = false;
+  if (atl) {
+    let column = null;
+    try { column = (await listFields(table)).find(field => field.field_name === CLAIM_ATL_FIELD); } catch (_) { }
+    if (column?.type === 1) fields[CLAIM_ATL_FIELD] = atl;
+    else atlSkipped = true;
+  }
   // Search first, and reuse Lark's idempotency token on every uncertain retry.
   const record = await createRecord(table, fields, undefined, { clientToken: token });
-  return { recordId: record.record_id };
+  return { recordId: record.record_id, ...(atlSkipped ? { atlSkipped } : {}) };
 }
 
 export async function historyForCase(env, account, recordId) {
@@ -81,9 +93,11 @@ export async function persistClaimHistory(env, body) {
     const expiration = Math.floor((createdAt + RETENTION_MS) / 1000);
     const safeBody = { eventTime: body.eventTime, caRecordId: body.caRecordId, accountKey: body.accountKey, chatId: body.chatId, threadId: body.threadId || '', agentName: body.agentName, brand: body.brand || '', username: body.username || '', remove: body.remove === true };
     if (kv) await kv.put(key, JSON.stringify({ body: safeBody, claims, createdAt }), { expiration, metadata: { createdAt } });
-    for (const claim of claims) await appendClaim(env, safeBody, claim);
+    let atlSkipped = false;
+    for (const claim of claims) atlSkipped = !!(await appendClaim(env, safeBody, claim)).atlSkipped || atlSkipped;
     if (kv) await kv.put(key, JSON.stringify({ done: true, createdAt }), { expiration, metadata: { createdAt } });
-    return [];
+    if (atlSkipped) console.warn(`Bonus Claim Log: "${CLAIM_ATL_FIELD}" text column not found; ATL name skipped.`);
+    return atlSkipped ? [ATL_NOT_SAVED] : [];
   } catch (_) {
     // No tokens, names, or claim payloads in warnings. A durable marker prevents a clean-looking export.
     try { await env.UNKNOWN_TICKS?.put(claimWarningKey(body.accountKey, body.caRecordId), 'Claim persistence failed or was uncertain.', { expirationTtl: RETENTION_SECONDS }); } catch (_) { }

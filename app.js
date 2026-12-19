@@ -451,7 +451,8 @@ function confirmDoubleFreeBonus(given) {
 // Birthday Bonus (a free bonus): shows from the day before to the day after the player's birthday (Malaysia dates;
 // date of birth from P&L Birthday, or typed by the agent). The agent attaches the ID picture and presses Check amount: /birthday-bonus creates the row in
 // the Birthday Bonus table (or reuses this year's) and reads SW - Bonus Amount. Over RM300 needs an ATL's name.
-const BIRTHDAY_ATL_LIMIT = 300;
+// QA rule for every bonus: above this amount (RM) an ATL confirms it first. Same number as functions/_lib/atl.js.
+const ATL_APPROVAL_LIMIT = 300;
 const birthdayPictures = new Map(); // chatId -> the ID picture File (kept in memory only, never in saved state)
 const BIRTHDAY_PREVIEW_STATES = [["low", "Amount RM120 · 1X"], ["deposit", "Amount RM38 · 3X"], ["high", "Amount RM350 (ATL check)"], ["given", "Already given this year"]];
 let birthdayPreviewKey = "low";
@@ -553,7 +554,7 @@ function renderBirthdayPanel(chatId, claimed) {
     : check.error ? check.error
       : check.recordId
         ? (check.amount > 0
-          ? `Bonus amount RM${check.amount}${check.bonusType ? ` · ${birthdayBonusTypeLabel(check.bonusType)}` : ""}${check.amount > BIRTHDAY_ATL_LIMIT ? " · over RM300: check with an ATL before claiming" : ""}`
+          ? `Bonus amount RM${check.amount}${check.bonusType ? ` · ${birthdayBonusTypeLabel(check.bonusType)}` : ""}${check.amount > ATL_APPROVAL_LIMIT ? " · over RM300: check with an ATL before claiming" : ""}`
           : "SW - Bonus Amount is empty or 0 for this player. Press Check amount again in a moment, or check the Birthday Bonus table.")
         : "Attach the customer's ID picture, then press Check amount.";
   const fileLine = file
@@ -622,15 +623,15 @@ async function checkBirthdayAmount(chatId) {
   saveState();
   refreshTicketSlot(chatId);
 }
-function askAtlName(amount) {
+function askAtlName(amount, what = "birthday bonus", mark = "🎂") {
   return new Promise((resolve) => {
     document.getElementById("birthdayAtlOverlay")?.remove();
     const overlay = document.createElement("div");
     overlay.id = "birthdayAtlOverlay";
     overlay.className = "claim-ticket-backdrop";
     overlay.innerHTML = `<div class="claim-ticket-card double-bonus-card" role="dialog" aria-modal="true" aria-labelledby="birthdayAtlTitle">
-      <div class="claim-ticket-head"><span class="claim-ticket-mark" aria-hidden="true">🎂</span><div><h3 id="birthdayAtlTitle">Check with an ATL first</h3>
-      <p class="claim-ticket-intro">This birthday bonus is RM${escapeHtml(String(amount))}, over RM${BIRTHDAY_ATL_LIMIT}. Confirm it with an ATL before giving it.</p></div></div>
+      <div class="claim-ticket-head"><span class="claim-ticket-mark" aria-hidden="true">${mark}</span><div><h3 id="birthdayAtlTitle">Check with an ATL first</h3>
+      <p class="claim-ticket-intro">This ${escapeHtml(what)} is RM${escapeHtml(String(amount))}, over RM${ATL_APPROVAL_LIMIT}. Confirm it with an ATL before giving it.</p></div></div>
       <label class="birthday-atl-field"><span>ATL who approved it</span><input type="text" class="input birthday-atl-input" maxlength="80" placeholder="ATL name" /></label>
       <div class="claim-ticket-actions"><button type="button" class="secondary-btn" data-birthday-atl="no">Cancel</button><button type="button" class="submit-btn" data-birthday-atl="yes" disabled>ATL approved, claim</button></div>
     </div>`;
@@ -653,6 +654,16 @@ function askAtlName(amount) {
     document.body.appendChild(overlay);
     input.focus();
   });
+}
+// QA rule: any bonus above RM300 is confirmed with an ATL before it is claimed. RM300 exactly needs no approval.
+function overAtlLimit(amount) {
+  const n = Number(String(amount ?? "").replace(/,/g, ""));
+  return Number.isFinite(n) && n > ATL_APPROVAL_LIMIT;
+}
+// Resolves to the ATL's name, "" when the amount needs no approval, or null when the agent cancels (claim nothing).
+async function atlApprovalFor(amount, label) {
+  if (!overAtlLimit(amount)) return "";
+  return askAtlName(amount, `${label} bonus`, "💰");
 }
 
 const BONUS_CARD_TONES = {
@@ -3544,6 +3555,8 @@ async function claimHalloween(chatId, btn, card) {
       return;
     }
   }
+  const atlApprovedBy = await atlApprovalFor(input.amount, "Halloween");
+  if (atlApprovedBy === null) { setStatus("Not claimed: confirm the amount with an ATL first.", "info"); return; }
   if (!(await raiseClaimTicket(chatId, "halloween", input.amount))) return;
   card = chatListEl.querySelector(`.chat-card[data-chat-id="${chatId}"]`) || card;
   btn = card.querySelector(".hw-claim") || btn;
@@ -3576,7 +3589,7 @@ async function claimHalloween(chatId, btn, card) {
   if (!s.escalation.amount) s.escalation.amount = amount;
   s.inquiry = [inquiry];
   s.status = "Given";
-  reportClaim(chatId, { program: "halloween", label: `Halloween Day ${h.day}${topup ? " top-up" : ""}`, source: (topup ? h.choice : s.halloweenChoice) || "", inquiry, amount });
+  reportClaim(chatId, { program: "halloween", label: `Halloween Day ${h.day}${topup ? " top-up" : ""}`, source: (topup ? h.choice : s.halloweenChoice) || "", inquiry, amount, ...(atlApprovedBy ? { atlApprovedBy } : {}) });
 
   card.querySelector(".ticket-slot").innerHTML = renderTickets(chatId);
   card.querySelector(".auto-fields-slot").innerHTML = renderAutoFields(chatId);
@@ -7550,6 +7563,7 @@ chatListEl.addEventListener("click", async (e) => {
       s.doubleBonusAck = givenToday ? "Yes" : "";
     }
 
+    let atlApprovedBy = "";
     if (programKey === "birthday") {
       if (!birthdayReady(s) || birthdayChecksRunning.has(chatId) || birthdayPictureRemoving.has(chatId)) {
         s.doubleBonusAck = "";
@@ -7557,7 +7571,7 @@ chatListEl.addEventListener("click", async (e) => {
         return;
       }
       const check = s.birthdayCheck;
-      if (check.amount > BIRTHDAY_ATL_LIMIT) {
+      if (check.amount > ATL_APPROVAL_LIMIT) {
         const atl = await askAtlName(check.amount);
         if (!atl) {
           s.doubleBonusAck = "";
@@ -7581,6 +7595,7 @@ chatListEl.addEventListener("click", async (e) => {
           }
         }
         s.birthdayCheck = { ...check, atl };
+        atlApprovedBy = atl;
       }
     }
 
@@ -7602,6 +7617,12 @@ chatListEl.addEventListener("click", async (e) => {
         s.status = "Activated";
       } else {
         const amount = graceClaimAmount(display) || graceTerms(display).bonus;
+        atlApprovedBy = await atlApprovalFor(amount, "Grace Period");
+        if (atlApprovedBy === null) {
+          if (FREE_BONUS_PROGRAMS.has(programKey)) s.doubleBonusAck = "";
+          setStatus("Not claimed: confirm the amount with an ATL first.", "info");
+          return;
+        }
         if (!(await raiseClaimTicket(chatId, "gracePeriod", amount))) return;
         card = chatListEl.querySelector(`.chat-card[data-chat-id="${chatId}"]`) || card;
         s.claimedPrograms.gracePeriod = true;
@@ -7611,7 +7632,7 @@ chatListEl.addEventListener("click", async (e) => {
         if (!s.claimSecretManual) s.claimSecret = true;
         s.releasedBonusAmount = amount || display;
         s.releasedAmountRaw = amount || display;
-        reportClaim(chatId, { program: "gracePeriod", label: "Grace Period", source: display, inquiry: "Grace Period", amount });
+        reportClaim(chatId, { program: "gracePeriod", label: "Grace Period", source: display, inquiry: "Grace Period", amount, ...(atlApprovedBy ? { atlApprovedBy } : {}) });
         if (!s.escalation.amount && amount) s.escalation.amount = amount;
       }
       card.querySelector(".ticket-slot").innerHTML = renderTickets(chatId);
@@ -7624,6 +7645,26 @@ chatListEl.addEventListener("click", async (e) => {
         await submitRecord(chatId, { auto: true, reason: "Grace Period claimed" });
       }
       return;
+    }
+
+    const allSources = [
+      ...allBonusPrograms().map((p) => ({ key: p.key, label: p.label, display: r[p.key] })),
+      { key: "telegram28", label: "Telegram RM28", display: r.telegram28?.status },
+      { key: "redeemCode", label: "Redeem Code", display: r.redeemCode?.status },
+      { key: "specialReload", label: "Special Reload (Ang Pao)", display: r.specialReload?.status },
+      { key: "birthday", label: "Birthday Bonus", display: s.birthdayCheck?.amount ? `RM${s.birthdayCheck.amount}` : "" },
+    ];
+    const claimedSource = allSources.find((src) => src.key === programKey);
+    const claimAmount = riskClaim?.valid ? riskClaim.formattedClaim : programHasAmount(programKey) ? extractAmountNumber(claimedSource?.display) : "";
+    // Above RM300 an ATL's name is needed before anything is written (Birthday Bonus asked for it above).
+    if (programKey !== "birthday") {
+      atlApprovedBy = await atlApprovalFor(claimAmount, claimedSource?.label || programKey);
+      if (atlApprovedBy === null) {
+        if (FREE_BONUS_PROGRAMS.has(programKey)) s.doubleBonusAck = "";
+        setStatus("Not claimed: confirm the amount with an ATL first.", "info");
+        return;
+      }
+      card = chatListEl.querySelector(`.chat-card[data-chat-id="${chatId}"]`) || card;
     }
 
     if (programKey !== "gracePeriod" && AUTO_TICKET_PROGRAMS[programKey]) {
@@ -7660,13 +7701,6 @@ chatListEl.addEventListener("click", async (e) => {
 
     s.claimedPrograms[programKey] = true;
     logCaseOrigin(chatId, `${programKey} claimed`);
-    const allSources = [
-      ...allBonusPrograms().map((p) => ({ key: p.key, label: p.label, display: r[p.key] })),
-      { key: "telegram28", label: "Telegram RM28", display: r.telegram28?.status },
-      { key: "redeemCode", label: "Redeem Code", display: r.redeemCode?.status },
-      { key: "specialReload", label: "Special Reload (Ang Pao)", display: r.specialReload?.status },
-      { key: "birthday", label: "Birthday Bonus", display: s.birthdayCheck?.amount ? `RM${s.birthdayCheck.amount}` : "" },
-    ];
     const claimedSources = allSources.filter((src) => s.claimedPrograms[src.key] && programHasAmount(src.key));
     const claimedAmount = riskClaim?.valid
       ? riskClaim.formattedClaim
@@ -7684,10 +7718,9 @@ chatListEl.addEventListener("click", async (e) => {
     }
 
     s.status = "Given";
-    const claimedSource = allSources.find((src) => src.key === programKey);
     reportClaim(chatId, {
       program: programKey, label: claimedSource?.label || programKey, source: String(claimedSource?.display ?? ""), inquiry: mappedInquiry || "",
-      amount: riskClaim?.valid ? riskClaim.formattedClaim : programHasAmount(programKey) ? extractAmountNumber(claimedSource?.display) : "",
+      amount: claimAmount, ...(atlApprovedBy ? { atlApprovedBy } : {}),
     });
 
     card.querySelector(".ticket-slot").innerHTML = renderTickets(chatId);
@@ -8465,7 +8498,10 @@ function reportClaim(chatId, claim) {
   s.lastClaimEventTime = eventTime;
   const body = { caseChatId: live ? live[1] : "", agentName: selectedAgent, username: s.username, brand: s.brand, caRecordId: s.caRecordId, accountKey: s.liveChatAccount || currentLiveChatAccount, eventTime, threadId, chatId: live ? live[1] : String(chatId), ...(claim ? { claim } : { remove: true }) };
   const send = (attempt = 0) => fetch("/claim-log", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
-    .then(response => response.json()).then(data => { if (data.warnings?.length || !data.ok) setStatus("Bonus action completed, but claim logging needs attention. Do not claim again.", "error"); })
+    .then(response => response.json()).then(data => {
+      if (data.ok && data.atlNotSaved && data.warnings?.length === 1) setStatus("Bonus claimed and logged, but the ATL name could not be saved in Lark. Tell your ATL. Do not claim again.", "error");
+      else if (data.warnings?.length || !data.ok) setStatus("Bonus action completed, but claim logging needs attention. Do not claim again.", "error");
+    })
     .catch(() => {
       if (attempt < 2) setTimeout(() => send(attempt + 1), 1000 * (attempt + 1));
       else setStatus("Claim logging response was lost. Do not claim again.", "error");
