@@ -10,13 +10,19 @@ import { IMAGE_KEY } from './_lib/ticket-images.js';
 // (followup:, followupref:) that expire by themselves, and
 // walking through those could use up the maintenance run's page budget before the keys below are reached.
 const LOG_PREFIXES = ['t:', 'claim:', 'blast-audit:', 'qa-ticket-link:', 'qa-claim-warning:', 'qa-claim-pending:'];
-async function nextLogPage(kv, cursor) {
+// Page sizes. A preview only counts, so it reads the largest pages the stores give and a whole run fits the runner's
+// page budget. Applying keeps the writes of one request bounded: every Lark row costs a re-read and a delete, and every
+// receipt (qa-ticket-link:, qa-claim-pending:) is read back, so those stay at 100; other keys are deleted only once
+// past retention, which their own expiry nearly always does first.
+const RECEIPT_PREFIXES = ['qa-ticket-link:', 'qa-claim-pending:'];
+const kvPageSize = (prefix, apply) => (!apply ? 1000 : RECEIPT_PREFIXES.includes(prefix) ? 100 : 500);
+async function nextLogPage(kv, cursor, apply = true) {
   const at = /^(\d+)\|([\s\S]*)$/.exec(String(cursor || ''));
   let index = at ? Number(at[1]) : 0;
   let inner = at ? at[2] : '';
   let keys = [];
   while (index < LOG_PREFIXES.length && !keys.length) {
-    const page = await kv.list({ prefix: LOG_PREFIXES[index], limit: 100, ...(inner ? { cursor: inner } : {}) });
+    const page = await kv.list({ prefix: LOG_PREFIXES[index], limit: kvPageSize(LOG_PREFIXES[index], apply), ...(inner ? { cursor: inner } : {}) });
     keys = page.keys;
     if (!page.list_complete && page.cursor) inner = page.cursor;
     else { index++; inner = ''; }
@@ -62,7 +68,7 @@ export async function handler(event) {
       if (!scopes.includes(kind)) continue;
       if (!table || !dateField) { warnings.push(`${kind}: table/date field missing; not deleted.`); continue; }
       // Claim event times may precede creation. Re-read and check native created_time before ANY deletion.
-      const page = await searchPage(table, [{ field_name: dateField, operator: 'isLess', value: ['ExactDate', String(cutoff + 86400000)] }], { pageSize: 100, pageToken: String(body.cursor?.[kind] || ''), automaticFields: true, fieldNames: kind === 'cases' ? ['Username'] : ['CA Record ID'] });
+      const page = await searchPage(table, [{ field_name: dateField, operator: 'isLess', value: ['ExactDate', String(cutoff + 86400000)] }], { pageSize: apply ? 100 : 500, pageToken: String(body.cursor?.[kind] || ''), automaticFields: true, fieldNames: kind === 'cases' ? ['Username'] : ['CA Record ID'] });
       next[kind] = page.next || null;
       for (const item of page.items) {
         if (!expiredRecord(item, now) || isTrainingRecord(text(item.fields?.['CA Record ID'])) || isTrainingWrite({ recordId: item.record_id, username: text(item.fields?.Username) })) continue;
@@ -78,7 +84,7 @@ export async function handler(event) {
     for (const [name, kv] of stores) {
       if (!scopes.includes(name)) continue;
       if (!kv || (name === 'blast' && kv === env.UNKNOWN_TICKS)) continue;
-      const page = await nextLogPage(kv, body.cursor?.[name]);
+      const page = await nextLogPage(kv, body.cursor?.[name], apply);
       next[name] = page.next;
       for (const key of page.keys) {
         if (!LOG_PREFIXES.some(prefix => key.name.startsWith(prefix))) continue;
@@ -110,7 +116,7 @@ export async function handler(event) {
       }
     }
     if (scopes.includes('images') && env.TICKET_IMAGES) {
-      const page = await env.TICKET_IMAGES.list({ prefix: 'tickets/', limit: 100, ...(body.cursor?.images ? { cursor: body.cursor.images } : {}) });
+      const page = await env.TICKET_IMAGES.list({ prefix: 'tickets/', limit: apply ? 100 : 1000, ...(body.cursor?.images ? { cursor: body.cursor.images } : {}) });
       next.images = page.truncated ? page.cursor : null;
       eligible.images = 0; deleted.images = 0;
       for (const object of page.objects) {

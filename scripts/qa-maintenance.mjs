@@ -2,14 +2,17 @@
 // Run every day at 04:00 Malaysia time by .github/workflows/retention-cleanup.yml.
 // Credentials and the app origin come only from the scheduler environment.
 import { pathToFileURL } from 'node:url';
-export async function maintain({ origin, key, apply = false, fetcher = fetch, maxPages = 100, pause = ms => new Promise(r => setTimeout(r, ms)) }) {
+// A run that reaches its page budget is not an error: it reports what it counted or deleted and which scopes are
+// unfinished. Deleted Lark rows are gone, so the next day's run carries on from there.
+export async function maintain({ origin, key, apply = false, fetcher = fetch, maxPages = 300, pause = ms => new Promise(r => setTimeout(r, ms)) }) {
   if (!origin || !key) throw Error('QA_APP_BASE_URL and SCAN_KEY are required.');
   const url = new URL('/qa-retention', origin);
   if (url.protocol !== 'https:' && url.hostname !== '127.0.0.1' && url.hostname !== 'localhost') throw Error('Use HTTPS for maintenance.');
   let scopes = ['cases', 'claims', 'logs', 'blast', 'images'];
   let cursor = {};
   const counts = {};
-  for (let page = 0; page < maxPages && scopes.length; page++) {
+  let pages = 0;
+  for (; pages < maxPages && scopes.length; pages++) {
     const response = await fetcher(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-scan-key': key }, body: JSON.stringify({ apply, scopes, cursor }), signal: AbortSignal.timeout(120000) });
     if (!response.ok) throw Error(`Maintenance stopped with HTTP ${response.status}.`);
     const data = await response.json();
@@ -20,11 +23,15 @@ export async function maintain({ origin, key, apply = false, fetcher = fetch, ma
     scopes = scopes.filter(name => cursor[name]);
     if (scopes.length) await pause(1000);
   }
-  if (scopes.length) throw Error('Maintenance page budget reached; continue in the next scheduled run.');
-  return { dryRun: !apply, counts };
+  return { dryRun: !apply, counts, pages, unfinished: scopes };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  try { console.log(JSON.stringify(await maintain({ origin: process.env.QA_APP_BASE_URL, key: process.env.SCAN_KEY, apply: process.argv.includes('--apply') }))); }
+  try {
+    const result = await maintain({ origin: process.env.QA_APP_BASE_URL, key: process.env.SCAN_KEY, apply: process.argv.includes('--apply') });
+    console.log(JSON.stringify(result));
+    // Shown as a warning on the GitHub Actions run; the counts above are for the part that was covered.
+    if (result.unfinished.length) console.log(`::warning::Cleanup page budget reached after ${result.pages} pages; not finished: ${result.unfinished.join(', ')}. ${result.dryRun ? 'The counts are partial.' : 'The next run continues.'}`);
+  }
   catch (error) { console.error(error.message); process.exitCode = 1; }
 }
