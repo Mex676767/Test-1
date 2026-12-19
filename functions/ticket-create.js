@@ -105,7 +105,7 @@ export async function handler(event) {
     try {
       const data = await ticketRequest(event.env, "/tickets", { method: "POST", body: requestBody });
       if (onBehalfEmail && acting.source === "entered") {
-        const save = rememberTicketEmail(acting.agentLogin.accountKey, acting.agentLogin.login, onBehalfEmail);
+        const save = rememberTicketEmail(acting.agentLogin.accountKey, acting.agentLogin.login, onBehalfEmail, event.env);
         if (event.waitUntil) event.waitUntil(save); else await save;
       }
       let warning = '';

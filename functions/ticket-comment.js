@@ -90,7 +90,7 @@ export async function handler(event) {
     try {
       const data = await ticketRequest(event.env, `/tickets/${encodeURIComponent(ref)}/comments`, { method: "POST", body: requestBody });
       if (email && acting.source === "entered") {
-        const save = rememberTicketEmail(acting.agentLogin.accountKey, acting.agentLogin.login, email);
+        const save = rememberTicketEmail(acting.agentLogin.accountKey, acting.agentLogin.login, email, event.env);
         if (event.waitUntil) event.waitUntil(save); else await save;
       }
       if (followUp) {

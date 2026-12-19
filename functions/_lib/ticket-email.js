@@ -39,16 +39,34 @@ export async function ticketEmailFor(accountKey, login, liveChatEmail = "") {
   }
 }
 
-export async function rememberTicketEmail(accountKey, login, email) {
+// The email an agent typed in, kept on the server for their LiveChat login. It is what the agent is not asked for
+// again in another browser when the Agent Logins table could not take it (no row for the login, no Ticket Email column).
+const savedKey = (accountKey, login) => `ticket-email:${accountKey}:${clean(login).toLowerCase()}`;
+
+export async function savedTicketEmail(env, accountKey, login) {
+  try {
+    const value = clean(await env?.UNKNOWN_TICKS?.get(savedKey(accountKey, login))).toLowerCase();
+    return looksLikeEmail(value) ? value : "";
+  } catch (_) {
+    return "";
+  }
+}
+
+export async function rememberTicketEmail(accountKey, login, email, env) {
   const value = clean(email).toLowerCase();
-  if (!TABLE_AGENT_LOGINS || !looksLikeEmail(value)) return false;
+  if (!looksLikeEmail(value)) return false;
+  let kept = false;
+  try {
+    if (env?.UNKNOWN_TICKS && accountKey && clean(login)) { await env.UNKNOWN_TICKS.put(savedKey(accountKey, login), value); kept = true; }
+  } catch (_) { }
+  if (!TABLE_AGENT_LOGINS) return kept;
   try {
     const rows = parseTicketEmailRows(await listRecords(TABLE_AGENT_LOGINS, 500, { force: true }));
     const set = setEmailOf(rows, accountKey, login);
-    if (set.email || !set.own?.recordId) return false;
+    if (set.email || !set.own?.recordId) return kept;
     await updateRecord(TABLE_AGENT_LOGINS, set.own.recordId, { [F.ticketEmail]: value });
     return true;
   } catch (_) {
-    return false;
+    return kept;
   }
 }

@@ -65,7 +65,7 @@ export async function handler(event) {
       });
       resetTicketReadCache();
       if (email && acting.source === "entered") {
-        const save = rememberTicketEmail(acting.agentLogin.accountKey, acting.agentLogin.login, email);
+        const save = rememberTicketEmail(acting.agentLogin.accountKey, acting.agentLogin.login, email, event.env);
         if (event.waitUntil) event.waitUntil(save); else await save;
       }
       const visible = data.visible !== false && Boolean(data.ticket);
