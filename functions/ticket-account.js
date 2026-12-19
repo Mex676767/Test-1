@@ -42,7 +42,7 @@ export async function handler(event) {
     const adminSet = source === "ticket-email" || source === "same-agent";
     const status = entry.raw === "noAccount" ? (adminSet ? "adminEmailInvalid" : "notFound") : entry.raw;
     if (status === "found" && source === "entered") {
-      const save = rememberTicketEmail(acting.agentLogin.accountKey, acting.agentLogin.login, email);
+      const save = rememberTicketEmail(acting.agentLogin.accountKey, acting.agentLogin.login, email, event.env);
       if (event.waitUntil) event.waitUntil(save); else await save;
     }
     return json(200, { ok: true, enabled: true, status, email, source, ...(status !== "found" && entry.detail ? { detail: entry.detail } : {}) });

@@ -1,6 +1,6 @@
 import { LIVECHAT_ACCOUNTS } from "./livechat.js";
 import { identifyAgent } from "./livechat-identity.js";
-import { looksLikeEmail, ticketEmailFor } from "./ticket-email.js";
+import { looksLikeEmail, savedTicketEmail, ticketEmailFor } from "./ticket-email.js";
 import { json } from "./tickets.js";
 
 export const flag = (value) => ["1", "true", "on", "yes"].includes(String(value ?? "").trim().toLowerCase());
@@ -26,7 +26,10 @@ export async function actingAs(env, author, { resolveEmail = true } = {}) {
   const entered = String(author.ticketEmail || "").trim().toLowerCase();
   if (picked.via !== "livechat") { out.email = picked.email; out.source = picked.via; }
   else if (looksLikeEmail(entered)) { out.email = entered; out.source = "entered"; }
-  else { out.email = picked.email; out.source = "livechat"; }
+  else {
+    const saved = await savedTicketEmail(env, account.key, who.login);
+    if (saved) { out.email = saved; out.source = "saved"; } else { out.email = picked.email; out.source = "livechat"; }
+  }
   return out;
 }
 

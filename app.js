@@ -6310,7 +6310,7 @@ function renderTicketAccountLine(chatId, { always = false } = {}) {
   const enter = `<button type="button" class="ticket-inbox-text-button" data-action="enterTicketEmail" data-chat="${escapeHtml(chatId)}">Enter your ticket email</button>`;
   const who = a.email ? `<strong>${escapeHtml(a.email)}</strong>` : "";
   const said = a.detail ? `<br><span>The ticket system said: "${escapeHtml(a.detail)}"</span>` : "";
-  const origin = ({ livechat: "from your LiveChat email", "ticket-email": "your saved Ticket Email", "same-agent": "your saved Ticket Email", entered: "the email you entered" })[a.source];
+  const origin = ({ livechat: "from your LiveChat email", "ticket-email": "your saved Ticket Email", "same-agent": "your saved Ticket Email", entered: "the email you entered", saved: "the email you entered before" })[a.source];
   if (a.checking) return line("checking", "Checking your ticket account…");
   switch (a.status) {
     case "found": return always || a.shownUntil > Date.now() ? line("ok", `✓ Ticket account found: ${who}${origin ? ` <span>(${origin})</span>` : ""}`) : "";

@@ -112,3 +112,38 @@ test("every wording of 'there is no usable ticket account for that email' is rec
   assert.equal(isOnBehalfRefusal(refusal("Status: Closed is not one of the choices")), false, "an ordinary validation error is not one");
   assert.equal(isOnBehalfRefusal(refusal("Rate limit exceeded", 429)), false);
 });
+
+test("an email the agent typed is kept on the server for their LiveChat login, so another browser is not asked again", async () => {
+  resetTicketAccountCache(); resetTicketRateLimit();
+  const store = new Map();
+  const env = { ...onEnv, UNKNOWN_TICKS: { get: async (key) => store.get(key) ?? null, put: async (key, value) => { store.set(key, value); } } };
+  const net = network({ markets: [noAccount()] });
+  try {
+    assert.equal((await check(env)).body.status, "notFound", "the LiveChat email has no ticket account");
+    assert.equal(store.size, 0, "nothing is kept until an email is known to work");
+    const typed = await check(env, { author: { ...author, ticketEmail: "Alice.Work@Tickets.com" } });
+    assert.deepEqual([typed.body.status, typed.body.email, typed.body.source], ["found", "alice.work@tickets.com", "entered"]);
+    assert.deepEqual([...store], [["ticket-email:lc1:uuid-alice", "alice.work@tickets.com"]]);
+    // Another browser: nothing typed, nothing in its own storage.
+    const other = await check(env);
+    assert.deepEqual([other.body.status, other.body.email, other.body.source], ["found", "alice.work@tickets.com", "saved"]);
+    // A newly typed email still wins, so a wrong saved one can be corrected.
+    const corrected = await check(env, { author: { ...author, ticketEmail: "alice.new@tickets.com" } });
+    assert.deepEqual([corrected.body.email, corrected.body.source], ["alice.new@tickets.com", "entered"]);
+    assert.equal(store.get("ticket-email:lc1:uuid-alice"), "alice.new@tickets.com");
+  } finally { net.restore(); }
+});
+
+test("a saved email that stopped working asks the agent again; a store that fails changes nothing", async () => {
+  resetTicketAccountCache(); resetTicketRateLimit();
+  const store = new Map([["ticket-email:lc1:uuid-alice", "gone@tickets.com"]]);
+  const env = { ...onEnv, UNKNOWN_TICKS: { get: async (key) => store.get(key) ?? null, put: async () => {} } };
+  const net = network({ markets: [noAccount()] });
+  try {
+    const out = await check(env);
+    assert.deepEqual([out.body.status, out.body.email, out.body.source], ["notFound", "gone@tickets.com", "saved"]);
+    resetTicketAccountCache();
+    const broken = { ...onEnv, UNKNOWN_TICKS: { get: async () => { throw new Error("KV down"); }, put: async () => { throw new Error("KV down"); } } };
+    assert.deepEqual([(await check(broken)).body.email, (await check(broken, { author: { ...author, ticketEmail: "a@b.co" } })).body.status], ["alice@x.com", "found"]);
+  } finally { net.restore(); }
+});
