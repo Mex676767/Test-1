@@ -56,7 +56,8 @@ test("a failed blank-row lookup never creates a replacement row, and the bonus r
     const body = options.body ? JSON.parse(options.body) : {};
     calls.push({ url: text, method: options.method || "GET", body });
     if (text.includes("customer-table") && text.endsWith("/records")) return json({ code: 0, data: { record: { record_id: "rec-new" } } });
-    if (text.includes("customer-table") && (body.filter?.conditions || []).some((c) => c.field_name === "Inquiry")) {
+    // Both the player's rows (where the check normally comes from) and the dedicated blank-row search fail.
+    if (text.includes("customer-table") && text.includes("/records/search")) {
       return json({ code: 1254290, msg: "TooManyRequest" }, 429);
     }
     return json({ code: 0, data: { items: [], has_more: false } });
@@ -204,7 +205,7 @@ test("the blank-case lookup is projected to the columns it re-checks, and still 
     if (isToken(text)) return json({ code: 0, tenant_access_token: "t", expire: 3600 });
     const body = options.body ? JSON.parse(options.body) : {};
     if (text.includes("customer-table") && text.endsWith("/records") && options.method === "POST") { creates.push(body); return json({ code: 0, data: { record: { record_id: "rec-new" } } }); }
-    if (text.includes("customer-table") && (body.filter?.conditions || []).some((c) => c.field_name === "Inquiry")) {
+    if (text.includes("customer-table") && text.includes("/records/search")) {
       caSearchBody = body;
       return json({ code: 0, data: { items: [{
         record_id: "rec-blank", created_time: 1,

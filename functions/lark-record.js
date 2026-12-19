@@ -55,6 +55,22 @@ async function clearChatExclusion(env, body) {
   catch (error) { console.warn("Exclusion record not cleared", String(error?.message || error).slice(0, 160)); }
 }
 
+const optionalFieldProblem = (error) => !error?.rateLimited && /Field|Option|Convert/i.test(`${error?.larkMsg || ""} ${error?.message || ""}`);
+// The chat's ids (Chat ID, Thread ID, LiveChat Account) travel in the same update as the save itself, instead of a read of
+// the row and a second update afterwards. Only when this agent is known to own the row; anything else keeps the old path.
+async function inlineContext(body, ownerKnown, warnings) {
+  if (!ownerKnown || !body.agentName) return null;
+  const wanted = contextFields(body);
+  if (!Object.keys(wanted).length) return {};
+  const found = [];
+  const available = await supportedFields(TABLE_CUSTOMER_APPROACHING, wanted, found);
+  // No field catalog: the old path reports that itself.
+  if (!Object.keys(available).length && found.some((warning) => /catalog unavailable/i.test(warning))) return null;
+  for (const warning of found) console.warn(warning);
+  warnings.push(...found);
+  return available;
+}
+
 export function handler(event) { return runWithRequestStart(() => recordHandler(event)); }
 
 async function recordHandler(event) {
@@ -108,12 +124,17 @@ async function recordHandler(event) {
       if (!recordId || !chatLink) {
         return { statusCode: 400, body: JSON.stringify({ ok: false, error: "recordId and chatLink are required" }) };
       }
-      var linked = await updateRecord(TABLE_CUSTOMER_APPROACHING, recordId, {
-        "link": { link: chatLink, text: chatLink }
-      });
-      await clearChatExclusion(event.env, body);
-      const warnings = await saveCaseContext(body);
-      return { statusCode: 200, body: JSON.stringify({ ok: true, record: linked, warnings }) };
+      const linkFields = { "link": { link: chatLink, text: chatLink } };
+      const linkWarnings = [];
+      let linkContext = await inlineContext(body, !!ownership.owner && ownership.owner === String(body.agentName || "").trim(), linkWarnings);
+      var linked;
+      if (linkContext && Object.keys(linkContext).length) {
+        try { linked = await updateRecord(TABLE_CUSTOMER_APPROACHING, recordId, { ...linkFields, ...linkContext }); }
+        catch (error) { if (!optionalFieldProblem(error)) throw error; linkContext = null; linkWarnings.length = 0; }
+      }
+      if (!linked) linked = await updateRecord(TABLE_CUSTOMER_APPROACHING, recordId, linkFields);
+      const [, laterWarnings] = await Promise.all([clearChatExclusion(event.env, body), linkContext ? [] : saveCaseContext(body)]);
+      return { statusCode: 200, body: JSON.stringify({ ok: true, record: linked, warnings: [...linkWarnings, ...laterWarnings] }) };
     }
 
     if (!recordId || !inquiry || !inquiry.length || !status) {
@@ -145,19 +166,26 @@ async function recordHandler(event) {
     const feedbackFields = Object.keys(wantedFeedback).length
       ? await supportedFields(TABLE_CUSTOMER_APPROACHING, wantedFeedback, feedbackWarnings)
       : {};
+    // This save writes Agent Name itself, so the row is this agent's once it lands.
+    const contextWarnings = [];
+    let context = await inlineContext(body, true, contextWarnings);
+    const hasFeedback = Object.keys(feedbackFields).length > 0;
     var record;
-    if (Object.keys(feedbackFields).length) {
+    if (hasFeedback || (context && Object.keys(context).length)) {
       try {
-        record = await updateRecord(TABLE_CUSTOMER_APPROACHING, recordId, { ...fields, ...feedbackFields });
+        record = await updateRecord(TABLE_CUSTOMER_APPROACHING, recordId, { ...fields, ...feedbackFields, ...(context || {}) });
       } catch (error) {
-        if (error?.rateLimited || !/Field|Option|Convert/i.test(`${error?.larkMsg || ""} ${error?.message || ""}`)) throw error;
-        feedbackWarnings.push("Feedback not saved: check the Feedback, Still Deposited? and Feedback Note columns in Lark.");
+        if (!optionalFieldProblem(error)) throw error;
+        // One of the optional columns was refused: the case itself is saved without them, and the chat ids go the old way.
+        if (hasFeedback) feedbackWarnings.push("Feedback not saved: check the Feedback, Still Deposited? and Feedback Note columns in Lark.");
+        context = null;
+        contextWarnings.length = 0;
       }
     }
     if (!record) record = await updateRecord(TABLE_CUSTOMER_APPROACHING, recordId, fields);
     for (const warning of feedbackWarnings) console.warn(warning);
-    await clearChatExclusion(event.env, body);
-    const warnings = [...feedbackWarnings, ...(await saveCaseContext(body))];
+    const [, laterWarnings] = await Promise.all([clearChatExclusion(event.env, body), context ? [] : saveCaseContext(body)]);
+    const warnings = [...feedbackWarnings, ...contextWarnings, ...laterWarnings];
     return { statusCode: 200, body: JSON.stringify({ ok: true, record: record, warnings }) };
   } catch (err) {
     // The row of a confirmed Non-VVIP / no-ID chat was removed on purpose (kept only as a KV exclusion): a widget that

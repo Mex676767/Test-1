@@ -39,7 +39,9 @@ export async function supportedFields(table, fields, warnings = []) {
   }
 }
 
-export async function saveCaseContext(body, { snapshot, customerGaveId, ticketLine } = {}) {
+// `prior`: the row's current fields when the caller already knows them (a row it created in this request), so the
+// row is not read again and the snapshot and the chat details go out as ONE update instead of a read and two updates.
+export async function saveCaseContext(body, { snapshot, customerGaveId, ticketLine, prior: known } = {}) {
   const warnings = [];
   if (body.readOnly || body.preview || isTrainingWrite(body) || isTrainingRecord(body.caRecordId)) return warnings;
   const id = body.recordId || body.caRecordId;
@@ -51,7 +53,7 @@ export async function saveCaseContext(body, { snapshot, customerGaveId, ticketLi
       for (const warning of warnings) console.warn(warning);
       return warnings;
     }
-    const record = await getRecord(TABLE_CUSTOMER_APPROACHING, id);
+    const record = known ? { fields: known } : await getRecord(TABLE_CUSTOMER_APPROACHING, id);
     if (isTrainingWrite({ username: text(record.fields?.Username), recordId: id })) return warnings;
     const prior = record.fields || {};
     if (!body.agentName || text(prior['Agent Name']) !== body.agentName.trim()) {
@@ -59,16 +61,18 @@ export async function saveCaseContext(body, { snapshot, customerGaveId, ticketLi
     }
     const fields = contextFields(body);
     // A nonblank status is the snapshot marker, including Unknown.
+    let frozen = null;
     if (snapshot && !text(prior['VIP Status']) && 'VIP Status' in available) {
-      const frozen = { 'VIP Status': snapshot.status };
+      frozen = { 'VIP Status': snapshot.status };
       if ('Player Tier at Lookup' in available && !text(prior['Player Tier at Lookup'])) frozen['Player Tier at Lookup'] = snapshot.tier || '';
       // Concurrent first lookups share an idempotency key; snapshots bypass update batching.
-      await updateRecord(TABLE_CUSTOMER_APPROACHING, id, frozen, undefined, { clientToken: await stableToken(['lookup-snapshot', TABLE_CUSTOMER_APPROACHING, id]) });
+      if (!known) await updateRecord(TABLE_CUSTOMER_APPROACHING, id, frozen, undefined, { clientToken: await stableToken(['lookup-snapshot', TABLE_CUSTOMER_APPROACHING, id]) });
     }
     if (customerGaveId === 'Yes' || customerGaveId === 'No') fields['Customer Gave ID'] = customerGaveId;
     if (ticketLine) fields['Ticket ID'] = [...new Set([...text(prior['Ticket ID']).split('\n').filter(Boolean), ticketLine])].join('\n');
     const safe = Object.fromEntries(Object.entries(fields).filter(([name, value]) => name in available && text(prior[name]) !== String(value)));
-    if (Object.keys(safe).length) await updateRecord(TABLE_CUSTOMER_APPROACHING, id, safe);
+    if (known && frozen) await updateRecord(TABLE_CUSTOMER_APPROACHING, id, { ...frozen, ...safe }, undefined, { clientToken: await stableToken(['lookup-snapshot', TABLE_CUSTOMER_APPROACHING, id]) });
+    else if (Object.keys(safe).length) await updateRecord(TABLE_CUSTOMER_APPROACHING, id, safe);
   } catch (_) { warnings.push('Additional case logging could not be saved.'); }
   for (const warning of warnings) console.warn(warning);
   return warnings;

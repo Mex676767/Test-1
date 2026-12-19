@@ -63,13 +63,15 @@ export async function handler(event) {
       return ticketGet(event.env, withOnBehalf(`/tickets?${query}`, reading.email), { ttlMs: LIST_TTL_MS, fresh });
     };
     if (who && (narrowing.length || q)) {
-      const raised = await read([`createdBy|is|${who}`, ...narrowing]);
-      let assigned = null;
-      try {
-        assigned = await read([`assignee|is|${who}`, ...narrowing]);
-      } catch (err) {
+      // Both reads at once; a failure of the first is still the one reported.
+      const raisedP = read([`createdBy|is|${who}`, ...narrowing]);
+      const assignedP = read([`assignee|is|${who}`, ...narrowing]).catch((err) => {
         if (Number(err.statusCode) !== 400 || isOnBehalfRefusal(err)) throw err;
-      }
+        return null;
+      });
+      assignedP.catch(() => { });
+      const raised = await raisedP;
+      const assigned = await assignedP;
       const byRef = new Map();
       for (const ticket of [...(raised.tickets || []), ...(assigned?.tickets || [])]) if (!byRef.has(ticket.ref)) byRef.set(ticket.ref, ticket);
       const merged = [...byRef.values()].sort((a, b) => String(b[orderKey] || "").localeCompare(String(a[orderKey] || ""))).slice(0, size);

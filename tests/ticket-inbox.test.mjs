@@ -31,9 +31,9 @@ function widget() {
     escapeHtml: value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;'),
     fetch: async url => { requests.push(url); return { json: async () => ({ ok: true, tickets: [], total: 0 }) }; },
     localStorage: { items: new Map(), getItem(key) { return this.items.has(key) ? this.items.get(key) : null; }, setItem(key, value) { this.items.set(key, String(value)); } },
-    TICKET_PIN_LIMIT: 10, ticketPinUndo: null, ticketPinUndoTimer: null, setTimeout: () => 0, clearTimeout: () => {}, JSON,
+    selectedAgent: '', TICKET_PIN_LIMIT: 10, ticketPinUndo: null, ticketPinUndoTimer: null, setTimeout: () => 0, clearTimeout: () => {}, JSON,
   });
-  vm.runInContext(['ticketPinKey', 'ticketPinLoad', 'ticketPinSave', 'ticketPinSnapshot', 'ticketPinRefresh', 'ticketPinFind', 'toggleTicketPin', 'undoTicketUnpin', 'renderTicketPinButton', 'renderTicketPinned', 'ticketWorkspaceView', 'ticketStatusTone', 'ticketStatusLabel', 'ticketTitle', 'ticketUpdatedLabel', 'ticketRaisedByLabel', 'ticketRaisedDateLabel', 'ticketUiIcon', 'ticketScopedWho', 'ticketServerFilters', 'ticketListStale', 'ticketMatchesAgent', 'ticketActiveList', 'fetchTicketList', 'renderTicketExplorer', 'renderTicketStatus', 'renderEscalationSection', 'ticketReadAuthor', 'ticketReadFailure', 'searchTickets', 'refreshTicketInbox'].map(fn).join('\n'), context);
+  vm.runInContext(['ticketPinShared', 'ticketPinCall', 'ticketPinAdopt', 'ticketPinPush', 'ticketPinSync', 'ticketPinKey', 'ticketPinLoad', 'ticketPinSave', 'ticketPinSnapshot', 'ticketPinRefresh', 'ticketPinFind', 'toggleTicketPin', 'undoTicketUnpin', 'renderTicketPinButton', 'renderTicketPinned', 'ticketWorkspaceView', 'ticketStatusTone', 'ticketStatusLabel', 'ticketTitle', 'ticketUpdatedLabel', 'ticketRaisedByLabel', 'ticketRaisedDateLabel', 'ticketUiIcon', 'ticketScopedWho', 'ticketServerFilters', 'ticketListStale', 'ticketMatchesAgent', 'ticketActiveList', 'fetchTicketList', 'renderTicketExplorer', 'renderTicketStatus', 'renderEscalationSection', 'ticketReadAuthor', 'ticketReadFailure', 'searchTickets', 'refreshTicketInbox'].map(fn).join('\n'), context);
   context.renderTicketSlot = () => {};
   return { state, context, requests, run: code => vm.runInContext(code, context) };
 }

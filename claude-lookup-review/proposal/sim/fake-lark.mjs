@@ -80,7 +80,9 @@ export function createFakeLark({ tables, medianMs = 200, sigma = 0.4, perRowMs =
     stats.inFlight++; stats.peakInFlight = Math.max(stats.peakInFlight, stats.inFlight);
     try {
       if (kind === "token") { await sleep(latency(0) / 2, init.signal); return json({ code: 0, tenant_access_token: "synthetic-token", expire: 7200 }); }
-      if (kind === "fields") { await sleep(latency(0), init.signal); return json({ code: 0, data: { items: [{ field_name: "Tier", property: { options: [{ id: "optT1", name: "VIP1" }, { id: "optT2", name: "VIP2" }] } }] } }); }
+      if (kind === "fields") { await sleep(latency(0), init.signal); const tier = { field_name: "Tier", property: { options: [{ id: "optT1", name: "VIP1" }, { id: "optT2", name: "VIP2" }] } };
+        const schema = tables[u.pathname.match(/tables\/([^/]+)\//)?.[1]]?.schema;
+        return json({ code: 0, data: { items: [tier, ...[...(schema || [])].filter((name) => name !== "Tier").map((name) => ({ field_name: name }))] } }); }
       const tableId = u.pathname.match(/tables\/([^/]+)\//)?.[1] || u.pathname.match(/tables\/([^/]+)$/)?.[1];
       const table = tables[tableId];
       if (!table) return json({ code: 1254004, msg: "table not found" });

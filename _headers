@@ -24,3 +24,19 @@
 
 # JS/CSS used to be cached for a year as immutable, keyed only by a hand-written ?v= in index.html. A push that forgot
 # to bump it never reached browsers that had cached the old file. They now revalidate (cheap 304) on every load.
+
+# Pictures and the vendored SDK change rarely and are large (game-tip pictures alone are about 20 MB; their data.json is NOT covered and still revalidates). Without a rule every view
+# re-asked the server for each one. They are now reused for an hour, then shown at once from the cache while a fresh copy
+# is fetched in the background, so a replaced picture reaches agents within about an hour of use.
+/knowledge/game-tips/hd/*
+  Cache-Control: public, max-age=3600, stale-while-revalidate=604800
+
+/knowledge/game-tips/icons/*
+  Cache-Control: public, max-age=3600, stale-while-revalidate=604800
+
+/knowledge/images/*
+  Cache-Control: public, max-age=3600, stale-while-revalidate=604800
+
+# The file name carries the SDK version, so it can never change under the same address.
+/vendor/*
+  Cache-Control: public, max-age=31536000, immutable
