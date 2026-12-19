@@ -286,7 +286,7 @@ for (const setup of [{ inquiryFailure: true }, { inquiryOptions: [] }, { missing
   });
 }
 
-test('45-day expiry uses immutable record creation time, not case completeness', async t => {
+test('90-day expiry uses immutable record creation time, not case completeness', async t => {
   const now = Date.now();
   assert.equal(expiredRecord({ created_time: now - RETENTION_MS }, now), true);
   assert.equal(expiredRecord({ created_time: now - RETENTION_MS + 1 }, now), false);

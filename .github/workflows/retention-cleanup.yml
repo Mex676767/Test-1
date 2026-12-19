@@ -1,0 +1,45 @@
+name: retention cleanup
+
+# Deletes app records older than 90 days (RETENTION_DAYS in functions/_lib/case-context.js) by calling the deployed
+# site's protected POST /qa-retention through scripts/qa-maintenance.mjs: Customer Approaching rows, Bonus Claim Log
+# rows, the app's KV logs, Blast audit entries and ticket images. Deletion cannot be undone.
+#
+# Needs one repository secret: SCAN_KEY (the same value as the Pages variable SCAN_KEY). Without it the run fails
+# and deletes nothing. The script prints only counts, never the key.
+#
+# - Every day at 04:00 Malaysia time (20:00 UTC, off-peak): deletes.
+# - "Run workflow" by hand: previews the counts only, unless "apply" is ticked.
+# To stop automatic deletion: disable this workflow in GitHub (Actions > retention cleanup > Disable workflow).
+on:
+  schedule:
+    - cron: '0 20 * * *'
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: 'Delete the records (unticked = preview the counts only)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: retention-cleanup
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Delete (or preview) records older than 90 days
+        env:
+          QA_APP_BASE_URL: https://test-1-7wp.pages.dev
+          SCAN_KEY: ${{ secrets.SCAN_KEY }}
+          APPLY: ${{ github.event_name == 'schedule' || inputs.apply == true }}
+        run: |
+          if [ "$APPLY" = "true" ]; then node scripts/qa-maintenance.mjs --apply; else node scripts/qa-maintenance.mjs; fi

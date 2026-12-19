@@ -2610,7 +2610,7 @@ function saveState() {
     let adopted = false;
     for (const [chatId, s] of Object.entries(state)) {
       s.retentionStartedAt ||= raw[chatId]?.retentionStartedAt || raw[chatId]?._savedAt || now;
-      if (now - s.retentionStartedAt >= 45 * 86400000) {
+      if (now - s.retentionStartedAt >= 90 * 86400000) {
         delete raw[chatId]; delete state[chatId]; lastSyncedJson.delete(chatId); knownBrandFor.delete(chatId);
         dirty = true;
         continue;
@@ -2664,7 +2664,7 @@ function saveState() {
     }
     if (dirty) {
       for (const [chatId, entry] of Object.entries(raw)) {
-        if (!entry || now - (entry._savedAt || 0) >= STATE_MAX_AGE_MS || now - (entry.retentionStartedAt || entry._savedAt || 0) >= 45 * 86400000) delete raw[chatId];
+        if (!entry || now - (entry._savedAt || 0) >= STATE_MAX_AGE_MS || now - (entry.retentionStartedAt || entry._savedAt || 0) >= 90 * 86400000) delete raw[chatId];
       }
       localStorage.setItem(STATE_STORAGE_KEY, JSON.stringify(raw));
     }
@@ -2680,7 +2680,7 @@ function loadPersistedState() {
     let expired = false;
     for (const [chatId, stored] of Object.entries(raw)) {
       const s = stored ? { ...stored } : null;
-      if (s && now - (s._savedAt || 0) < STATE_MAX_AGE_MS && now - (s.retentionStartedAt || s._savedAt || 0) < 45 * 86400000) {
+      if (s && now - (s._savedAt || 0) < STATE_MAX_AGE_MS && now - (s.retentionStartedAt || s._savedAt || 0) < 90 * 86400000) {
         s.retentionStartedAt ||= s._savedAt;
         delete s._savedAt;
         delete s.lookupInFlight;
@@ -6283,7 +6283,7 @@ function renderTicketConversation(chatId, s, comments) {
 // Ticket follow-up: opens the customer's chat and, once the agent has really written there, comments the chat link on
 // the ticket as proof. Kept in this browser; the proof itself is the ticket comment.
 const FOLLOW_UP_KEY = "rc-ticket-followups";
-const FOLLOW_UP_KEEP_MS = 45 * 86_400_000;
+const FOLLOW_UP_KEEP_MS = 90 * 86_400_000;
 const FOLLOW_UP_WATCH_MS = 24 * 60 * 60_000;
 const FOLLOW_UP_POLL_MS = 30_000;
 const CHAT_URL_RE = /https:\/\/my\.livechatinc\.com\/(?:chats\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+|archives\/[A-Za-z0-9_-]+)/g;

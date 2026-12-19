@@ -1,7 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import { adapt } from './_lib/adapt.js';
 import { searchPage, getRecord, deleteRecord, TABLE_CUSTOMER_APPROACHING } from './_lib/lark.js';
-import { RETENTION_MS, text, saveCaseContext } from './_lib/case-context.js';
+import { RETENTION_MS, RETENTION_DAYS, text, saveCaseContext } from './_lib/case-context.js';
 import { isTrainingWrite, isTrainingRecord } from './_lib/training.js';
 import { persistClaimHistory } from './_lib/claim-history.js';
 import { IMAGE_KEY } from './_lib/ticket-images.js';
@@ -37,7 +37,7 @@ function authorized(event) {
 }
 
 // Explicit admin maintenance operation. Never called by GET /qa-export or agent polling.
-// A scheduler must invoke this bounded operation; the feature branch does not deploy one.
+// Invoked by the daily scheduled run of scripts/qa-maintenance.mjs (.github/workflows/retention-cleanup.yml).
 export async function handler(event) {
   if (!authorized(event)) return reply(401, { ok: false, error: 'Unauthorized' });
   if (event.httpMethod !== 'POST') return reply(405, { ok: false, error: 'Method not allowed' });
@@ -120,7 +120,7 @@ export async function handler(event) {
         if (apply) { await env.TICKET_IMAGES.delete(object.key); deleted.images++; }
       }
     }
-    return reply(200, { ok: true, dryRun: !apply, eligible, deleted, next, warnings, retentionDays: 45 });
+    return reply(200, { ok: true, dryRun: !apply, eligible, deleted, next, warnings, retentionDays: RETENTION_DAYS });
   } catch (_) { return reply(503, { ok: false, eligible, deleted, warnings: [...warnings, 'Maintenance stopped; retry after checking configuration.'], next }); }
 }
 export const onRequest = adapt(handler);

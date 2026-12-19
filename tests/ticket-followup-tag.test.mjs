@@ -17,7 +17,7 @@ function widget({ answer = { ok: true, items: [] }, own = {}, tab = 'tickets' } 
   const storage = new Map([['rc-ticket-followups', JSON.stringify(own)]]);
   const context = vm.createContext({
     Date, JSON, Object, String, Number, Math, Array,
-    FOLLOW_UP_KEY: 'rc-ticket-followups', FOLLOW_UP_KEEP_MS: 45 * 86_400_000,
+    FOLLOW_UP_KEY: 'rc-ticket-followups', FOLLOW_UP_KEEP_MS: 90 * 86_400_000,
     localStorage: { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v)) },
     escapeHtml: (v) => String(v ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;'),
     state: { chat: {}, other: {} }, activeMainTab: tab, ticketSearchResultsByChat: new Map([['chat', {}]]),

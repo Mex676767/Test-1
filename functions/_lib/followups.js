@@ -32,7 +32,7 @@ export function isTrainingTicket(ticket) {
 
 const validTimes = (list) => [...new Set((Array.isArray(list) ? list : []).map(Number).filter((at) => at > 0))].sort((a, b) => a - b);
 
-// One key per chat, updated in place. The first follow-up time fixes the dated key and the 45-day expiry; every later
+// One key per chat, updated in place. The first follow-up time fixes the dated key and the 90-day expiry; every later
 // one is added to times, so a follow-up after the department's Solved is seen even when there was one before it.
 export async function putFollowUp(kv, record, now = Date.now()) {
   if (isTrainingWrite(record)) return { training: true };
