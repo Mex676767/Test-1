@@ -91,10 +91,12 @@ test('claims are never sent from the admin preview, without an agent name, or fo
 });
 
 test('every way a bonus is claimed or unclaimed reports it: the normal claim, the Grace Period claim and the unclaim', () => {
-  assert.match(app, /reportClaim\(chatId, \{ program: "gracePeriod", label: "Grace Period", source: display, inquiry: "Grace Period", amount \}\);/);
-  assert.match(app, /const claimedSource = allSources\.find\(\(src\) => src\.key === programKey\);\s*\n\s*reportClaim\(chatId, \{/);
+  assert.match(app, /reportClaim\(chatId, \{ program: "gracePeriod", label: "Grace Period", source: display, inquiry: "Grace Period", amount, \.\.\.\(atlApprovedBy \? \{ atlApprovedBy \} : \{\}\) \}\);/);
+  assert.match(app, /s\.status = "Given";\s*\n\s*reportClaim\(chatId, \{\s*\n\s*program: programKey, label: claimedSource\?\.label \|\| programKey,/);
   assert.match(app, /s\.unclaimInFlight = false;\s*\n\s*reportClaim\(chatId, null\);/);
-  assert.match(app, /amount: riskClaim\?\.valid \? riskClaim\.formattedClaim : programHasAmount\(programKey\) \? extractAmountNumber\(claimedSource\?\.display\) : ""/);
+  // The amount is worked out once, before the ATL step (above RM300), and that same amount is reported.
+  assert.match(app, /const claimAmount = riskClaim\?\.valid \? riskClaim\.formattedClaim : programHasAmount\(programKey\) \? extractAmountNumber\(claimedSource\?\.display\) : ""/);
+  assert.match(app, /amount: claimAmount, /);
 });
 
 // Runs the real setUnknown + reportUnknownTick + leftover helpers against a fake /unknown-tick answer.

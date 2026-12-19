@@ -74,8 +74,9 @@ Bonus Claim Log (already exists; use the supplied table through its environment 
 | Amount | Number, two decimals |
 | Claim Time | Date with time |
 | CA Record ID | Text |
+| ATL Approved By | Text. **Optional**, added 19 December 2026: the ATL the agent named for a claim above RM300 |
 
-No Event ID, Status, Undo, or other extra claim columns are required.
+No Event ID, Status, Undo, or other extra claim columns are required. `ATL Approved By` is not part of the required-column check: while it is missing, renamed or not a text column, claims are still saved and only the ATL name is skipped (the widget tells the agent the name was not saved).
 
 ## Configuration names
 
@@ -113,6 +114,7 @@ Training usernames/record IDs and read-only/preview requests are guarded before 
 - Inclusive date range in Asia/Kuala_Lumpur; limit 1–100, default 25. Pass the returned `next` as `cursor` until null, even when a filtered page has no rows.
 - Explicit case allowlist: recordId, createdTime, agent, brand, username, inquiry, status, releasedAmount, chatId, threadId, account, vipStatus, tierAtLookup, customerGaveId, ticketIds. Missing historical values remain null.
 - Each row includes allowed claim fields, `claimNetByProgram`, `claimsComplete`, and warnings. Claims are read in one search per 50 chats and joined by account + actual chat ID. At most 100 claim entries are joined per case; overflow is explicitly incomplete and totals must not be treated as final. This bound avoids an unbounded agent-queue workload.
+- Each claim also carries `atlApprovedBy` (string or null) and `bonusOver300` (true/false). `bonusOver300` is true when the claim amount is above RM300 (RM300 exactly is false; a negative `undo:` row is false). `atlApprovedBy` is the name the agent typed in the widget's "Check with an ATL first" step, which every bonus claim above RM300 must pass since 19 December 2026; **null = no ATL name recorded** (a claim of RM300 or less, a claim made before this release or from a widget not yet refreshed, an undo row, or a Bonus Claim Log without the `ATL Approved By` column). So `bonusOver300: true` with `atlApprovedBy: null` on a claim made after the release is the case QA should look at. A Birthday Bonus claim above RM300 keeps writing `Approved by <ATL>` in the Birthday Bonus table Remark and now also sends the same name with its claim; the export does not read the Birthday Bonus table, so older birthday claims stay null.
 - Never exports DOB, customer/player name, notes, remarks, credentials, or raw upstream records.
 - Only records within the 45-day window are returned. Ten-second in-memory caching, bounded sequential reads, and an advisory KV lease limit load. Each background read rejoins the shared queue with a fresh request age. KV is eventually consistent: the lease is not a distributed lock. The existing queue has no separate priority lane, so this reduces contention but cannot promise zero impact; Luna should poll off-peak and respect 429/Retry-After.
 - Export never edits Lark records. Its only KV changes are the short-lived coordination lease. There is no full-table fallback if field/filter configuration is invalid.

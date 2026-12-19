@@ -3,6 +3,7 @@ import { adapt } from './_lib/adapt.js';
 import { listFields, getFieldOptionMap, searchPage, runAsBackgroundCall as runWithRequestStart, TABLE_CUSTOMER_APPROACHING } from './_lib/lark.js';
 import { text, RETENTION_MS } from './_lib/case-context.js';
 import { CLAIM_FIELDS, claimWarningKey } from './_lib/claim-history.js';
+import { CLAIM_ATL_FIELD, overAtlLimit } from './_lib/atl.js';
 import { EXCLUSION_PREFIX, exclusionItem, mytDay } from './_lib/exclusions.js';
 import { caseRowsOf, inBatches, sameChat, searchAny } from './_lib/case-chats.js';
 import { FOLLOW_UP_PREFIX, followUpItem } from './_lib/followups.js';
@@ -154,7 +155,10 @@ export function exportRow(record, { inquiryOptions, statusOptions, unresolved } 
 }
 export function exportClaim(record) {
   const f = record.fields || {};
-  return { recordId: record.record_id, chatId: nullable(f['Chat ID']), threadId: nullable(f['Thread ID']), account: nullable(f['LiveChat Account']), agent: nullable(f['Agent Name']), brand: nullable(f.Brand), program: nullable(f.Program), inquiry: nullable(f.Inquiry), amount: numberOrNull(f.Amount), time: numberOrNull(f['Claim Time']), caRecordId: nullable(f['CA Record ID']) };
+  const amount = numberOrNull(f.Amount);
+  // atlApprovedBy null = no ATL name recorded. bonusOver300 follows the amount alone (an undo row is negative, so false).
+  return { recordId: record.record_id, chatId: nullable(f['Chat ID']), threadId: nullable(f['Thread ID']), account: nullable(f['LiveChat Account']), agent: nullable(f['Agent Name']), brand: nullable(f.Brand), program: nullable(f.Program), inquiry: nullable(f.Inquiry), amount, time: numberOrNull(f['Claim Time']), caRecordId: nullable(f['CA Record ID']),
+    atlApprovedBy: nullable(f[CLAIM_ATL_FIELD]), bonusOver300: overAtlLimit(amount) };
 }
 // The claims of every case on the page, in one search per 50 chats instead of one per case.
 // Answers a function: the claim rows of a chat and account, or null when they could not be read.
@@ -162,13 +166,13 @@ export function exportClaim(record) {
 // Lark is limiting calls, which more calls would only make worse.
 const CLAIMS_PER_CASE = 100;
 const SMALL_BATCH = 10;
-async function claimsOfPage(table, rows) {
+async function claimsOfPage(table, rows, fieldNames = CLAIM_FIELDS) {
   const chats = [...new Set(rows.map((row) => row.chatId))];
   const found = new Map(), unread = new Set();
   const keyOf = (account, chatId) => JSON.stringify([account, chatId]);
   const read = async (batch) => {
     try {
-      for (const claim of await searchAny(table, batch.map((chatId) => ({ field_name: 'Chat ID', operator: 'is', value: [chatId] })), CLAIM_FIELDS)) {
+      for (const claim of await searchAny(table, batch.map((chatId) => ({ field_name: 'Chat ID', operator: 'is', value: [chatId] })), fieldNames)) {
         const key = keyOf(text(claim.fields?.['LiveChat Account']), text(claim.fields?.['Chat ID']));
         if (!found.has(key)) found.set(key, []);
         found.get(key).push(claim);
@@ -249,7 +253,12 @@ export async function handler(event) {
       rows.push(row);
     }
     const joinable = (row) => row.chatId && row.account && claimTable;
-    const claimsOf = await claimsOfPage(claimTable, rows.filter(joinable));
+    // The optional ATL column is asked for only when the table has it: a search naming a missing column fails.
+    let claimFieldNames = CLAIM_FIELDS;
+    if (claimTable && rows.some(joinable)) {
+      try { if ((await runWithRequestStart(() => listFields(claimTable))).some(f => f.field_name === CLAIM_ATL_FIELD)) claimFieldNames = [...CLAIM_FIELDS, CLAIM_ATL_FIELD]; } catch (_) { /* Claims are still exported, without ATL names. */ }
+    }
+    const claimsOf = await claimsOfPage(claimTable, rows.filter(joinable), claimFieldNames);
     await Promise.all(rows.map(async (row) => {
       row.claims = [];
       row.claimsComplete = true;

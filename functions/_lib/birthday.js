@@ -1,5 +1,6 @@
 // Birthday Bonus: rules shared by the lookup and the /birthday-bonus endpoint.
 import { toDisplay, listFields, searchRecords, TABLE_BIRTHDAY } from "./lark.js";
+import { ATL_APPROVAL_LIMIT } from "./atl.js";
 
 // Field names in the Birthday Bonus table.
 export const BF = {
@@ -16,7 +17,7 @@ export const BF = {
 // Inquiry written to Customer Approaching when a birthday bonus is claimed.
 export const BIRTHDAY_INQUIRY = "Birthday";
 // Above this amount the agent must check with an ATL first and give their name.
-export const BIRTHDAY_ATL_LIMIT = 300;
+export const BIRTHDAY_ATL_LIMIT = ATL_APPROVAL_LIMIT;
 
 const MY_OFFSET_MS = 8 * 3600_000;
 
