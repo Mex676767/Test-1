@@ -316,6 +316,13 @@ function openSettingsPanel() {
   const accountCard = document.getElementById("settingsTicketAccountCard");
   if (accountCard) {
     const repaint = () => { accountCard.innerHTML = renderTicketAccountSettings(); };
+    accountCard.addEventListener("change", (event) => {
+      const box = event.target.closest?.("[data-settings-pins-shared]");
+      if (!box) return;
+      try { localStorage.setItem("rc-ticket-pins-mode", box.checked ? "shared" : "browser"); } catch (_) { }
+      ticketPinSync.at = 0;
+      for (const id of Object.keys(state)) renderTicketSlot(id);
+    });
     accountCard.addEventListener("click", async (event) => {
       const chatId = ticketAccountSettingsChat();
       if (!chatId) return;
@@ -2126,6 +2133,91 @@ function dropOldLiveChatTokens() {
 }
 dropOldLiveChatTokens();
 restoreLiveChatLogins();
+
+// The LiveChat login lasts 8 hours. Shortly before it ends a new one is asked for in a hidden frame, the way LiveChat's
+// own Accounts SDK does it. That works while the agent is still signed in to LiveChat in this browser and the browser
+// lets the frame see that sign-in. When it does not, nothing changes: the agent is asked to connect again as before.
+// The new login is only kept when it belongs to the same LiveChat agent as the one it replaces.
+const LIVECHAT_RENEW_BEFORE_MS = 45 * 60_000;
+const LIVECHAT_RENEW_RETRY_MS = 5 * 60_000;
+const LIVECHAT_RENEW_TIMEOUT_MS = 8000;
+const LIVECHAT_ACCOUNTS_ORIGINS = ["https://accounts.livechat.com", "https://accounts.livechatinc.com"];
+const liveChatRenewTriedAt = {};
+let liveChatRenewing = false;
+let liveChatRenewConfig = null;
+
+function silentLiveChatLogin(client, redirectUri) {
+  return new Promise((resolve) => {
+    const stateId = crypto.randomUUID();
+    const frame = document.createElement("iframe");
+    let timer = 0;
+    const finish = (value) => { clearTimeout(timer); window.removeEventListener("message", onMessage); frame.remove(); resolve(value); };
+    const onMessage = (event) => {
+      if (!LIVECHAT_ACCOUNTS_ORIGINS.includes(event.origin) || event.source !== frame.contentWindow) return;
+      if (event.data?.error) { finish(null); return; }
+      const data = event.data?.data;
+      if (!data || typeof data !== "object") return;
+      const expiresIn = parseInt(data.expires_in, 10) || 0;
+      if (!data.access_token || data.state !== stateId || expiresIn <= 0 || (data.client_id && data.client_id !== client.clientId)) { finish(null); return; }
+      finish({ token: String(data.access_token), expiresAt: Date.now() + expiresIn * 1000 });
+    };
+    window.addEventListener("message", onMessage);
+    timer = setTimeout(() => finish(null), LIVECHAT_RENEW_TIMEOUT_MS);
+    const url = new URL("https://accounts.livechat.com/");
+    url.search = new URLSearchParams({ client_id: client.clientId, redirect_uri: redirectUri, state: stateId, response_type: "token", flow: "button" }).toString();
+    frame.setAttribute("aria-hidden", "true");
+    frame.tabIndex = -1;
+    frame.style.cssText = "position:fixed;top:0;right:0;width:1px;height:1px;opacity:0;border:0;pointer-events:none";
+    frame.src = url.toString();
+    document.body.appendChild(frame);
+  });
+}
+
+async function liveChatLoginOwner(accountKey, token) {
+  const response = await fetch("/livechat-agent-identity", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accountKey, agentToken: token }) });
+  const data = await response.json();
+  return data?.ok && data.login ? String(data.login).toLowerCase() : "";
+}
+
+async function keepLiveChatLoginFresh() {
+  if (liveChatRenewing) return;
+  liveChatRenewing = true;
+  try {
+    for (const accountKey of ["lc1", "lc2"]) {
+      let token = "";
+      let expiry = 0;
+      try {
+        token = sessionStorage.getItem(`ca-livechat-agent-token:${accountKey}`) || "";
+        expiry = Number(sessionStorage.getItem(`ca-livechat-agent-token-expiry:${accountKey}`) || 0);
+      } catch (_) { }
+      const now = Date.now();
+      // Only while the current login still works: it is what says whose login the new one must be.
+      if (!token || expiry <= now || expiry - now > LIVECHAT_RENEW_BEFORE_MS || now - (liveChatRenewTriedAt[accountKey] || 0) < LIVECHAT_RENEW_RETRY_MS) continue;
+      liveChatRenewTriedAt[accountKey] = now;
+      if (!liveChatRenewConfig) {
+        const config = await (await fetch("/livechat-oauth-config", { cache: "no-store" })).json();
+        liveChatRenewConfig = { clients: Array.isArray(config.clients) ? config.clients : [], redirectUri: config.redirectUri || `${location.origin}/blast/oauth.html` };
+      }
+      const client = liveChatRenewConfig.clients.find((item) => item.key === accountKey);
+      if (!client) continue;
+      const login = await silentLiveChatLogin(client, liveChatRenewConfig.redirectUri);
+      if (!login || !(login.expiresAt > expiry)) continue;
+      const [before, after] = await Promise.all([liveChatLoginOwner(accountKey, token), liveChatLoginOwner(accountKey, login.token)]);
+      if (!before || before !== after) continue;
+      // Like saveLiveChatLogin, without changing which account is selected.
+      try {
+        if (sessionStorage.getItem(`ca-livechat-agent-token:${accountKey}`) !== token) continue;
+        sessionStorage.setItem(`ca-livechat-agent-token:${accountKey}`, login.token);
+        sessionStorage.setItem(`ca-livechat-agent-token-expiry:${accountKey}`, String(login.expiresAt));
+      } catch (_) { continue; }
+      try { localStorage.setItem(`${LIVECHAT_LOGIN_BACKUP}:${accountKey}`, JSON.stringify({ token: login.token, expiresAt: login.expiresAt })); } catch (_) { }
+    }
+  } catch (_) { } finally { liveChatRenewing = false; }
+}
+if (typeof window !== "undefined" && typeof document !== "undefined" && typeof setInterval === "function" && typeof setTimeout === "function") {
+  setTimeout(keepLiveChatLoginFresh, 15_000);
+  setInterval(keepLiveChatLoginFresh, 60_000);
+}
 
 async function resolveBrandFromGroupId(chatId, groupID) {
   if (groupID) groupIdFor.set(chatId, groupID);
@@ -4801,14 +4893,21 @@ function ticketNoteFresh() {
   return ticketNoteLoad();
 }
 
-// Pinned tickets: kept per agent in this browser only (no server copy). Each pin keeps a
-// small snapshot so it can still be shown when the ticket is not in the loaded list.
+// Pinned tickets. Shared (the default): one list per Agent Name, kept on the server (/ticket-pins) and mirrored in this
+// browser, so both LiveChat accounts and every browser show the same pins. "This browser only" (Settings): the old way,
+// one list per LiveChat account, nothing sent to the server. Each pin keeps a small snapshot so it can still be shown
+// when the ticket is not in the loaded list.
 const TICKET_PIN_LIMIT = 10;
 let ticketPinUndo = null;
 let ticketPinUndoTimer = null;
 
+function ticketPinShared() {
+  try { if (localStorage.getItem("rc-ticket-pins-mode") === "browser") return false; } catch (_) { return false; }
+  return Boolean(selectedAgent && currentLiveChatAccount && liveChatAgentTokens()[currentLiveChatAccount]);
+}
+
 function ticketPinKey() {
-  return `rc-ticket-pins:${currentLiveChatAccount || ""}`;
+  return ticketPinShared() ? `rc-ticket-pins:shared:${String(selectedAgent).trim().toLowerCase()}` : `rc-ticket-pins:${currentLiveChatAccount || ""}`;
 }
 
 // Read fresh every time so two open widget tabs never overwrite each other's pins.
@@ -4819,11 +4918,68 @@ function ticketPinLoad() {
   const pins = (Array.isArray(saved?.pins) ? saved.pins : [])
     .filter(pin => pin && typeof pin.ref === "string" && pin.ref && !seen.has(pin.ref) && seen.add(pin.ref))
     .slice(0, TICKET_PIN_LIMIT);
-  return { pins, collapsed: Boolean(saved?.collapsed) };
+  return { pins, collapsed: Boolean(saved?.collapsed), at: Number(saved?.at) || 0 };
 }
 
-function ticketPinSave(store) {
-  try { localStorage.setItem(ticketPinKey(), JSON.stringify({ pins: store.pins, collapsed: Boolean(store.collapsed) })); } catch (_) { }
+// touch: the agent pinned or unpinned something (as opposed to a refreshed snapshot or folding the section), which is
+// what the server copy is told about.
+function ticketPinSave(store, { touch = false } = {}) {
+  if (touch) store.at = Date.now();
+  try { localStorage.setItem(ticketPinKey(), JSON.stringify({ pins: store.pins, collapsed: Boolean(store.collapsed), ...(store.at ? { at: store.at } : {}) })); } catch (_) { }
+  if (touch) ticketPinPush();
+}
+
+function ticketPinCall(body) {
+  const account = currentLiveChatAccount;
+  return fetch("/ticket-pins", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accountKey: account, agentToken: liveChatAgentTokens()[account], ...body }) })
+    .then(response => response.json());
+}
+
+// Takes the server's list when it is newer than this browser's.
+function ticketPinAdopt(key, data) {
+  if (ticketPinKey() !== key) return false;
+  const store = ticketPinLoad();
+  if (!(Number(data?.at) > store.at)) return false;
+  store.pins = (Array.isArray(data.pins) ? data.pins : []).filter(pin => pin && typeof pin.ref === "string" && pin.ref).slice(0, TICKET_PIN_LIMIT);
+  store.at = Number(data.at);
+  ticketPinSave(store);
+  for (const id of Object.keys(state)) renderTicketSlot(id);
+  return true;
+}
+
+function ticketPinPush() {
+  if (!ticketPinShared()) return;
+  const key = ticketPinKey();
+  const store = ticketPinLoad();
+  ticketPinCall({ op: "put", pins: store.pins, at: store.at }).then((data) => { if (data?.ok && data.stale) ticketPinAdopt(key, data); }).catch(() => { });
+}
+
+// Asks the server for the list, at most once a minute. A change made here that never reached the server is sent again.
+function ticketPinSync() {
+  if (!ticketPinShared() || ticketPinSync.busy) return;
+  const key = ticketPinKey();
+  if (ticketPinSync.key === key && Date.now() - (ticketPinSync.at || 0) < 60_000) return;
+  ticketPinSync.busy = true;
+  ticketPinSync.key = key;
+  ticketPinSync.at = Date.now();
+  ticketPinCall({ op: "get" }).then((data) => {
+    if (!data?.ok || ticketPinKey() !== key || ticketPinAdopt(key, data)) return;
+    const store = ticketPinLoad();
+    if (store.at > (Number(data.at) || 0)) { ticketPinPush(); return; }
+    if (store.at || Number(data.at)) return;
+    // First time: the pins this browser kept per LiveChat account come along.
+    const seen = new Set();
+    for (const account of ["lc1", "lc2"]) {
+      let old = null;
+      try { old = JSON.parse(localStorage.getItem(`rc-ticket-pins:${account}`) || "null"); } catch (_) { old = null; }
+      for (const pin of Array.isArray(old?.pins) ? old.pins : []) {
+        if (pin && typeof pin.ref === "string" && pin.ref && !seen.has(pin.ref) && store.pins.length < TICKET_PIN_LIMIT) { seen.add(pin.ref); store.pins.push(pin); }
+      }
+    }
+    if (!store.pins.length) return;
+    ticketPinSave(store, { touch: true });
+    for (const id of Object.keys(state)) renderTicketSlot(id);
+  }).catch(() => { }).finally(() => { ticketPinSync.busy = false; });
 }
 
 function ticketPinSnapshot(ticket, at) {
@@ -4863,14 +5019,14 @@ function toggleTicketPin(chatId, ref) {
   if (index >= 0) {
     ticketPinUndo = { pin: store.pins[index], index, chatId };
     store.pins.splice(index, 1);
-    ticketPinSave(store);
+    ticketPinSave(store, { touch: true });
     ticketPinUndoTimer = setTimeout(() => { ticketPinUndo = null; renderTicketSlot(chatId); }, 6000);
     return "unpinned";
   }
   ticketPinUndo = null;
   if (store.pins.length >= TICKET_PIN_LIMIT) return "full";
   store.pins.unshift(ticketPinSnapshot(ticketPinFind(chatId, ref) || { ref }));
-  ticketPinSave(store);
+  ticketPinSave(store, { touch: true });
   return "pinned";
 }
 
@@ -4882,7 +5038,7 @@ function undoTicketUnpin() {
   const store = ticketPinLoad();
   if (store.pins.length >= TICKET_PIN_LIMIT || store.pins.some(pin => pin.ref === undo.pin.ref)) return false;
   store.pins.splice(Math.min(undo.index, store.pins.length), 0, undo.pin);
-  ticketPinSave(store);
+  ticketPinSave(store, { touch: true });
   return true;
 }
 
@@ -4894,6 +5050,7 @@ function renderTicketPinButton(chatId, ref, store, { text = false } = {}) {
 }
 
 function renderTicketPinned(chatId, tickets) {
+  ticketPinSync();
   const store = ticketPinRefresh(ticketPinLoad(), tickets);
   const chat = escapeHtml(chatId);
   const undo = ticketPinUndo && ticketPinUndo.chatId === chatId
@@ -6126,6 +6283,9 @@ function renderTicketNotesStatus() {
     : `Notifications: watching ${info.watching} ticket${info.watching === 1 ? "" : "s"}, last checked ${escapeHtml(when)}. New comments, mentions and status changes on your tickets appear on the bell.`;
 }
 
+function ticketPinModeShared() {
+  try { return localStorage.getItem("rc-ticket-pins-mode") !== "browser"; } catch (_) { return false; }
+}
 function ticketAccountSettingsVisible() {
   return ESCALATION_TICKET_ENABLED && (previewMode || DEPARTMENT_TABS_LIVE) && ticketAccount.status !== "off";
 }
@@ -6140,6 +6300,7 @@ function renderTicketAccountSettings() {
     <p class="settings-hint">The ticket-system account your tickets, comments and edits are made as.</p>
     ${line || '<p class="settings-hint">Not checked yet.</p>'}
     <p class="settings-hint" id="settingsTicketNotes">${renderTicketNotesStatus()}</p>
+    <label class="unknown-toggle settings-pins-shared"><input type="checkbox" data-settings-pins-shared ${ticketPinModeShared() ? "checked" : ""} /><span>Keep my pinned tickets on the server: the same pins in both LiveChat accounts and in every browser. Untick to keep them in this browser only.</span></label>
     ${ticketAccount.checking ? "" : '<button type="button" class="secondary-btn" data-settings-ticket-recheck>Check again</button>'}`;
 }
 
