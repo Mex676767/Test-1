@@ -37,13 +37,17 @@ async function agentAction(pat, action, payload) {
 }
 
 async function findThreadOwner(threadId, realChatId) {
-  for (const pat of LIVECHAT_PATS) {
-    try {
-      if (realChatId) {
+  if (realChatId) {
+    for (const pat of LIVECHAT_PATS) {
+      try {
         const chat = await agentAction(pat, "get_chat", { chat_id: realChatId });
         if (chat && chat.thread) return { pat, chatId: realChatId, accountKey: accountKeyForPat(pat) };
-        continue;
-      }
+      } catch (_) { }
+    }
+    // A chat id no account knows: look the conversation up in the latest chats, as when no chat id is sent.
+  }
+  for (const pat of LIVECHAT_PATS) {
+    try {
       const data = await agentAction(pat, "list_chats", { limit: 100, sort_order: "desc" });
       const m = (data.chats_summary || []).find(
         (c) => c.last_thread_summary && String(c.last_thread_summary.id) === String(threadId)
@@ -60,6 +64,7 @@ function groupIdsOf(chat) {
   return ids.map(String);
 }
 
+// `groups` may be a promise: the agent's own groups are read while the account's group list is still loading.
 async function departmentGroupsForSignedInAgent(pat, agentToken, groups) {
   if (!agentToken) return null;
   try {
@@ -77,7 +82,7 @@ async function departmentGroupsForSignedInAgent(pat, agentToken, groups) {
     const agent = await agentRes.json();
     if (agent?.error) throw new Error(agent.error.message || JSON.stringify(agent.error));
     const ids = new Set((agent.groups || []).map((group) => String(group?.id ?? group)));
-    return groups.filter((group) => ids.has(String(group.id))).map((group) => group.name);
+    return (await groups).filter((group) => ids.has(String(group.id))).map((group) => group.name);
   } catch (_) {
     return null;
   }
@@ -96,21 +101,22 @@ export async function handler(event) {
     if (threadId) {
       const owner = await findThreadOwner(threadId, realChatId);
       if (owner) {
-        let ids = [];
-        let ownedChat = null;
-        try {
-          ownedChat = await agentAction(owner.pat, "get_chat", { chat_id: owner.chatId, thread_id: threadId });
-          ids = groupIdsOf(ownedChat);
-        } catch (_) { }
+        // The chat's groups, the account's group list and the agent's own groups only need the owner: read together.
+        const groupsP = fetchGroups(owner.pat);
+        groupsP.catch(() => {});
+        const [chatIds, groups, departmentGroups] = await Promise.all([
+          agentAction(owner.pat, "get_chat", { chat_id: owner.chatId, thread_id: threadId }).then(groupIdsOf, () => []),
+          groupsP,
+          departmentGroupsForSignedInAgent(owner.pat, agentTokens[owner.accountKey], groupsP),
+        ]);
+        let ids = chatIds;
         if (groupID) ids.push(String(groupID));
         ids = [...new Set(ids)];
 
-        const groups = await fetchGroups(owner.pat);
         const names = ids
           .map((id) => groups.find((g) => String(g.id) === id))
           .filter(Boolean)
           .map((g) => g.name);
-        const departmentGroups = await departmentGroupsForSignedInAgent(owner.pat, agentTokens[owner.accountKey], groups);
         const chosen = names.find((n) => PRIORITY_RE.test(n)) || null;
         if (chosen) {
           return { statusCode: 200, body: JSON.stringify({ ok: true, groupName: chosen, groups: names, departmentGroups, accountKey: owner.accountKey, resolvedBy: "chat-owner-account" }) };

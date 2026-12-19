@@ -1,4 +1,5 @@
 let chatEntries = [];
+const escHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 let defaultMessages = [];
 let running = false;
 let paused = false;
@@ -117,7 +118,7 @@ function renderRow(entry, i) {
   row.innerHTML = `
     <div class="row-top">
       <div class="row-num">${i + 1}</div>
-      <input class="row-url" type="text" placeholder="https://my.livechatinc.com/archives/…" value="${entry.url || ''}">
+      <input class="row-url" type="text" placeholder="https://my.livechatinc.com/archives/…" value="${escHtml(entry.url || '')}">
       <div class="row-actions">
         <button class="expand-btn" title="${isOpen ? 'Collapse' : 'Edit messages'}">${isOpen ? '▲' : '✉'}</button>
         <button class="del-btn" title="Remove">×</button>
@@ -133,7 +134,7 @@ function renderRow(entry, i) {
         ${msgs.map((m, j) => `
           <div class="msg-row" data-msg="${j}">
             <div class="msg-num">${j + 1}</div>
-            <textarea class="msg-input" rows="1" placeholder="Message ${j + 1}…">${m}</textarea>
+            <textarea class="msg-input" rows="1" placeholder="Message ${j + 1}…">${escHtml(m)}</textarea>
             <button class="msg-del" title="Remove message">×</button>
           </div>
         `).join('')}
@@ -242,7 +243,7 @@ function renderDefaultPreview() {
     return;
   }
   defMsgList.innerHTML = defaultMessages.map((m, i) =>
-    `<div class="default-item">${i + 1}. ${m}</div>`
+    `<div class="default-item">${i + 1}. ${escHtml(m)}</div>`
   ).join('');
 }
 

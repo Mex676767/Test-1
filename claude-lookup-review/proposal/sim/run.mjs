@@ -24,8 +24,10 @@ function buildPages(variant, suffix = "") {
   const fromHead = variant !== "v2";
   const read = (rel) => fromHead ? execFileSync("git", ["show", `HEAD:${rel}`], { cwd: repo, maxBuffer: 1 << 26 }).toString("utf8")
     : fs.readFileSync(path.join(repo, rel), "utf8");
-  fs.writeFileSync(path.join(dest, "lark-search.js"), read("functions/lark-search.js"));
-  fs.writeFileSync(path.join(dest, "lark-record.js"), read("functions/lark-record.js"));
+  // Every endpoint file, so an endpoint that imports another one (lark-search -> unknown-tick) still loads.
+  const topFiles = execFileSync("git", ["ls-files", "functions"], { cwd: repo }).toString().split(String.fromCharCode(10)).map((x) => x.trim())
+    .filter((x) => /^functions\/[^/]+\.js$/.test(x) && !/\.test\.js$/.test(x) && !/^functions\/_/.test(x));
+  for (const rel of topFiles) fs.writeFileSync(path.join(dest, path.basename(rel)), read(rel));
   const libFiles = execFileSync("git", ["ls-files", "functions/_lib"], { cwd: repo }).toString().split(String.fromCharCode(10)).map((x) => x.trim()).filter(Boolean);
   for (const rel of libFiles) fs.writeFileSync(path.join(dest, "_lib", path.basename(rel)), read(rel));
   fs.writeFileSync(path.join(dest, "package.json"), '{"type":"module"}');
@@ -61,7 +63,7 @@ function makeTables() {
   const tables = {};
   for (const [name, id] of Object.entries(T)) {
     const uf = userField[name] || "Username/UID";
-    const extra = name === "pnl" ? ["Tier", "Tittle name"] : name === "ca" ? ["Agent Name", "Inquiry", "link", "Tier"] : [];
+    const extra = name === "pnl" ? ["Tier", "Tittle name"] : name === "ca" ? ["Agent Name", "Inquiry", "link", "Tier", "Chat ID", "Thread ID", "LiveChat Account", "Player Tier at Lookup", "VIP Status", "Customer Gave ID", "Ticket ID"] : [];
     tables[id] = { rows: [], schema: new Set([uf, ...COMMON, ...extra]), uf };
   }
   const statuses = {

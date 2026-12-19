@@ -277,6 +277,7 @@
 
     let ticking = false;
     let identityRetryAt = 0;
+    let identityFailures = 0;
     const identityByToken = new Map();
     const firstSeen = new Map();
     let pauseUntil = 0;
@@ -290,6 +291,12 @@
     const quiet = new Map();
     const inFlight = new Set();
     const sending = new Set();
+    // Chats another page of this browser was seen greeting (the widget reloads often, also in the middle of a send).
+    // A greeting found in one of these came from that page, not from another computer.
+    const takenOver = new Set();
+    // Chats whose customer wrote while this page was reading them: read once more at once, not at the next check.
+    const heard = new Set();
+    let lastNudgeAt = 0;
     // Chats to look at again at a given time, without waiting for the slow check the live connection allows.
     const again = new Map();
     const settled = new Map();
@@ -351,6 +358,7 @@
     function claim(threadId) {
       const key = CLAIM_PREFIX + threadId;
       const current = readJson(local, key, null);
+      if (current && current.owner !== tabId) takenOver.add(threadId);
       if (current && current.owner !== tabId && now() - Number(current.at || 0) < CLAIM_TTL_MS) return false;
       writeJson(local, key, { owner: tabId, at: now() });
       return readJson(local, key, null)?.owner === tabId;
@@ -358,7 +366,7 @@
     const stillClaimed = (threadId) => readJson(local, CLAIM_PREFIX + threadId, null)?.owner === tabId;
     // A greeting of mine that no tab of this browser sent: the widget is open on another computer or browser too.
     function noticeOtherDevice(chat, threadId, ids) {
-      if (isGreeted(threadId) || failures.has(threadId)) return;
+      if (isGreeted(threadId) || failures.has(threadId) || takenOver.has(threadId)) return;
       const greetId = greetIdFor(threadId, ids);
       if ((chat?.thread?.events || []).some((event) => event?.custom_id === greetId)) writeJson(local, YIELD_KEY, now());
     }
@@ -410,7 +418,7 @@
     async function myIds(account, token) {
       if (identityByToken.has(token)) return identityByToken.get(token);
       const cached = readJson(session, `${IDENTITY_KEY}:${account}`, null);
-      if (cached?.token === token && Array.isArray(cached.ids) && cached.ids.length) {
+      if (cached?.token === token && Array.isArray(cached.ids) && cached.ids.some((id) => String(id).includes("@"))) {
         if (cached.org) orgByToken.set(token, String(cached.org));
         const ids = new Set(cached.ids);
         identityByToken.set(token, ids);
@@ -425,15 +433,21 @@
         }).then((response) => response.json()));
         const ids = [data?.login, data?.email].map(lower).filter(Boolean);
         if (!data?.ok || !ids.length) throw new Error(data?.error || "unknown agent");
+        // LiveChat lists the agents of a chat by email: without it no chat would ever match, so ask again instead.
+        if (!ids.some((id) => id.includes("@"))) throw new Error("LiveChat did not give your email");
         const set = new Set(ids);
         identityByToken.set(token, set);
         const org = String(data.organizationId || "");
         if (org) orgByToken.set(token, org);
         writeJson(session, `${IDENTITY_KEY}:${account}`, { token, ids, ...(org ? { org } : {}) });
+        identityFailures = 0;
         return set;
       } catch (error) {
-        identityRetryAt = now() + 30_000;
-        log(`Could not identify your LiveChat agent (${error.message}). Retrying in 30 s.`, "err");
+        identityFailures += 1;
+        const retryMs = Math.min(30_000, 1000 * 2 ** identityFailures);
+        identityRetryAt = now() + retryMs;
+        // Chats are not greeted meanwhile, so the first retries come quickly. Logged for the first ones and then now and again.
+        if (identityFailures <= 3 || identityFailures % 10 === 0) log(`Could not identify your LiveChat agent (${error.message}). Retrying in ${Math.round(retryMs / 1000)} s; chats are greeted once it works.`, "err");
         return null;
       }
     }
@@ -461,9 +475,11 @@
       if (!claim(threadId)) { again.set(threadId, now() + POLL_MS); return "claimed-elsewhere"; }
       inFlight.add(threadId);
       try {
-        await sleep(50 + Math.floor(random() * 100));
+        const pause = sleep(50 + Math.floor(random() * 100));
+        let chat;
+        try { chat = await api(token, "get_chat", { chat_id: chatId, thread_id: threadId }); } finally { await pause; }
         if (!keepClaim(threadId)) return "claimed-elsewhere";
-        const chat = await api(token, "get_chat", { chat_id: chatId, thread_id: threadId });
+        if (!customerWrote(chat) && heard.delete(threadId)) chat = await api(token, "get_chat", { chat_id: chatId, thread_id: threadId });
         if (chat?.thread?.active === false) { settled.set(threadId, "closed"); return "closed"; }
         if (leftChat(chat, myIds)) return "left";
         if (openedByAgent(chat)) {
@@ -528,6 +544,11 @@
         return "greeted";
       } catch (error) {
         if (error.status === 429) { pauseUntil = now() + RATE_LIMIT_PAUSE_MS; again.set(threadId, pauseUntil); return "rate-limited"; }
+        if (error.status === 401) {
+          again.set(threadId, now() + RETRY_MAX_MS);
+          warnOnce(`greet-401:${token.slice(-8)}`, "LiveChat login expired. Connect LiveChat again: waiting chats are greeted as soon as it is connected.");
+          return "login-expired";
+        }
         const count = (failures.get(threadId) || 0) + 1;
         failures.set(threadId, count);
         const refused = error.status >= 400 && error.status < 500;
@@ -537,6 +558,7 @@
         return "failed";
       } finally {
         inFlight.delete(threadId);
+        heard.delete(threadId);
         sending.delete(threadId);
         release(threadId);
       }
@@ -640,7 +662,8 @@
           if (isMe(payload.user, ids)) fromPush(payload.chat_id, payload.thread_id, token, ids);
           break;
         case "incoming_event":
-          // Only for a chat that was waiting for the customer's first message.
+          // Only for a chat that was waiting for the customer's first message, or is being read for the first time now.
+          if (inFlight.has(String(payload.thread_id || "")) && !mine(payload.event?.author_id)) heard.add(String(payload.thread_id));
           if (quiet.has(String(payload.thread_id || "")) && !mine(payload.event?.author_id)) fromPush(payload.chat_id, payload.thread_id, token, ids);
           break;
         default:
@@ -760,7 +783,15 @@
 
     return {
       tick,
+      // The agent opened a chat: check the chat list now, also while the live connection is on (a push can be lost).
+      // At most once a second.
+      nudge() {
+        if (now() - lastNudgeAt >= POLL_MS) { lastNudgeAt = now(); lastPollAt = 0; }
+        return tick();
+      },
       liveState: () => live.state,
+      // True when a check could run right now (auto greeting on and LiveChat connected in this widget).
+      ready() { const account = accountKey(); return getSettings().enabled && Boolean(account && agentToken(account)); },
       // The page is going away (LiveChat reloads the widget often): close the connection and give up the "one
       // connection per browser" mark at once, so the reloaded widget can connect immediately instead of waiting for
       // the mark to expire. The same for chats it was about to greet, so the reloaded widget greets them; one whose
@@ -1031,12 +1062,14 @@
     open: () => openPanel(greeter, root.document, button),
     tick: greeter.tick,
     // app.js calls this when LiveChat reports the opened chat, so a new chat is checked now, not at the next poll.
-    nudge: () => safeTick(),
+    nudge: () => greeter.nudge().catch((error) => greeter.log(`Auto greeting error: ${error.message}`, "err")),
   };
   // Another tab of this browser may switch it on or off; keep the button's state in step.
   root.addEventListener?.("storage", (event) => { if (String(event.key || "").startsWith(SETTINGS_KEY)) refreshButton(greeter, button); });
   // After each check, wake up exactly when a waiting greeting's Send Delay ends instead of at the next poll.
   const safeTick = () => greeter.tick().catch((error) => greeter.log(`Auto greeting error: ${error.message}`, "err"));
   root.addEventListener?.("pagehide", () => greeter.shutdown());
+  // With LiveChat already connected the first check runs at once; otherwise app.js is given a moment to restore the login.
+  if (greeter.ready()) safeTick();
   setTimeout(() => { safeTick(); startTicker(safeTick, POLL_MS); }, 250);
 })(globalThis);

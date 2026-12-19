@@ -2140,7 +2140,8 @@ async function resolveBrandFromGroupId(chatId, groupID) {
     const res = await fetch("/livechat-group-name", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ groupID, threadId: chatId, agentTokens: liveChatAgentTokens() }),
+      // The chat's own id lets the server read this one chat instead of listing the account's latest 100 to find it.
+      body: JSON.stringify({ groupID, threadId: chatId, realChatId: extractStableChatId(state[chatId]?.chatUrl) || undefined, agentTokens: liveChatAgentTokens() }),
     });
     const data = await res.json();
     if (data.accountKey) setCurrentLiveChatAccount(data.accountKey, chatId);
@@ -8977,6 +8978,9 @@ function setStatus(text, kind) {
 
 const OPTIONS_REFRESH_MS = 10 * 60_000;
 async function refreshDropdownOptions({ fresh = false } = {}) {
+  // The ticket settings do not depend on the dropdown lists, so both load together.
+  const ticketConfigP = !IS_EMBEDDED_APP || DEPARTMENT_TABS_LIVE || AUTO_TICKET_LIVE ? fetchTicketConfig({ fresh }) : null;
+  if (ticketConfigP) ticketConfigP.catch(() => {});
   const loaded = await fetchBootstrapOptions({ fresh });
   if (!loaded) {
     await Promise.allSettled([
@@ -8985,7 +8989,7 @@ async function refreshDropdownOptions({ fresh = false } = {}) {
     ]);
   }
   scheduleBrandListRetry();
-  if (!IS_EMBEDDED_APP || DEPARTMENT_TABS_LIVE || AUTO_TICKET_LIVE) await fetchTicketConfig({ fresh });
+  await ticketConfigP;
 }
 // An empty Brand list (failed first load, nothing cached) is retried on its own instead of waiting 10 minutes.
 const BRAND_LIST_RETRY_MS = [15_000, 30_000, 60_000];

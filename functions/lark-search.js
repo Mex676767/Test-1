@@ -114,6 +114,20 @@ async function reusableBlankCase(agent, username, brand, link, timeoutMs = CASE_
   return matches[0].recordId;
 }
 
+// The same choice as reusableBlankCase, made from this player's Customer Approaching rows the lookup has already read
+// (the "Other-brand check" search), so a lookup does not search the table a second time just for this.
+export function blankCaseIn(rows, agent, username, brand, link) {
+  const exactLink = String(link || "").trim().replace(/\/$/, "");
+  if (!parseChatLink(exactLink).threadId) return null;
+  const matches = (rows || []).map(summarizeRow)
+    .filter((row) => row.agent === agent && row.username === username && row.brand === brand
+      && String(row.link || "").trim().replace(/\/$/, "") === exactLink
+      && !row.inquiry.length && !row.status)
+    .sort((a, b) => (a.createdAt - b.createdAt) || a.recordId.localeCompare(b.recordId));
+  return matches.length ? matches[0].recordId : null;
+}
+const SHARED_CASE_ROWS_WAIT_MS = 6_000;
+
 // Lark refuses new rows when the table has reached its record limit (code text RecordExceedLimit).
 export const isTableFull = (error) => /RecordExceedLimit|exceed.{0,20}limit|record.{0,15}limit/i.test(`${error?.larkMsg || ""} ${error?.message || ""}`);
 export const TABLE_FULL_MESSAGE = "The Customer Approaching table is full, so this chat cannot be recorded. Tell your admin to start a new table. (The lookup results below are still valid.)";
@@ -252,11 +266,58 @@ async function lookupHandler(event, hardEnd) {
     const caseMinMs = Number(event.env?.LOOKUP_CASE_MIN_MS) || 2_000;
     const caseGraceMs = Number(event.env?.LOOKUP_CASE_GRACE_MS) || 6_000;
     const caseBudgetMs = () => Math.max(caseMinMs, Math.min(CASE_SEARCH_TIMEOUT_MS, startedAt + lookupBudgetMs - Date.now()));
+    const wantCase = !preview && !!chatLink;
+    const otherBrandsTaskP = optionalLookup("Other-brand check", async () => {
+      // The same search also lists today's claims for the free-bonus daily limit and finds this chat's blank case row
+      // (no extra Lark call for either).
+      const caUsernameOnly = await search(TABLE_CUSTOMER_APPROACHING, [
+        { field_name: F.username, operator: "is", value: [uname] },
+      ], undefined, { fieldNames: wantCase ? [F.brand, F.inquiry, F.status, F.username, F.agentName, "link"] : [F.brand, F.inquiry, F.status], automaticFields: true });
+      return {
+        rows: caUsernameOnly,
+        otherBrands: [...new Set(
+          caUsernameOnly
+            .map((r) => toDisplay(r.fields[F.brand]))
+            .filter((b) => b && b.toUpperCase() !== brandVal.toUpperCase())
+        )],
+        claimsToday: claimsTodayFrom(caUsernameOnly, brandVal, malaysiaToday(Date.now())),
+        birthdayGivenThisYear: birthdayGivenThisYearFrom(caUsernameOnly, brandVal, malaysiaToday(Date.now()).slice(0, 4)),
+      };
+    }, { otherBrands: [], claimsToday: null, birthdayGivenThisYear: false });
+    const pnlTaskP = optionalLookup("P&L tier", async () => {
+      if (!TABLE_PNL) return { tier: "", customerName: "", notVip: false };
+      const pnlMatches = await search(TABLE_PNL, [
+        { field_name: F.username, operator: "is", value: [uname] },
+        { field_name: F.brand, operator: "is", value: [brandVal] },
+      ]);
+      if (!pnlMatches.length) return { tier: "", customerName: "", notVip: true };
+      const tierMap = await getFieldOptionMap(TABLE_PNL, F.tier);
+      return {
+        tier: toDisplay(pnlMatches[0].fields[F.tier], tierMap),
+        customerName: toDisplay(pnlMatches[0].fields[F.titleName]) || toDisplay(pnlMatches[0].fields[F.titleNameOld]),
+        pnlRecordId: pnlMatches[0].record_id,
+        birthday: malaysiaDateOf(epochOf(pnlMatches[0].fields[F.birthday])),
+        notVip: false,
+      };
+    }, { tier: "", customerName: "", notVip: false });
     const caseRecordP = (async () => {
       const access = await accessP;
       if (access.readOnly) return { recordId: null, created: false };
       let recordId = null;
-      if (!preview && chatLink) {
+      let searched = false;
+      if (wantCase) {
+        // Normally the player's rows are already on their way; only a failed or very slow read falls back to its own search.
+        let sharedTimer;
+        const shared = await Promise.race([
+          otherBrandsTaskP,
+          new Promise((resolve) => { sharedTimer = setTimeout(() => resolve(null), SHARED_CASE_ROWS_WAIT_MS); }),
+        ]).finally(() => clearTimeout(sharedTimer));
+        if (shared && !shared.error && Array.isArray(shared.value?.rows)) {
+          recordId = blankCaseIn(shared.value.rows, agentVal, uname, brandVal, chatLink);
+          searched = true;
+        }
+      }
+      if (wantCase && !searched) {
         for (let attempt = 0; ; attempt++) {
           try { recordId = await reusableBlankCase(agentVal, uname, brandVal, chatLink, caseBudgetMs(), defer); break; }
           catch (error) {
@@ -298,6 +359,17 @@ async function lookupHandler(event, hardEnd) {
       },
     );
 
+    // A row this request created is blank and owned by this agent, so its chat details and VIP snapshot are written in one
+    // update without reading the row first, and that update runs while the remaining bonus searches are still going.
+    const freshPrior = { [F.username]: uname, [F.agentName]: agentVal };
+    const notVipExcluded = (info) => info?.notVip === true && (lookupBody.forceVip === false || lookupBody.forceVip === undefined);
+    const earlyContextP = Promise.all([caseSafeP, pnlTaskP]).then(([state, task]) => {
+      if (!state.created || !state.recordId || task.error || notVipExcluded(task.value)) return null;
+      return saveCaseContext({ ...lookupBody, recordId: state.recordId, agentName: agentVal },
+        { snapshot: vipSnapshot(task.value), customerGaveId: "Yes", prior: freshPrior })
+        .then((warnings) => ({ recordId: state.recordId, warnings }));
+    }).catch(() => null);
+
     const [
       otherBrandsTask,
       pnlTask,
@@ -314,38 +386,8 @@ async function lookupHandler(event, hardEnd) {
       halloweenTask,
       birthdayTask,
     ] = await Promise.all([
-      optionalLookup("Other-brand check", async () => {
-        // The same search also lists today's claims for the free-bonus daily limit (no extra Lark call).
-        const caUsernameOnly = await search(TABLE_CUSTOMER_APPROACHING, [
-          { field_name: F.username, operator: "is", value: [uname] },
-        ], undefined, { fieldNames: [F.brand, F.inquiry, F.status], automaticFields: true });
-        return {
-          otherBrands: [...new Set(
-            caUsernameOnly
-              .map((r) => toDisplay(r.fields[F.brand]))
-              .filter((b) => b && b.toUpperCase() !== brandVal.toUpperCase())
-          )],
-          claimsToday: claimsTodayFrom(caUsernameOnly, brandVal, malaysiaToday(Date.now())),
-          birthdayGivenThisYear: birthdayGivenThisYearFrom(caUsernameOnly, brandVal, malaysiaToday(Date.now()).slice(0, 4)),
-        };
-      }, { otherBrands: [], claimsToday: null, birthdayGivenThisYear: false }),
-
-      optionalLookup("P&L tier", async () => {
-        if (!TABLE_PNL) return { tier: "", customerName: "", notVip: false };
-        const pnlMatches = await search(TABLE_PNL, [
-          { field_name: F.username, operator: "is", value: [uname] },
-          { field_name: F.brand, operator: "is", value: [brandVal] },
-        ]);
-        if (!pnlMatches.length) return { tier: "", customerName: "", notVip: true };
-        const tierMap = await getFieldOptionMap(TABLE_PNL, F.tier);
-        return {
-          tier: toDisplay(pnlMatches[0].fields[F.tier], tierMap),
-          customerName: toDisplay(pnlMatches[0].fields[F.titleName]) || toDisplay(pnlMatches[0].fields[F.titleNameOld]),
-          pnlRecordId: pnlMatches[0].record_id,
-          birthday: malaysiaDateOf(epochOf(pnlMatches[0].fields[F.birthday])),
-          notVip: false,
-        };
-      }, { tier: "", customerName: "", notVip: false }),
+      otherBrandsTaskP,
+      pnlTaskP,
 
       optionalLookup("Top 10 P&L", () => findRow(
         TABLE_TOP_PNL_NIGHT, uname, brandVal,
@@ -542,13 +584,22 @@ async function lookupHandler(event, hardEnd) {
           source: "auto", reason: "Non-VVIP", accountKey: chatAccess?.accountKey, brand: brandVal, username: uname }) });
       } catch (error) { console.warn("Non-VVIP row not removed", String(error?.message || error).slice(0, 160)); }
     }
-    const contextWarnings = !access.readOnly && caRecordId && !excludedNotVip ? await saveCaseContext({ ...lookupBody, recordId: caRecordId, agentName: agentVal }, { snapshot: vipSnapshot(pnlInfo), customerGaveId: "Yes" }) : [];
-    lookupWarnings.push(...contextWarnings);
-    if (!preview && !access.readOnly && caRecordId && !excludedNotVip && event.env?.UNKNOWN_TICKS) {
-      // This chat now keeps a CA row (VVIP, Unknown or forced), so it is no longer an exclusion.
-      try { await clearExclusion(event.env.UNKNOWN_TICKS, parseChatLink(chatLink)); }
-      catch (error) { console.warn("Exclusion record not cleared", String(error?.message || error).slice(0, 160)); }
+    // This chat now keeps a CA row (VVIP, Unknown or forced), so it is no longer an exclusion. Runs alongside the context write.
+    const exclusionClearedP = !preview && !access.readOnly && caRecordId && !excludedNotVip && event.env?.UNKNOWN_TICKS
+      ? Promise.resolve().then(() => clearExclusion(event.env.UNKNOWN_TICKS, parseChatLink(chatLink)))
+        .catch((error) => console.warn("Exclusion record not cleared", String(error?.message || error).slice(0, 160)))
+      : null;
+    let contextWarnings = [];
+    if (!access.readOnly && caRecordId && !excludedNotVip) {
+      const ownFreshRow = caseRecordState.created && caRecordId === caseRecordState.recordId;
+      const early = ownFreshRow ? await earlyContextP : null;
+      contextWarnings = early && early.recordId === caRecordId
+        ? early.warnings
+        : await saveCaseContext({ ...lookupBody, recordId: caRecordId, agentName: agentVal },
+          { snapshot: vipSnapshot(pnlInfo), customerGaveId: "Yes", ...(ownFreshRow ? { prior: freshPrior } : {}) });
     }
+    lookupWarnings.push(...contextWarnings);
+    await exclusionClearedP;
     return {
       statusCode: 200,
       body: JSON.stringify({

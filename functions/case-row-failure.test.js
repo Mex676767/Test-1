@@ -31,6 +31,8 @@ async function withLark({ caseSearch, create }, run) {
       calls.caseSearches++;
       return caseSearch(options);
     }
+    // The pre-create check rides on the lookup's read of the player's rows (no Inquiry condition): same answer, not counted.
+    if (text.includes("customer-table") && text.includes("/records/search")) return caseSearch(options);
     if (text.includes("vip-table")) return json({ code: 0, data: { items: [{ record_id: "vip1", fields: { Status: "Eligible", Brand: "PP", "Username/UID": "player1" } }], has_more: false } });
     return json({ code: 0, data: { items: [], has_more: false } });
   };
@@ -124,7 +126,7 @@ test("a healthy case row still comes back with an id, no warning, and the post-c
     const body = JSON.parse((await lookup()).body);
     assert.equal(body.caRecordId, "rec-created");
     assert.equal(body.caseRowError, undefined);
-    assert.equal(calls.caseSearches, 2, "pre-create check plus post-create dedupe");
+    assert.equal(calls.caseSearches, 1, "only the post-create dedupe is its own search; the pre-create check uses the player's rows the lookup already read");
   });
 });
 

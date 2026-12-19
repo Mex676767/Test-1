@@ -57,12 +57,15 @@ export async function handler(event) {
     if (!/^https:\/\/my\.livechatinc\.com\//.test(String(link || "").trim()) || !ID_RE.test(target.threadId) || (target.chatId && !ID_RE.test(target.chatId))) {
       return reply(400, { ok: false, error: "That is not a LiveChat chat link." });
     }
+    // The chat is looked up while the agent is identified; nothing of it is used unless the agent is known.
+    const chatP = findChat(account, target);
+    chatP.catch(() => { });
     const who = await identifyAgent(event.env, accountKey, agentToken, { withEmail: true, pat: account.pat });
     if (!who.ok) return reply(200, who);
 
     // A little earlier than now, so a small clock difference never hides the agent's first message.
     const openedAt = Date.now() - 5000;
-    let chat = await findChat(account, target);
+    let chat = await chatP;
     if (!chat) {
       for (const other of LIVECHAT_ACCOUNTS.filter((item) => item !== account)) {
         if (await findChat(other, target).catch(() => null)) return reply(200, { ok: false, error: "This chat is in your other LiveChat workspace. Open it there to follow up." });

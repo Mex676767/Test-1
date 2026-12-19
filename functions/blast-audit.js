@@ -4,6 +4,22 @@ import { identifyAgent } from "./_lib/livechat-identity.js";
 const ID = /^[A-Za-z0-9_.:-]{1,100}$/;
 const ACTIONS = new Set(["resume_chat", "send_event", "deactivate_chat", "add_user_to_chat", "remove_user_from_chat", "skip_ongoing"]);
 const OUTCOMES = new Set(["attempt", "accepted", "failed_or_unknown", "skipped"]);
+// A LiveChat login that was checked a moment ago is not checked again for every audit line: one blast writes about
+// eight lines per chat. Only successful checks are remembered, for a few minutes, and only who the agent is.
+const KNOWN_TTL_MS = 5 * 60_000;
+const known = new Map();
+export function forgetKnownAgents() { known.clear(); }
+async function agentFor(env, accountKey, agentToken) {
+  const key = `${accountKey}:${agentToken}`;
+  const hit = known.get(key);
+  if (hit && hit.expires > Date.now()) return hit.who;
+  const who = await identifyAgent(env, accountKey, agentToken, { signal: AbortSignal.timeout(5000) });
+  if (who.ok) {
+    if (known.size >= 200) known.delete(known.keys().next().value);
+    known.set(key, { who: { ok: true, login: who.login }, expires: Date.now() + KNOWN_TTL_MS });
+  }
+  return who;
+}
 const reply = (statusCode, data) => ({ statusCode, headers: { "Cache-Control": "no-store" }, body: JSON.stringify(data) });
 export const RETENTION_SECONDS = 90 * 86400; // same 90 days as RETENTION_DAYS in _lib/case-context.js
 function adminAllowed(event) {
@@ -28,7 +44,7 @@ export async function handler(event) {
       if (!adminAllowed(event)) return reply(403, { ok: false, error: "Admin key required to view blast history" });
     } else {
       if (!body.agentToken) return reply(401, { ok: false, error: "LiveChat login required" });
-      who = await identifyAgent(event.env, body.accountKey, body.agentToken, { signal: AbortSignal.timeout(5000) });
+      who = await agentFor(event.env, body.accountKey, body.agentToken);
       if (!who.ok) return reply(401, { ok: false, error: "Reconnect LiveChat to record blast history" });
     }
     const kv = event.env?.BLAST_AUDIT || event.env?.UNKNOWN_TICKS;

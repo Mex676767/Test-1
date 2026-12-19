@@ -29,7 +29,8 @@ async function withLark(route, run) {
     if (text.includes("customer-table/records/") && method === "DELETE") { kind = "delete"; log.deletes.push(text.split("/").pop()); }
     else if (text.includes("customer-table/records/") && method === "GET") { kind = "get"; log.gets.push(text.split("/").pop()); }
     else if (text.includes("customer-table") && text.endsWith("/records") && method === "POST") { kind = "create"; log.creates++; }
-    else if (text.includes("customer-table") && (parsed.filter?.conditions || []).some((c) => c.field_name === "Inquiry")) { kind = "caseSearch"; log.caseSearches++; }
+    // The pre-create check rides on the lookup's read of the player's rows; the post-create dedupe is its own search.
+    else if (text.includes("customer-table") && text.includes("/records/search")) { kind = "caseSearch"; log.caseSearches++; }
     const answered = await route(kind, text, options, log, () => never(options));
     if (answered) return answered;
     if (kind === "create") return json({ code: 0, data: { record: { record_id: "rec-created" } } });

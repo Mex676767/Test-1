@@ -43,12 +43,13 @@ async function removeCaseRow(record, recordId, agent, claimed, reason) {
 // Another case row of this conversation: another agent's, or this agent's for another username. A chat known only by its
 // chat ID can have old conversations too, so there only the last day counts. Unreadable counts as none: losing the
 // exclusion is worse than having both, and the export drops an exclusion that has a case.
-async function hasCaseRow(chat, removed) {
-  try {
-    const rows = await caseRowsOf([chat]);
-    return rows.some((row) => !removed.includes(row.recordId) && sameChat(row, chat)
-      && (chat.threadId && row.threadId ? true : row.createdTime > Date.now() - CHAT_ONLY_MS));
-  } catch (error) { console.warn("Case rows of the chat not checked", String(error?.message || error).slice(0, 160)); return false; }
+// The rows are read while the stale rows are being removed; the ones removed are left out afterwards.
+function readCaseRows(chat) {
+  return caseRowsOf([chat]).catch((error) => { console.warn("Case rows of the chat not checked", String(error?.message || error).slice(0, 160)); return []; });
+}
+function hasCaseRow(rows, chat, removed) {
+  return rows.some((row) => !removed.includes(row.recordId) && sameChat(row, chat)
+    && (chat.threadId && row.threadId ? true : row.createdTime > Date.now() - CHAT_ONLY_MS));
 }
 
 // Why the chat is excluded, or null when nothing says so. "No ID" is only for a customer who gave no username or UID.
@@ -68,23 +69,23 @@ async function tickReason(body, record, kv, ids) {
 }
 
 // Leftover blank rows of the same chat, created by earlier lookups of this agent.
+// Each row is still read before it is deleted; the rows are handled side by side instead of one after another.
 async function removeStaleRows(ids, agent, threadId, chatId) {
-  const deleted = [];
-  for (const recordId of ids) {
+  const removed = await Promise.all(ids.map(async (recordId) => {
     try {
-      if (isTrainingRecord(recordId)) continue;
+      if (isTrainingRecord(recordId)) return null;
       const record = await getRecord(TABLE_CUSTOMER_APPROACHING, recordId);
       const f = record?.fields || {};
-      if (isTrainingWrite({ recordId, username: toDisplay(f[CA.username]) })) continue;
-      if (toDisplay(f[CA.agentName]).trim() !== agent) continue;
-      if (!isBlank(f[CA.inquiry]) || !isBlank(f[CA.status]) || releasedAmount(f)) continue;
+      if (isTrainingWrite({ recordId, username: toDisplay(f[CA.username]) })) return null;
+      if (toDisplay(f[CA.agentName]).trim() !== agent) return null;
+      if (!isBlank(f[CA.inquiry]) || !isBlank(f[CA.status]) || releasedAmount(f)) return null;
       const link = parseChatLink(linkUrl(f[CA.link]));
-      if (!(threadId && link.threadId === threadId) && !(chatId && link.chatId === chatId)) continue;
+      if (!(threadId && link.threadId === threadId) && !(chatId && link.chatId === chatId)) return null;
       await deleteRecord(TABLE_CUSTOMER_APPROACHING, recordId);
-      deleted.push(recordId);
-    } catch (_) { }
-  }
-  return deleted;
+      return recordId;
+    } catch (_) { return null; }
+  }));
+  return removed.filter(Boolean);
 }
 
 export async function handler(event) {
@@ -126,13 +127,15 @@ export async function handler(event) {
     const at = Date.now();
     const source = body.source === "auto" ? "auto" : "manual";
     // Kept for QA compatibility: the per-agent tick is still written.
-    await putRetained(kv, tickKey(threadId, chatId, agent), "1", { threadId, chatId, agent, source, at });
-    if (!(await kv.get("meta:since"))) await kv.put("meta:since", String(at));
-
-    const reason = await tickReason(body, record, kv, exclusionIds);
-    if (!reason) { noteCounter("exclusionNoReason"); console.warn("Unknown tick without a usable reason"); }
+    // These four do not depend on each other, so they run together (the row itself was read first, above).
     // The widget's own claim state counts too: never delete a row the agent claimed a bonus on.
-    const claimed = body.claimed === true || await chatHasClaim(kv, threadId, chatId);
+    const [, , reason, claimed] = await Promise.all([
+      putRetained(kv, tickKey(threadId, chatId, agent), "1", { threadId, chatId, agent, source, at }),
+      kv.get("meta:since").then((since) => (since ? null : kv.put("meta:since", String(at)))),
+      tickReason(body, record, kv, exclusionIds),
+      body.claimed === true ? true : chatHasClaim(kv, threadId, chatId),
+    ]);
+    if (!reason) { noteCounter("exclusionNoReason"); console.warn("Unknown tick without a usable reason"); }
     let row = {};
     if (recordId) {
       try {
@@ -140,6 +143,8 @@ export async function handler(event) {
         row = recordGone ? { deleted: recordId } : await removeCaseRow(record, recordId, agent, claimed, reason);
       } catch (_) { row = { kept: "error" }; warnings.push("The case row could not be removed; it was kept."); }
     }
+    const chat = { ...exclusionIds, account: clean(body.accountKey) };
+    const caseRowsP = reason && !claimed && !row.kept ? readCaseRows(chat) : null;
     const staleDeleted = !reason || claimed || row.kept === "claimed" ? [] : await removeStaleRows(staleIds, agent, threadId, chatId);
     if (row.kept) {
       if (row.kept === "noReason") warnings.push(NO_REASON_WARNING);
@@ -151,8 +156,7 @@ export async function handler(event) {
       return reply(200, { ok: true, ticked: true, excluded: false, kept: row.kept, staleDeleted, ...(warnings.length ? { warnings } : {}) });
     }
     if (claimed) return reply(200, { ok: true, ticked: true, excluded: false, kept: "claimed", staleDeleted, ...(warnings.length ? { warnings } : {}) });
-    const chat = { ...exclusionIds, account: clean(body.accountKey) };
-    if (reason && await hasCaseRow(chat, [row.deleted, ...staleDeleted])) {
+    if (caseRowsP && hasCaseRow(await caseRowsP, chat, [row.deleted, ...staleDeleted])) {
       await clearExclusion(kv, { threadId, chatId });
       return reply(200, { ok: true, ticked: true, excluded: false, caseExists: true, reason, ...(row.deleted ? { deleted: row.deleted } : {}), staleDeleted, ...(warnings.length ? { warnings } : {}) });
     }
