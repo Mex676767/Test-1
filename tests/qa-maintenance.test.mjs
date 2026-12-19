@@ -17,3 +17,21 @@ test('maintenance refuses missing configuration and stops on warnings without le
   await assert.rejects(maintain({}), /required/);
   await assert.rejects(maintain({ origin: 'https://app.invalid', key: 'never-print-this', fetcher: async () => ({ ok: true, json: async () => ({ ok: true, eligible: {}, warnings: ['configuration missing'] }) }) }), error => !error.message.includes('never-print-this') && /review/.test(error.message));
 });
+
+test('reaching the page budget is not an error: the counts so far and the unfinished scopes are returned', async () => {
+  let calls = 0;
+  const output = await maintain({ origin: 'https://app.invalid', key: 'fake', maxPages: 3, pause: async () => {}, fetcher: async () => {
+    calls++;
+    return { ok: true, json: async () => ({ ok: true, eligible: { cases: 2, kv: 5 }, warnings: [], next: { cases: null, logs: 'more' } }) };
+  } });
+  assert.equal(calls, 3);
+  assert.deepEqual(output, { dryRun: true, counts: { cases: 6, kv: 15 }, pages: 3, unfinished: ['logs'] });
+});
+
+test('a run that finishes reports no unfinished scope, and the default budget is 300 pages', async () => {
+  const done = await maintain({ origin: 'https://app.invalid', key: 'fake', apply: true, pause: async () => {}, fetcher: async () => ({ ok: true, json: async () => ({ ok: true, deleted: { claims: 4 }, warnings: [], next: {} }) }) });
+  assert.deepEqual(done, { dryRun: false, counts: { claims: 4 }, pages: 1, unfinished: [] });
+  let calls = 0;
+  const endless = await maintain({ origin: 'https://app.invalid', key: 'fake', pause: async () => {}, fetcher: async () => { calls++; return { ok: true, json: async () => ({ ok: true, eligible: {}, warnings: [], next: { logs: 'more' } }) }; } });
+  assert.deepEqual([calls, endless.pages, endless.unfinished], [300, 300, ['logs']]);
+});

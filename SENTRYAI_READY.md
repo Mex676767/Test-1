@@ -228,7 +228,8 @@ Code: `functions/_lib/ticket-timeline.js`. GET calls only, with the server's rea
 - Setup: add the repository secret `SCAN_KEY` in GitHub (Settings > Secrets and variables > Actions), with the same value as the Pages variable `SCAN_KEY`. Without it every run fails and deletes nothing.
 - Preview: Actions > retention cleanup > Run workflow, leaving "apply" unticked, prints the counts that would be deleted. Do this once before the first scheduled run.
 - Stop: Actions > retention cleanup > Disable workflow.
-- A failed run (red in Actions) deleted what it reached and stopped; the next day's run continues. A large backlog can take several days: a run stops at 100 pages.
+- A run prints one line of counts, for example `{"dryRun":true,"counts":{"cases":120,"claims":80,"kv":0,"images":3},"pages":14,"unfinished":[]}`. It stops at 300 pages; if that is reached the run still passes, shows a yellow warning naming the scopes it did not finish, and (when deleting) the next day's run carries on. A preview reads large pages because it only counts; a deleting run handles 100 Lark rows per table per request.
+- A failed run (red in Actions) means an error, not the page limit: what it had already deleted stays deleted, and the next day's run tries again. The first preview on 19 December 2026 hit the old 100-page limit, which then counted as a failure and printed no counts; that is what this paragraph replaced.
 - KV records written before this change were stored with a 45-day expiry and still disappear at 45 days unless the app updates them; records written after it are kept 90 days. `/qa-export` now returns up to 90 days and reports `retentionDays: 90`.
 - Still unverified when deletion was switched on: whether Birthday Bonus `Claimed` history and Lark reports or views survive the deletion of old Customer Approaching rows, and a ticket still open after 90 days loses its pictures. The user chose to enable all scopes knowing this.
 

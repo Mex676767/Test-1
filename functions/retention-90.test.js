@@ -82,3 +82,35 @@ test('the scheduled workflow: daily at 04:00 Malaysia time it deletes, a manual 
 test('the scheduled run asks for all five scopes', () => {
   assert.match(read('../scripts/qa-maintenance.mjs'), /let scopes = \['cases', 'claims', 'logs', 'blast', 'images'\];/);
 });
+
+test('a preview reads the largest pages (it only counts); applying keeps each request small', async t => {
+  const sizes = async (apply) => {
+    const h = fakeLark(t, { cases: [], claims: [] });
+    const seen = { lark: [], kv: {}, images: null };
+    const base = globalThis.fetch;
+    globalThis.fetch = async (input, options = {}) => {
+      const url = new URL(input);
+      if (url.pathname.endsWith('/records/search')) seen.lark.push(Number(url.searchParams.get('page_size')));
+      return base(input, options);
+    };
+    const kv = { async list({ prefix, limit }) { seen.kv[prefix] = limit; return { keys: [], list_complete: true }; } };
+    const images = { async list({ limit }) { seen.images = limit; return { objects: [], truncated: false }; } };
+    let cursor = {};
+    // The KV scope hands out one prefix per request; follow it to the end like the runner does.
+    for (let page = 0; page < 10; page++) {
+      const reply = await run({ ...h.env, UNKNOWN_TICKS: kv, TICKET_IMAGES: images }, { apply, scopes: page ? ['logs'] : ['cases', 'claims', 'logs', 'images'], cursor });
+      assert.equal(reply.ok, true);
+      if (!reply.next.logs) break;
+      cursor = { logs: reply.next.logs };
+    }
+    return seen;
+  };
+  const preview = await sizes(false);
+  assert.deepEqual(preview.lark, [500, 500]);
+  assert.deepEqual(preview.kv, { 't:': 1000, 'claim:': 1000, 'blast-audit:': 1000, 'qa-ticket-link:': 1000, 'qa-claim-warning:': 1000, 'qa-claim-pending:': 1000 });
+  assert.equal(preview.images, 1000);
+  const applied = await sizes(true);
+  assert.deepEqual(applied.lark, [100, 100]);
+  assert.deepEqual(applied.kv, { 't:': 500, 'claim:': 500, 'blast-audit:': 500, 'qa-ticket-link:': 100, 'qa-claim-warning:': 500, 'qa-claim-pending:': 100 });
+  assert.equal(applied.images, 100);
+});
