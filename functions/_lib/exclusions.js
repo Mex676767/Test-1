@@ -29,7 +29,7 @@ async function readRef(kv, ref) {
   try { return JSON.parse((await kv.get(exclusionRefKey(ref))) || 'null'); } catch (_) { return null; }
 }
 
-// One key per chat, updated in place. The first exclusion time fixes the dated key and the 45-day expiry.
+// One key per chat, updated in place. The first exclusion time fixes the dated key and the 90-day expiry.
 export async function putExclusion(kv, { chatId, threadId, account, agent, brand, reason }, now = Date.now()) {
   if (!exclusionReason(reason)) return { skipped: NO_REASON_WARNING };
   const ref = chatRef(threadId, chatId);
@@ -52,7 +52,7 @@ export async function putExclusion(kv, { chatId, threadId, account, agent, brand
   if (expiration <= Math.floor(now / 1000) + 60) {
     if (key) await kv.delete(key);
     await kv.delete(exclusionRefKey(ref));
-    return { skipped: 'The exclusion is past the 45-day retention window.' };
+    return { skipped: 'The exclusion is past the 90-day retention window.' };
   }
   key ||= exclusionKey(mytDay(time), meta.account, ref);
   const metadata = { ...meta, time };

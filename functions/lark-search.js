@@ -266,7 +266,7 @@ async function lookupHandler(event, hardEnd) {
         }
       }
 
-      // Existing incomplete cases are retained until the 45-day maintenance expiry.
+      // Existing incomplete cases are retained until the 90-day maintenance expiry.
 
       let created = false;
       if (!preview && !recordId) {

@@ -1,7 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import { adapt } from './_lib/adapt.js';
 import { listFields, getFieldOptionMap, searchPage, runAsBackgroundCall as runWithRequestStart, TABLE_CUSTOMER_APPROACHING } from './_lib/lark.js';
-import { text, RETENTION_MS } from './_lib/case-context.js';
+import { text, RETENTION_MS, RETENTION_DAYS } from './_lib/case-context.js';
 import { CLAIM_FIELDS, claimWarningKey } from './_lib/claim-history.js';
 import { CLAIM_ATL_FIELD, overAtlLimit } from './_lib/atl.js';
 import { EXCLUSION_PREFIX, exclusionItem, mytDay } from './_lib/exclusions.js';
@@ -209,7 +209,7 @@ export async function handler(event) {
     // Exclusion-only and follow-up-only pages are KV reads (exclusions plus a few small case searches), so no lease.
     if (!withCases && q.part !== 'tickets') {
       const list = q.part === 'followUps' ? await listFollowUps(kv, q, floor) : await dropExcludedCases(await listExclusions(kv, q, floor), q, floor);
-      const body = { ok: true, ...list, retentionDays: 45 };
+      const body = { ok: true, ...list, retentionDays: RETENTION_DAYS };
       if (!(list.exclusionsIncomplete || list.followUpsIncomplete)) {
         if (cache.size >= 8) cache.delete(cache.keys().next().value);
         cache.set(key, { at: Date.now(), body });
@@ -224,7 +224,7 @@ export async function handler(event) {
     }
     if (q.part === 'tickets') {
       const list = await listTickets(env, q, floor);
-      const body = { ok: true, ...list, retentionDays: 45 };
+      const body = { ok: true, ...list, retentionDays: RETENTION_DAYS };
       if (!list.ticketsIncomplete && !list.ticketsRetryAfter) {
         if (cache.size >= 8) cache.delete(cache.keys().next().value);
         cache.set(key, { at: Date.now(), body });
@@ -288,7 +288,7 @@ export async function handler(event) {
       const options = Array.from(optionMap.values()).filter(Boolean);
       if (options.length) inquiryOptions = options;
     } catch (_) { /* Keep the case export available when inquiry metadata cannot load. */ }
-    const body = { ok: true, rows, next: page.next || null, warnings: CASE_FIELDS.filter(f => !actual.has(f)).map(f => `Missing field: ${f}`), retentionDays: 45,
+    const body = { ok: true, rows, next: page.next || null, warnings: CASE_FIELDS.filter(f => !actual.has(f)).map(f => `Missing field: ${f}`), retentionDays: RETENTION_DAYS,
       inquiryOptions, ...(inquiryOptions === null ? { inquiryOptionsError: true } : {}) };
     if (unresolvedOptions) body.warnings.push(`${unresolvedOptions} Inquiry/Status option(s) could not be turned into text and were left out.`);
     if (withLists) {

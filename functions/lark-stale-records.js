@@ -105,7 +105,7 @@ export async function handler(event) {
       if (isTrainingWrite({ deleteRecordId })) return { statusCode: 200, body: JSON.stringify({ ok: true, training: true }) };
       const rec = await getRecord(TABLE_CUSTOMER_APPROACHING, deleteRecordId, { automaticFields: true });
       const f = rec.fields || {};
-      if (!Number(rec.created_time) || Date.now() - Number(rec.created_time) < RETENTION_MS) return { statusCode: 409, body: JSON.stringify({ ok: false, error: 'Lookup records are retained for 45 days, including incomplete records.' }) };
+      if (!Number(rec.created_time) || Date.now() - Number(rec.created_time) < RETENTION_MS) return { statusCode: 409, body: JSON.stringify({ ok: false, error: 'Lookup records are retained for 90 days, including incomplete records.' }) };
       if (toDisplay(f[CA.agentName]).trim() !== agent) {
         return { statusCode: 403, body: JSON.stringify({ ok: false, error: "This record belongs to a different agent." }) };
       }

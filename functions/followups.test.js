@@ -80,7 +80,7 @@ const read = async (env, kv, query = {}) => {
   return { status: res.statusCode, body: JSON.parse(res.body) };
 };
 
-test('a follow-up comment saves one 45-day record without player data, and the export lists it', async (t) => {
+test('a follow-up comment saves one 90-day record without player data, and the export lists it', async (t) => {
   const kv = fakeKv();
   const calls = tickets(t);
   const res = await send(kv, comment({ remark: 'Told player1 RM50 is credited' }));
@@ -169,7 +169,7 @@ test('oversized metadata never goes over the KV metadata limit; the newest times
 
 test('an expired record starts again; one saved before all times were kept still counts its first time', async () => {
   const record = { chatId: 'CHAT1', threadId: 'THREAD1', account: 'lc1', agent: 'A', ticketRef: REF, ticketId: 1 };
-  const now = Date.now(), old = now - 46 * DAY, recent = now - DAY;
+  const now = Date.now(), old = now - 91 * DAY, recent = now - DAY;
   const expired = fakeKv();
   await expired.put('followupref:lc1:THREAD1', JSON.stringify({ key: 'followup:x', time: old, times: [old], timesTruncated: true }));
   await putFollowUp(expired, record, now);

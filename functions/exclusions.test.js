@@ -103,7 +103,7 @@ test('a confirmed Non-VVIP lookup writes no VIP Status / Customer Gave ID; the a
   assert.deepEqual(Object.keys(meta).sort(), ['account', 'agent', 'brand', 'chatId', 'reason', 'threadId', 'time']);
   assert.equal(meta.reason, 'Non-VVIP');
   assert.ok(!JSON.stringify([...kv.data.values()]).includes('player1'), 'no username is stored anywhere in KV');
-  assert.ok(kv.data.get(keys[0]).expiration * 1000 - Date.now() > RETENTION_MS - 120000, '45-day expiry');
+  assert.ok(kv.data.get(keys[0]).expiration * 1000 - Date.now() > RETENTION_MS - 120000, '90-day expiry');
 
   const exported = await exportExclusions(h.env, kv);
   assert.equal(exported.status, 200);
@@ -499,7 +499,7 @@ test('export pages exclusions with their own cursor, filters by account and rang
   assert.equal((await exportExclusions(h.env, kv, { exclusionsCursor: 'not-a-cursor' })).status, 400);
 });
 
-test('a full 45-day range with quiet days is paged to the end, and a failed list never hides the cases', async (t) => {
+test('a full retention range with quiet days is paged to the end, and a failed list never hides the cases', async (t) => {
   const h = fakeLark(t, { caRows: [{ record_id: 'r1', created_time: Date.now() - 1000, fields: { Username: 'u', 'LiveChat Account': 'lc1' } }] });
   const kv = fakeKv();
   for (const days of [40, 21, 0]) await putExclusion(kv, { threadId: `D${days}`, account: 'lc1', agent: 'A', reason: 'No ID' }, Date.now() - days * 86400000);

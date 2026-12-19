@@ -13,7 +13,7 @@ export async function handler(event) {
     }
     const record = await getRecord(TABLE_CUSTOMER_APPROACHING, recordId, { automaticFields: true });
     if (isTrainingWrite({ recordId, username: toDisplay(record.fields?.Username) })) return { statusCode: 200, body: JSON.stringify({ ok: true, training: true }) };
-    if (!Number(record.created_time) || Date.now() - Number(record.created_time) < RETENTION_MS) return { statusCode: 409, body: JSON.stringify({ ok: false, error: 'Cases are retained for 45 days, including incomplete records.' }) };
+    if (!Number(record.created_time) || Date.now() - Number(record.created_time) < RETENTION_MS) return { statusCode: 409, body: JSON.stringify({ ok: false, error: 'Cases are retained for 90 days, including incomplete records.' }) };
     const owner = toDisplay(record.fields?.['Agent Name']).trim();
     if (!ownedBy(owner, agentName)) {
       return { statusCode: 409, body: JSON.stringify({ ok: false, error: `This record belongs to ${owner} — not removed.` }) };

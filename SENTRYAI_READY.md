@@ -223,6 +223,17 @@ Code: `functions/_lib/ticket-timeline.js`. GET calls only, with the server's rea
 
 ## Retention and recovery
 
+**Changed 19 December 2026 (user decision): retention is 90 days, not 45, and deletion is automatic.** `RETENTION_DAYS` in `functions/_lib/case-context.js` is the one setting (the Blast audit log and the widget's local cache use the same 90 days). `.github/workflows/retention-cleanup.yml` runs `node scripts/qa-maintenance.mjs --apply` every day at 04:00 Malaysia time (20:00 UTC) against the production site, for all five scopes: Customer Approaching rows, Bonus Claim Log rows, KV logs, Blast audit entries and ticket images. Deletion cannot be undone.
+
+- Setup: add the repository secret `SCAN_KEY` in GitHub (Settings > Secrets and variables > Actions), with the same value as the Pages variable `SCAN_KEY`. Without it every run fails and deletes nothing.
+- Preview: Actions > retention cleanup > Run workflow, leaving "apply" unticked, prints the counts that would be deleted. Do this once before the first scheduled run.
+- Stop: Actions > retention cleanup > Disable workflow.
+- A failed run (red in Actions) deleted what it reached and stopped; the next day's run continues. A large backlog can take several days: a run stops at 100 pages.
+- KV records written before this change were stored with a 45-day expiry and still disappear at 45 days unless the app updates them; records written after it are kept 90 days. `/qa-export` now returns up to 90 days and reports `retentionDays: 90`.
+- Still unverified when deletion was switched on: whether Birthday Bonus `Claimed` history and Lark reports or views survive the deletion of old Customer Approaching rows, and a ticket still open after 90 days loses its pictures. The user chose to enable all scopes knowing this.
+
+The original notes follow; where they say 45 days, read 90.
+
 `POST /qa-retention`, protected by existing `x-scan-key`, defaults to dry-run. Mutation requires JSON `apply: true`. It uses bounded pages and returns per-scope cursors. It is separate from export and agent polling.
 
 Expiry is 45 days after record creation for every tier, including incomplete cases. The operation checks native creation time again immediately before deletion. It covers CA rows, Bonus Claim Log rows, recognized app log/recovery KV prefixes, and expired app-owned `tickets/` R2 image objects. Source P&L/eligibility tables, original LiveChat conversations, and the external ticket system are not deleted. Training records are skipped. Image removal means old ticket image links expire too.
@@ -236,7 +247,7 @@ node scripts/qa-maintenance.mjs
 node scripts/qa-maintenance.mjs --apply
 ```
 
-The first command previews; the second applies. They read configuration only from the environment. Run preview first and review counts. The runner follows unfinished cursors, stops on failures/warnings or its page budget, and prints only aggregate counts. Schedule repeated runs and monitor failures; physical deletion occurs on a successful maintenance run, not at an exact millisecond. No scheduler was installed and no maintenance command was run against production. A missing scheduler means Lark/R2 physical deletion will not happen automatically, although export still excludes expired records and KV TTLs still apply.
+The first command previews; the second applies. They read configuration only from the environment. Run preview first and review counts. The runner follows unfinished cursors, stops on failures/warnings or its page budget, and prints only aggregate counts. Schedule repeated runs and monitor failures; physical deletion occurs on a successful maintenance run, not at an exact millisecond. When this was written no scheduler was installed (one now exists, see the top of this section) and no maintenance command had been run against production. A missing scheduler means Lark/R2 physical deletion will not happen automatically, although export still excludes expired records and KV TTLs still apply.
 
 ## Attached merge script review — not executed
 

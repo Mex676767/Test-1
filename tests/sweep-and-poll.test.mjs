@@ -273,10 +273,10 @@ test('the storage listener marks storage dirty before saving', () => {
   assert.match(app, /if \(e\.key !== STATE_STORAGE_KEY\) return;\s*storageDirty = true;[^\n]*\s*saveState\(\);/);
 });
 
-test('active local case changes cannot extend its absolute 45-day retention', () => {
+test('active local case changes cannot extend its absolute 90-day retention', () => {
   const h = saveHarness();
   h.save();
-  h.clock.now += 45 * 86400000;
+  h.clock.now += 90 * 86400000;
   h.state.c1.inquiry = ['Unknown'];
   h.save();
   assert.equal(h.state.c1, undefined);

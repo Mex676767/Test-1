@@ -1,4 +1,5 @@
-// Schedule this after deployment, off-peak. Dry-run unless --apply is supplied.
+// Deletes app records past the retention period (90 days) through POST /qa-retention. Dry-run unless --apply is supplied.
+// Run every day at 04:00 Malaysia time by .github/workflows/retention-cleanup.yml.
 // Credentials and the app origin come only from the scheduler environment.
 import { pathToFileURL } from 'node:url';
 export async function maintain({ origin, key, apply = false, fetcher = fetch, maxPages = 100, pause = ms => new Promise(r => setTimeout(r, ms)) }) {
