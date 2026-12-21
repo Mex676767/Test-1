@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Bonus Setup</title>
   <link rel="stylesheet" href="style.css" />
-  <link rel="stylesheet" href="bonus-admin.css?v=20261221-2" />
+  <link rel="stylesheet" href="bonus-admin.css?v=20261221-3" />
 </head>
 <body class="bonus-admin-page">
   <main class="bonus-admin-shell">
@@ -101,9 +101,8 @@
 
     <section class="bonus-admin-card" id="transcriptCard">
       <div class="bonus-admin-section-head"><h2>Chat transcript download</h2></div>
-      <p class="bonus-admin-help">Reads every conversation that started in the chosen days from LiveChat's archive and saves them as one file, one row per message (chat, time, who wrote it, text). Needs the admin key (the same value as <code>SCAN_KEY</code> in Cloudflare) because the file holds customer conversations. At most 92 days at a time. Nothing is saved or changed in LiveChat or Lark.</p>
+      <p class="bonus-admin-help">Reads every conversation that started in the chosen days from LiveChat's archive and saves them as one file, one row per message (chat, time, who wrote it, text). At most 92 days at a time. Nothing is saved or changed in LiveChat or Lark.</p>
       <div class="tc-form">
-        <label class="tr-key">Admin key<input id="trKey" class="input mono" type="password" autocomplete="off" placeholder="Not stored; asked again after a reload" /></label>
         <label>First day<input id="trFrom" class="input" type="date" /></label>
         <label>Last day (included)<input id="trTo" class="input" type="date" /></label>
         <div class="tc-licenses">
@@ -144,7 +143,7 @@ Active, Amount Eligible                           → Checkbox fields</pre>
   <script src="bonus-admin.js"></script>
   <script src="transfer-count-admin.js?v=20261221-1"></script>
   <script src="exclusion-count-admin.js?v=20261221-1"></script>
-  <script src="transcript-download-admin.js?v=20261221-1"></script>
+  <script src="transcript-download-admin.js?v=20261221-2"></script>
 
 </body>
 </html>
