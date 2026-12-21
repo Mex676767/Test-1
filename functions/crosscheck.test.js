@@ -80,6 +80,31 @@ test("without SCAN_KEY and without the Agent Logins table the endpoint does not 
   assert.equal(w.log.searches.length, 0);
 });
 
+test("the exclusion list (admin page count) is read without a key; every other step still needs one", async (t) => {
+  const w = world();
+  t.after(w.restore);
+  const listCalls = [];
+  const kv = { list: async (options) => {
+    listCalls.push(options);
+    return { list_complete: !!options.cursor, cursor: "next-page", keys: [
+      { name: "excl:20261219:lc1:T1", metadata: { chatId: "C1", threadId: "T1", account: "lc1", agent: "96 Alice", brand: "PP", reason: "Non-VVIP", time: 1797650000000 } },
+      { name: "excl:20261219:lc1:BAD", metadata: { reason: "Something else", account: "lc1", time: 1 } },
+    ] };
+  } };
+  for (const env of [{ ...ENV, UNKNOWN_TICKS: kv }, { UNKNOWN_TICKS: kv }]) {
+    const first = await call({ step: "exclusions" }, { key: null, env });
+    assert.deepEqual([first.status, first.ok, first.configured, first.next], [200, true, true, "next-page"]);
+    assert.deepEqual(first.exclusions, [{ chatId: "C1", threadId: "T1", account: "lc1", agent: "96 Alice", brand: "PP", reason: "Non-VVIP", time: 1797650000000 }]);
+  }
+  assert.equal((await call({ step: "exclusions", cursor: "next-page" }, { key: null, env: { ...ENV, UNKNOWN_TICKS: kv } })).next, "");
+  assert.deepEqual(listCalls.map((options) => [options.prefix, options.cursor]), [["excl:", undefined], ["excl:", undefined], ["excl:", "next-page"]]);
+  assert.equal((await call({ step: "exclusions" }, { key: null })).configured, false, "no store bound");
+  for (const step of ["ticks", "recorded", "agents", "chatlog", "existing", "write"]) {
+    assert.equal((await call({ step, threadId: "THREAD1" }, { key: null, env: { ...ENV, UNKNOWN_TICKS: kv } })).status, 401, step);
+  }
+  assert.equal(w.log.searches.length, 0);
+});
+
 function withLiveChatLogins(w, { accounts }) {
   const inner = globalThis.fetch;
   w.log.accountCalls = 0;

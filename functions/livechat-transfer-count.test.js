@@ -114,11 +114,15 @@ const call = async (body, { env = ENV, key = "scan-secret", method = "POST" } = 
   return { status: result.statusCode, body: JSON.parse(result.body) };
 };
 
-test("endpoint is hidden without SCAN_KEY and refuses a wrong key", async () => {
-  assert.equal((await call({ accountKey: "lc2" }, { env: {} })).status, 404);
-  assert.equal((await call({ accountKey: "lc2" }, { key: "nope" })).status, 401);
-  assert.equal((await call({ accountKey: "lc2" }, { key: null })).status, 401);
-  assert.equal((await call({ accountKey: "lc2" }, { method: "GET" })).status, 405);
+test("endpoint needs no admin key (with or without SCAN_KEY set) and still refuses anything but POST", async () => {
+  const w = world({ pages: () => ({ chats: sampleChats(), next_page_id: "", found_chats: 2 }) });
+  try {
+    for (const options of [{ env: {}, key: null }, { key: null }, { key: "nope" }]) {
+      const res = await call({ accountKey: "lc2", from: "2026-10-01", to: "2026-11-01" }, options);
+      assert.deepEqual([res.status, res.body.ok], [200, true], JSON.stringify(options));
+    }
+    assert.equal((await call({ accountKey: "lc2" }, { method: "GET" })).status, 405);
+  } finally { w.restore(); }
 });
 
 test("endpoint pages through October with the right window and adds the counts for the chosen license", async () => {

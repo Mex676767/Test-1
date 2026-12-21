@@ -108,6 +108,18 @@ async function listArchives(account, { from, to, pageId }) {
 
 export async function handler(event) {
   try {
+    // The admin page's Non-VVIP / No ID count reads the exclusion list without a key (owner decision, 21 December
+    // 2026: a login system is to replace it). Metadata only: chat IDs, license, agent, brand, reason, time.
+    let openStep = "";
+    try { openStep = JSON.parse(event.body || "{}")?.step; } catch (_) { /* answered below */ }
+    if (openStep === "exclusions") {
+      const kv = event.env?.UNKNOWN_TICKS;
+      if (!kv) return reply(200, { ok: true, configured: false, exclusions: [], next: "" });
+      const cursor = clean(JSON.parse(event.body).cursor);
+      const listed = await kv.list({ prefix: EXCLUSION_PREFIX, limit: 1000, ...(cursor ? { cursor } : {}) });
+      const exclusions = listed.keys.map(exclusionItem).filter(Boolean);
+      return reply(200, { ok: true, configured: true, exclusions, next: listed.list_complete ? "" : clean(listed.cursor) });
+    }
     const adminKey = clean(event.env?.SCAN_KEY);
     if (!adminKey && !TABLE_AGENT_LOGINS) return reply(404, { ok: false, error: "Not found" });
     const isAdmin = sameKey(clean(event.headers?.["x-scan-key"]), adminKey);
@@ -182,14 +194,6 @@ export async function handler(event) {
       const ticks = listed.keys.map((key) => key.metadata).filter((meta) => meta && meta.agent);
       const since = Number(await kv.get("meta:since")) || 0;
       return reply(200, { ok: true, configured: true, ticks, next: listed.list_complete ? "" : clean(listed.cursor), since });
-    }
-
-    if (body.step === "exclusions") {
-      const kv = event.env?.UNKNOWN_TICKS;
-      if (!kv) return reply(200, { ok: true, configured: false, exclusions: [], next: "" });
-      const listed = await kv.list({ prefix: EXCLUSION_PREFIX, limit: 1000, ...(clean(body.cursor) ? { cursor: clean(body.cursor) } : {}) });
-      const exclusions = listed.keys.map(exclusionItem).filter(Boolean);
-      return reply(200, { ok: true, configured: true, exclusions, next: listed.list_complete ? "" : clean(listed.cursor) });
     }
 
     if (body.step === "agents") {

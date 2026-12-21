@@ -14,13 +14,6 @@ const reply = (statusCode, body) => ({ statusCode, headers, body: JSON.stringify
 const clean = (value) => String(value ?? "").trim();
 const CHAT_ID_RE = /^[A-Za-z0-9_-]{4,64}$/;
 
-function sameKey(a, b) {
-  if (!a || !b || a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i += 1) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
-}
-
 async function post(pat, path, payload) {
   const response = await fetch(`${API}/${path}`, {
     method: "POST",
@@ -59,9 +52,7 @@ function groupNames(dir) {
 
 export async function handler(event) {
   try {
-    const adminKey = clean(event.env?.SCAN_KEY);
-    if (!adminKey) return reply(404, { ok: false, error: "Not found" });
-    if (!sameKey(clean(event.headers?.["x-scan-key"]), adminKey)) return reply(401, { ok: false, error: "Wrong or missing admin key." });
+    // No key (owner decision, 21 December 2026): a login system is to replace it. Until then this is open like the rest of the API.
     if (event.httpMethod !== "POST") return reply(405, { ok: false, error: "Method not allowed" });
 
     const body = JSON.parse(event.body || "{}");
