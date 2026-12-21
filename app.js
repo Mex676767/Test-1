@@ -4897,7 +4897,7 @@ function ticketNoteFresh() {
 // browser, so both LiveChat accounts and every browser show the same pins. "This browser only" (Settings): the old way,
 // one list per LiveChat account, nothing sent to the server. Each pin keeps a small snapshot so it can still be shown
 // when the ticket is not in the loaded list.
-const TICKET_PIN_LIMIT = 10;
+// No limit on how many tickets can be pinned (owner decision, 21 December 2026): the pinned list scrolls instead.
 let ticketPinUndo = null;
 let ticketPinUndoTimer = null;
 
@@ -4916,8 +4916,7 @@ function ticketPinLoad() {
   try { saved = JSON.parse(localStorage.getItem(ticketPinKey()) || "null"); } catch (_) { saved = null; }
   const seen = new Set();
   const pins = (Array.isArray(saved?.pins) ? saved.pins : [])
-    .filter(pin => pin && typeof pin.ref === "string" && pin.ref && !seen.has(pin.ref) && seen.add(pin.ref))
-    .slice(0, TICKET_PIN_LIMIT);
+    .filter(pin => pin && typeof pin.ref === "string" && pin.ref && !seen.has(pin.ref) && seen.add(pin.ref));
   return { pins, collapsed: Boolean(saved?.collapsed), at: Number(saved?.at) || 0 };
 }
 
@@ -4940,7 +4939,7 @@ function ticketPinAdopt(key, data) {
   if (ticketPinKey() !== key) return false;
   const store = ticketPinLoad();
   if (!(Number(data?.at) > store.at)) return false;
-  store.pins = (Array.isArray(data.pins) ? data.pins : []).filter(pin => pin && typeof pin.ref === "string" && pin.ref).slice(0, TICKET_PIN_LIMIT);
+  store.pins = (Array.isArray(data.pins) ? data.pins : []).filter(pin => pin && typeof pin.ref === "string" && pin.ref);
   store.at = Number(data.at);
   ticketPinSave(store);
   for (const id of Object.keys(state)) renderTicketSlot(id);
@@ -4973,7 +4972,7 @@ function ticketPinSync() {
       let old = null;
       try { old = JSON.parse(localStorage.getItem(`rc-ticket-pins:${account}`) || "null"); } catch (_) { old = null; }
       for (const pin of Array.isArray(old?.pins) ? old.pins : []) {
-        if (pin && typeof pin.ref === "string" && pin.ref && !seen.has(pin.ref) && store.pins.length < TICKET_PIN_LIMIT) { seen.add(pin.ref); store.pins.push(pin); }
+        if (pin && typeof pin.ref === "string" && pin.ref && !seen.has(pin.ref)) { seen.add(pin.ref); store.pins.push(pin); }
       }
     }
     if (!store.pins.length) return;
@@ -5024,7 +5023,6 @@ function toggleTicketPin(chatId, ref) {
     return "unpinned";
   }
   ticketPinUndo = null;
-  if (store.pins.length >= TICKET_PIN_LIMIT) return "full";
   store.pins.unshift(ticketPinSnapshot(ticketPinFind(chatId, ref) || { ref }));
   ticketPinSave(store, { touch: true });
   return "pinned";
@@ -5036,7 +5034,7 @@ function undoTicketUnpin() {
   ticketPinUndo = null;
   if (!undo) return false;
   const store = ticketPinLoad();
-  if (store.pins.length >= TICKET_PIN_LIMIT || store.pins.some(pin => pin.ref === undo.pin.ref)) return false;
+  if (store.pins.some(pin => pin.ref === undo.pin.ref)) return false;
   store.pins.splice(Math.min(undo.index, store.pins.length), 0, undo.pin);
   ticketPinSave(store, { touch: true });
   return true;
@@ -5044,9 +5042,8 @@ function undoTicketUnpin() {
 
 function renderTicketPinButton(chatId, ref, store, { text = false } = {}) {
   const on = store.pins.some(pin => pin.ref === ref);
-  const full = !on && store.pins.length >= TICKET_PIN_LIMIT;
-  const tip = on ? `Unpin ${ref}` : full ? `Pin limit reached (${TICKET_PIN_LIMIT}). Unpin one first.` : `Pin ${ref} to the top`;
-  return `<button type="button" class="${text ? "ticket-pin-text" : "ticket-pin-btn"}${on ? " pinned" : ""}" data-action="toggleTicketPin" data-chat="${escapeHtml(chatId)}" data-ref="${escapeHtml(ref)}" aria-pressed="${on}" aria-label="${escapeHtml(tip)}" title="${escapeHtml(tip)}"${full ? ' aria-disabled="true"' : ""}>${ticketUiIcon("pin")}${text ? (on ? "Pinned" : "Pin") : ""}</button>`;
+  const tip = on ? `Unpin ${ref}` : `Pin ${ref} to the top`;
+  return `<button type="button" class="${text ? "ticket-pin-text" : "ticket-pin-btn"}${on ? " pinned" : ""}" data-action="toggleTicketPin" data-chat="${escapeHtml(chatId)}" data-ref="${escapeHtml(ref)}" aria-pressed="${on}" aria-label="${escapeHtml(tip)}" title="${escapeHtml(tip)}">${ticketUiIcon("pin")}${text ? (on ? "Pinned" : "Pin") : ""}</button>`;
 }
 
 function renderTicketPinned(chatId, tickets) {
@@ -5063,7 +5060,7 @@ function renderTicketPinned(chatId, tickets) {
     </button>${renderTicketPinButton(chatId, pin.ref, store)}</div>`).join("");
   return `<section class="ticket-pinned${store.collapsed ? " collapsed" : ""}" aria-label="Pinned tickets">
     <button type="button" class="ticket-pinned-head" data-action="toggleTicketPins" data-chat="${chat}" aria-expanded="${!store.collapsed}">${ticketUiIcon("pin")}<span>Pinned</span><span class="ticket-pinned-count">${store.pins.length}</span>${store.collapsed ? `<span class="ticket-pinned-peek">${escapeHtml(store.pins.map(pin => pin.ref).join(", "))}</span>` : ""}${ticketUiIcon("chevron")}</button>
-    ${store.collapsed ? "" : `<div class="ticket-pinned-body">${rows}${store.pins.length >= TICKET_PIN_LIMIT ? `<p class="ticket-pinned-full">Pin limit reached (${TICKET_PIN_LIMIT}). Unpin one to add another.</p>` : ""}</div>`}
+    ${store.collapsed ? "" : `<div class="ticket-pinned-body">${rows}</div>`}
   </section>${undo}`;
 }
 
@@ -5677,7 +5674,10 @@ function renderTicketSlot(chatId) {
   const slot = chatListEl.querySelector(`.chat-card[data-chat-id="${chatId}"] .escalation-slot`);
   if (!slot) return;
   const focus = captureFocus();
+  // The pinned list scrolls: redrawing must not jump it back to the top.
+  const pinnedScroll = slot.querySelector(".ticket-pinned-body")?.scrollTop || 0;
   slot.innerHTML = renderEscalationSection(chatId);
+  if (pinnedScroll) { const body = slot.querySelector(".ticket-pinned-body"); if (body) body.scrollTop = pinnedScroll; }
   restoreFocus(focus);
 }
 

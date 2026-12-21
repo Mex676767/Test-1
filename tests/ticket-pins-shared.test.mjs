@@ -20,7 +20,7 @@ function pinWorld({ local = storage(), server = { pins: [], at: 0 }, account = '
   const context = vm.createContext({
     state: { chat: {} }, JSON, Date, Number, String, Object, Array, Boolean, Set, Map, Promise,
     localStorage: local, selectedAgent: agent, currentLiveChatAccount: account, liveChatAgentTokens: () => ({ lc1: 'token-1', lc2: 'token-2' }),
-    TICKET_PIN_LIMIT: 10, ticketPinUndo: null, ticketPinUndoTimer: null, setTimeout: () => 0, clearTimeout: () => {},
+    ticketPinUndo: null, ticketPinUndoTimer: null, setTimeout: () => 0, clearTimeout: () => {},
     renderTicketSlot: id => rendered.push(id), ticketActiveList: () => ({ tickets: [] }),
     fetch: async (url, init) => {
       const body = JSON.parse(init.body);

@@ -1571,7 +1571,6 @@ body { font-size: 13px; }
 .ticket-pin-btn .ticket-ui-icon { width: 15px; height: 15px; }
 .ticket-inbox-row-wrap:hover .ticket-pin-btn, .ticket-pin-btn:focus-visible { opacity: 1; }
 .ticket-pin-btn:hover { background: var(--surface-2); color: var(--text); }
-.ticket-pin-btn[aria-disabled="true"] { cursor: not-allowed; }
 .ticket-pin-btn.pinned, .ticket-pin-text.pinned { color: var(--blue); opacity: 1; }
 .ticket-pin-btn.pinned .ticket-ui-icon path:first-child, .ticket-pin-text.pinned .ticket-ui-icon path:first-child, .ticket-pinned-head .ticket-ui-icon:first-child path:first-child { fill: currentColor; }
 .ticket-pin-text { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--border); border-radius: 6px; padding: 5px 9px; background: transparent; color: var(--text-muted); font: inherit; font-size: 11px; cursor: pointer; }
@@ -1587,13 +1586,12 @@ body { font-size: 13px; }
 .ticket-pinned.collapsed .ticket-pinned-head .ticket-ui-icon:last-child { transform: rotate(-90deg); }
 .ticket-pinned-count { min-width: 18px; padding: 1px 6px; border-radius: 999px; background: var(--surface-2); color: var(--text-muted); font-size: 10px; font-weight: 700; line-height: 14px; text-align: center; }
 .ticket-pinned-peek { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-muted); font-size: 11px; font-weight: 500; }
-.ticket-pinned-body { padding: 0 10px 4px; border-top: 1px solid var(--border); }
+.ticket-pinned-body { max-height: min(330px, 50vh); overflow-y: auto; overscroll-behavior: contain; padding: 0 10px 4px; border-top: 1px solid var(--border); }
 .ticket-pinned .ticket-inbox-row { padding: 10px 0; }
 .ticket-pinned .ticket-inbox-row-wrap:last-child .ticket-inbox-row { border-bottom: 0; }
 .ticket-pinned .ticket-inbox-row-title { margin: 5px 0 4px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .ticket-pinned .ticket-pinned-line { margin-top: 0; }
 .ticket-pinned .ticket-pin-btn { margin-top: 7px; }
-.ticket-pinned-full { margin: 0; padding: 6px 0 8px; color: var(--gold); font-size: 11px; }
 .ticket-pinned-empty { display: flex; align-items: center; gap: 7px; margin: 10px 0 2px; padding: 9px 10px; border: 1px dashed var(--border); border-radius: 8px; color: var(--text-muted); font-size: 11px; line-height: 1.45; }
 .ticket-pinned-empty .ticket-ui-icon { width: 14px; height: 14px; }
 .ticket-pin-undo { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 6px 0 0; padding: 7px 10px; border-radius: 8px; background: var(--surface-2); color: var(--text); font-size: 12px; }

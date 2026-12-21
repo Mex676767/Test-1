@@ -1,12 +1,12 @@
 // Pinned tickets kept on the server, per Agent Name: the same pins in both LiveChat accounts and in every browser.
-// The agent is taken from the LiveChat login (never from the request), and the list is small: at most TICKET_PIN_LIMIT
-// pins, each a ticket reference with the few fields the pinned row shows.
+// The agent is taken from the LiveChat login (never from the request), and agents may pin as many as they like (TICKET_PIN_CEILING
+// only guards the stored value against a runaway list); each pin is a ticket reference with the few fields its row shows.
 import { adapt } from "./_lib/adapt.js";
 import { identifyAgent } from "./_lib/livechat-identity.js";
 import { TABLE_AGENT_LOGINS } from "./_lib/lark.js";
 import { bindingFor, readBindings } from "./agent-login.js";
 
-export const TICKET_PIN_LIMIT = 10;
+export const TICKET_PIN_CEILING = 2000;
 const ACCOUNT_KEYS = ["lc1", "lc2"];
 const FIELD_KEYS = ["status", "query_type", "title", "member_id", "member_platform", "brand"];
 const REF = /^[A-Za-z0-9_.:#-]{1,60}$/;
@@ -56,7 +56,7 @@ export function cleanPins(input) {
       if (value) fields[key] = value;
     }
     pins.push({ ref, fields, updatedAt: text(pin.updatedAt, 40), createdAt: text(pin.createdAt, 40), at: Number(pin.at) > 0 ? Math.floor(Number(pin.at)) : 0 });
-    if (pins.length >= TICKET_PIN_LIMIT) break;
+    if (pins.length >= TICKET_PIN_CEILING) break;
   }
   return pins;
 }
