@@ -28,16 +28,16 @@ const call = async (body, { env = ENV, key = "scan-secret", method = "POST" } = 
   return { status: result.statusCode, body: JSON.parse(result.body), cache: result.headers["Cache-Control"] };
 };
 
-test("transcripts keep the admin key: hidden without SCAN_KEY, refused with a wrong or missing key, and LiveChat is not asked", async (t) => {
-  const w = world();
+test("transcripts need no admin key (with or without SCAN_KEY set); anything but POST is refused", async (t) => {
+  const w = world({ pages: () => ({ chats: [archived("T1", [msg("cust-1", "hi", "2026-12-18T16:30:05Z")])] }) });
   t.after(w.restore);
   const range = { accountKey: "lc1", from: "2026-12-19", to: "2026-12-20" };
-  assert.equal((await call(range, { env: {} })).status, 404);
-  assert.equal((await call(range, { key: "nope" })).status, 401);
-  assert.equal((await call(range, { key: null })).status, 401);
-  assert.equal((await call({ ...range, step: "chat", chatId: "CHAT1", threadId: "THREAD1" }, { key: null })).status, 401);
+  for (const options of [{ env: {}, key: null }, { key: null }, { key: "nope" }]) {
+    const res = await call(range, options);
+    assert.deepEqual([res.status, res.body.ok, res.body.rows.length], [200, true, 1], JSON.stringify(options));
+  }
   assert.equal((await call(range, { method: "GET" })).status, 405);
-  assert.equal(w.calls.length, 0);
+  assert.equal(w.calls.length, 3);
 });
 
 test("one call reads one archive page of the chosen license for the Kuala Lumpur days asked, and answers rows", async (t) => {

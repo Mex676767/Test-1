@@ -137,7 +137,7 @@ if (typeof document !== "undefined") (() => {
   async function api(body) {
     const response = await fetch("/livechat-transcripts", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "x-scan-key": $("trKey").value.trim() },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
     const data = await response.json().catch(() => null);
@@ -150,7 +150,7 @@ if (typeof document !== "undefined") (() => {
     for (let attempt = 0; ; attempt += 1) {
       try { return await api(body); }
       catch (err) {
-        if ([400, 401, 404, 405].includes(err.status) || attempt >= RETRY_WAITS.length) throw err;
+        if ([400, 404, 405].includes(err.status) || attempt >= RETRY_WAITS.length) throw err;
         note(`LiveChat is busy (${err.message}). Trying again in ${RETRY_WAITS[attempt] / 1000}s…`);
         await sleep(RETRY_WAITS[attempt]);
       }
@@ -171,7 +171,7 @@ if (typeof document !== "undefined") (() => {
       for (const item of data.pending || []) {
         if (stopRequested) break;
         try { for (const row of (await apiWithRetry({ accountKey: run.accountKey, step: "chat", ...item }, setStatus)).rows) run.rows.push(row); }
-        catch (err) { if ([401, 404].includes(err.status)) throw err; run.missing.push(item.chatId); }
+        catch (err) { if (err.status === 404) throw err; run.missing.push(item.chatId); }
       }
       found = data.found;
       pageId = data.nextPageId;
@@ -192,7 +192,6 @@ if (typeof document !== "undefined") (() => {
     const from = $("trFrom").value;
     const last = $("trTo").value;
     const accounts = ["lc1", "lc2"].filter((key) => $(`tr_${key}`).checked);
-    if (!$("trKey").value.trim()) return setStatus("Enter the admin key first.", "error");
     if (!from || !last || last < from) return setStatus("Choose a first day and a last day that is not earlier.", "error");
     if (!accounts.length) return setStatus("Choose at least one license.", "error");
     busy = true; stopRequested = false;
@@ -211,7 +210,7 @@ if (typeof document !== "undefined") (() => {
       setStatus(complete ? "Finished. Save the file below." : "Stopped. The file below would hold only the part read so far.", complete ? "success" : "error");
     } catch (err) {
       showResult();
-      setStatus(err.status === 401 ? "The admin key was not accepted." : err.status === 404 ? "This feature is not switched on (SCAN_KEY is not set in Cloudflare)." : `Stopped: ${err.message} The file below would hold only the part read so far.`, "error");
+      setStatus(`Stopped: ${err.message} The file below would hold only the part read so far.`, "error");
     } finally {
       busy = false; $("trRun").disabled = false; $("trStop").disabled = true;
     }
