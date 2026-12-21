@@ -16,6 +16,7 @@
     "/bonus-admin.css",
     "/bonus-admin.js",
     "/transfer-count-admin.js",
-    "/exclusion-count-admin.js"
+    "/exclusion-count-admin.js",
+    "/transcript-download-admin.js"
   ]
 }

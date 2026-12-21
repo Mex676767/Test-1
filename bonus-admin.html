@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Bonus Setup</title>
   <link rel="stylesheet" href="style.css" />
-  <link rel="stylesheet" href="bonus-admin.css?v=20261221-1" />
+  <link rel="stylesheet" href="bonus-admin.css?v=20261221-2" />
 </head>
 <body class="bonus-admin-page">
   <main class="bonus-admin-shell">
@@ -99,6 +99,30 @@
       <div id="exResults"></div>
     </section>
 
+    <section class="bonus-admin-card" id="transcriptCard">
+      <div class="bonus-admin-section-head"><h2>Chat transcript download</h2></div>
+      <p class="bonus-admin-help">Reads every conversation that started in the chosen days from LiveChat's archive and saves them as one file, one row per message (chat, time, who wrote it, text). Needs the admin key (the same value as <code>SCAN_KEY</code> in Cloudflare) because the file holds customer conversations. At most 92 days at a time. Nothing is saved or changed in LiveChat or Lark.</p>
+      <div class="tc-form">
+        <label class="tr-key">Admin key<input id="trKey" class="input mono" type="password" autocomplete="off" placeholder="Not stored; asked again after a reload" /></label>
+        <label>First day<input id="trFrom" class="input" type="date" /></label>
+        <label>Last day (included)<input id="trTo" class="input" type="date" /></label>
+        <div class="tc-licenses">
+          <label class="bonus-checkbox"><input id="tr_lc1" type="checkbox" checked /> License 1</label>
+          <label class="bonus-checkbox"><input id="tr_lc2" type="checkbox" checked /> License 2</label>
+        </div>
+      </div>
+      <div class="tc-actions">
+        <button id="trRun" class="submit-btn" type="button">Pull transcripts</button>
+        <button id="trStop" class="secondary-btn" type="button" disabled>Stop</button>
+      </div>
+      <p id="trStatus" class="bonus-admin-status">Dates are Kuala Lumpur time. For one day set both dates the same. A whole month can take several minutes; leave this page open.</p>
+      <div id="trResults"></div>
+      <div id="trSave" class="tc-actions" hidden>
+        <button id="trSaveXlsx" class="submit-btn" type="button">Save Excel file</button>
+        <button id="trSaveCsv" class="secondary-btn" type="button">Save CSV</button>
+      </div>
+    </section>
+
     <section class="bonus-admin-card">
       <div class="bonus-admin-section-head"><h2>LiveChat groups</h2><button id="loadGroups" class="secondary-btn" type="button">Load groups</button></div>
       <p class="bonus-admin-help">Every group (not only Priority Support) in each LiveChat license. Sign in with LiveChat for each license you want to see.</p>
@@ -120,6 +144,7 @@ Active, Amount Eligible                           → Checkbox fields</pre>
   <script src="bonus-admin.js"></script>
   <script src="transfer-count-admin.js?v=20261221-1"></script>
   <script src="exclusion-count-admin.js?v=20261221-1"></script>
+  <script src="transcript-download-admin.js?v=20261221-1"></script>
 
 </body>
 </html>
