@@ -23,7 +23,6 @@
 @media (max-width: 680px) { .bonus-config-grid { grid-template-columns: 1fr; } .bonus-admin-inline { align-items: stretch; flex-direction: column; } }
 .tc-form { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; align-items: end; }
 .tc-form label { display: flex; flex-direction: column; gap: 5px; color: var(--text-muted); font-size: 11px; }
-.tc-form > label:first-child { grid-column: 1 / -1; }
 .tc-licenses { display: flex; gap: 14px; }
 .tc-actions { display: flex; gap: 8px; margin-top: 12px; }
 .tc-actions .submit-btn, .tc-actions .secondary-btn { width: auto; padding-left: 22px; padding-right: 22px; }

@@ -13,7 +13,7 @@
   async function api(body) {
     const response = await fetch("/livechat-transfer-count", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "x-scan-key": $("tcKey").value.trim() },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
     const data = await response.json().catch(() => null);
@@ -116,8 +116,7 @@
     const from = $("tcFrom").value;
     const lastDay = $("tcTo").value;
     const accounts = ["lc1", "lc2"].filter((key) => $(`tc_${key}`).checked);
-    if (!$("tcKey").value.trim()) return setStatus("Enter the admin key first.", "error");
-    if (!from || !lastDay || lastDay < from) return setStatus("Choose a first day and a last day that is not earlier.", "error");
+    if (!from|| !lastDay || lastDay < from) return setStatus("Choose a first day and a last day that is not earlier.", "error");
     if (!accounts.length) return setStatus("Choose at least one license.", "error");
     const to = dayAfter(lastDay);
     const days = allDays(from, to);
@@ -138,10 +137,6 @@
         finished[slot] = renderRun(run, days);
         show();
         if (run.error) failures.push(`${LICENSE_LABEL[accountKey]}: ${run.error.replace(/\.$/, "")}`);
-        if (run.status === 401 || run.status === 404) {
-          finished.length = 0; show();
-          return setStatus(run.status === 401 ? "The admin key was not accepted." : "This feature is not switched on (SCAN_KEY is not set in Cloudflare).", "error");
-        }
       }
       if (failures.length) setStatus(`Stopped early: ${failures.join(" / ")}. Numbers marked "Stopped" are partial.`, "error");
       else setStatus(stopRequested ? "Stopped." : "Finished.", stopRequested ? "" : "success");
@@ -154,7 +149,6 @@
 
   async function probe() {
     const chatId = $("tcChat").value.trim();
-    if (!$("tcKey").value.trim()) return setStatus("Enter the admin key first.", "error");
     if (!chatId) return setStatus("Paste a chat ID first.", "error");
     $("tcProbeOut").textContent = "Reading…";
     try {
