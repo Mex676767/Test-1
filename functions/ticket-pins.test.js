@@ -1,7 +1,7 @@
 // Pinned tickets on the server: one list per Agent Name, the agent taken from the LiveChat login. Fakes only.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { handler, cleanPins, forgetKnownPinAgents, TICKET_PIN_LIMIT } from "./ticket-pins.js";
+import { handler, cleanPins, forgetKnownPinAgents, TICKET_PIN_CEILING } from "./ticket-pins.js";
 import { initEnv as initLarkEnv } from "./_lib/lark.js";
 import { initEnv as initLiveChatEnv } from "./_lib/livechat.js";
 
@@ -93,9 +93,10 @@ test("a login is checked with LiveChat once, not for every pin and sync", async 
   assert.equal(w.log.info, 1);
 });
 
-test("only the pinned row's own fields are stored: no more than the limit, no duplicates, nothing else from the browser", () => {
-  const many = Array.from({ length: 15 }, (_, i) => pin(`TK-${i}`));
-  assert.equal(cleanPins(many).length, TICKET_PIN_LIMIT);
+test("only the pinned row's own fields are stored: no pin limit (only a safety ceiling), no duplicates, nothing else from the browser", () => {
+  const many = Array.from({ length: 150 }, (_, i) => pin(`TK-${i}`));
+  assert.equal(cleanPins(many).length, 150, 'far more than the old limit of 10 is kept');
+  assert.equal(cleanPins(Array.from({ length: TICKET_PIN_CEILING + 5 }, (_, i) => pin(`TK-${i}`))).length, TICKET_PIN_CEILING);
   const cleaned = cleanPins([
     { ref: "TK-1", fields: { status: "OPEN", secret: "x", title: "t".repeat(500), member_id: 12345, brand: { nested: true } }, agentToken: "leak", updatedAt: 5, at: "7" },
     { ref: "TK-1" }, { ref: "bad ref with spaces" }, { ref: 5 }, null, "text",
