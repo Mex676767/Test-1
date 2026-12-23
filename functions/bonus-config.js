@@ -6,7 +6,7 @@ import {
 
 const RESERVED_KEYS = new Set([
   "riskplayer", "toppnl", "graceperiod", "ltvtest", "vipbooster", "mooncake", "vs96feedback",
-  "telegram28", "redeemcode", "specialreload",
+  "telegram28", "redeemcode", "specialreload", "christmas",
 ]);
 
 function response(statusCode, body, headers = {}) {

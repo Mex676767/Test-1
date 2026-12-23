@@ -17,7 +17,7 @@ vm.runInContext([
 const { needsReloadDeposit, reloadDepositValid } = context;
 
 test('reload bonuses need a deposit amount before Claim; free bonuses do not', () => {
-  for (const key of ['vipBooster', 'redeemCode', 'specialReload']) assert.equal(needsReloadDeposit(key, {}), true, key);
+  for (const key of ['vipBooster', 'redeemCode', 'specialReload', 'christmas']) assert.equal(needsReloadDeposit(key, {}), true, key);
   for (const key of ['topPnl', 'ltvTest', 'mooncake', 'vs96Feedback', 'telegram28']) assert.equal(needsReloadDeposit(key, {}), false, key);
 });
 

@@ -34,7 +34,7 @@ test("the training lookup shows every bonus, is not read-only and never touches 
   assert.equal(body.readOnly, false);
   assert.match(body.caRecordId, /^rectraining/);
   for (const key of ["topPnl", "ltvTest", "gracePeriod", "riskPlayer", "vipBooster", "mooncake", "vs96Feedback"]) assert.ok(body.row[key], key);
-  for (const key of ["specialReload", "telegram28", "redeemCode"]) assert.match(body.row[key].recordId, /^rectraining/);
+  for (const key of ["specialReload", "telegram28", "redeemCode", "christmas"]) assert.match(body.row[key].recordId, /^rectraining/);
   assert.ok(body.row.graceExpiryMs > Date.now());
   assert.deepEqual(calls, []);
 });

@@ -21,9 +21,9 @@ test('expired Grace and Risk cards are hidden, including saved results without t
 });
 
 test('expiry is enforced for every regular, special and configured bonus',()=>{
- for(const key of ['topPnl','ltvTest','gracePeriod','riskPlayer','vipBooster','mooncake','vs96Feedback','custom-bonus','telegram28','redeemCode','specialReload']){
+ for(const key of ['topPnl','ltvTest','gracePeriod','riskPlayer','vipBooster','mooncake','vs96Feedback','custom-bonus','telegram28','redeemCode','specialReload','christmas']){
   for(const expired of [true,false]){
-   const value=['telegram28','redeemCode','specialReload'].includes(key)?{recordId:'fake',status:'Eligible'}:'Pass RM18';
+   const value=['telegram28','redeemCode','specialReload','christmas'].includes(key)?{recordId:'fake',status:'Eligible'}:'Pass RM18';
    const h=harness({[key]:value,bonusExpiryMs:{[key]:Date.now()+(expired?-1000:86400000)}});
    assert.equal(h.ready(),!expired,key);
    assert.equal(h.html().includes(`data-program="${key}"`),!expired,key);
@@ -32,8 +32,8 @@ test('expiry is enforced for every regular, special and configured bonus',()=>{
 });
 
 test('a bonus already claimed or activated in this chat keeps its card after expiry, so it can be undone',()=>{
- for(const key of ['topPnl','gracePeriod','telegram28','redeemCode','specialReload']){
-  const value=['telegram28','redeemCode','specialReload'].includes(key)?{recordId:'fake',status:'Eligible'}:'Pass RM18';
+ for(const key of ['topPnl','gracePeriod','telegram28','redeemCode','specialReload','christmas']){
+  const value=['telegram28','redeemCode','specialReload','christmas'].includes(key)?{recordId:'fake',status:'Eligible'}:'Pass RM18';
   const row={[key]:value,ltvTest:'Pass RM8',bonusExpiryMs:{[key]:1,ltvTest:1}};
   const html=harness(row,{claimedPrograms:{[key]:true}}).html();
   assert.match(html,new RegExp('data-action="unclaim" data-program="'+key+'"'));

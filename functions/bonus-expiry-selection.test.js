@@ -13,6 +13,7 @@ const sources = {
   specialReload: ['LARK_TABLE_SPECIAL_RELOAD', 'Status'],
   telegram28: ['LARK_TABLE_TELEGRAM28', 'Status'],
   redeemCode: ['LARK_TABLE_REDEEM_CODE', 'Status'],
+  christmas: ['LARK_TABLE_CHRISTMAS', 'Status'],
   mooncake: ['LARK_TABLE_MOONCAKE', 'Status'],
   vs96Feedback: ['LARK_TABLE_VS96_FEEDBACK', 'Status'],
   'custom-bonus': ['CUSTOM_TABLE', 'Offer'],
@@ -75,7 +76,7 @@ for (const scenario of ['oldest-active', 'all-expired', 'no-expiry', 'status-rej
       // Daily bonuses: an earlier day's row with no expiry is skipped. Telegram RM28 and Risk Player are not daily.
       const skipOldest = scenario === 'status-rejected' || (scenario === 'no-expiry' && !['telegram28', 'riskPlayer'].includes(key));
       assert.equal(reads.get(key), 2, `${key}: all pages read`);
-      if (['specialReload', 'telegram28', 'redeemCode'].includes(key)) {
+      if (['specialReload', 'telegram28', 'redeemCode', 'christmas'].includes(key)) {
         assert.equal(body.row[key]?.recordId ?? null, scenario === 'all-expired' ? null : `${key}-${skipOldest ? 'newer' : 'oldest'}`, key);
       } else {
         assert.equal(body.row[key], scenario === 'all-expired' ? '' : key === 'vipBooster' ? 'Eligible' : skipOldest ? 'Pass RM88' : 'Pass RM18', key);

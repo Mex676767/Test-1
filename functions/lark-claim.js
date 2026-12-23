@@ -1,6 +1,6 @@
 import { adapt } from "./_lib/adapt.js";
 import { isTrainingWrite } from "./_lib/training.js";
-import { updateRecord, getRecord, toDisplay, bonusDatesEligible, expiryEpoch, TABLE_REDEEM_CODE, TABLE_SPECIAL_RELOAD, TABLE_TELEGRAM28 } from "./_lib/lark.js";
+import { updateRecord, getRecord, toDisplay, bonusDatesEligible, expiryEpoch, TABLE_REDEEM_CODE, TABLE_SPECIAL_RELOAD, TABLE_TELEGRAM28, TABLE_CHRISTMAS } from "./_lib/lark.js";
 import { isPositiveBonusStatus, isUnavailableBonusStatus } from "./_lib/bonus-status.js";
 
 // Says why the row cannot be claimed, so the agent knows what to look for in Lark.
@@ -28,13 +28,13 @@ export async function handler(event) {
       return { statusCode: 400, body: JSON.stringify({ ok: false, error: "source and recordId are required" }) };
     }
 
-    const tables = { telegram28: TABLE_TELEGRAM28, redeemCode: TABLE_REDEEM_CODE, specialReload: TABLE_SPECIAL_RELOAD };
+    const tables = { telegram28: TABLE_TELEGRAM28, redeemCode: TABLE_REDEEM_CODE, specialReload: TABLE_SPECIAL_RELOAD, christmas: TABLE_CHRISTMAS };
     const table = Object.hasOwn(tables, source) ? tables[source] : null;
     if (!table) return { statusCode: 400, body: JSON.stringify({ ok: false, error: "Unknown or unconfigured bonus source." }) };
     const record = await getRecord(table, recordId);
     const fields = record?.fields;
     const status = toDisplay(fields?.Status).trim();
-    const eligible = source === 'redeemCode' ? !!status && !isUnavailableBonusStatus(status) : isPositiveBonusStatus(status);
+    const eligible = source === 'redeemCode' || source === 'christmas' ? !!status && !isUnavailableBonusStatus(status) : isPositiveBonusStatus(status);
     // An agent who claimed this row, then unclaimed it, may claim it again: unclaiming leaves the source row as Claimed.
     const ownReclaim = reclaim === true && /^claimed$/i.test(status);
     if (!fields || !(eligible || ownReclaim) || !bonusDatesEligible(fields)) {
@@ -47,6 +47,8 @@ export async function handler(event) {
       await updateRecord(TABLE_TELEGRAM28, recordId, { "Status": "Claimed" });
     } else if (source === "redeemCode") {
       await updateRecord(TABLE_REDEEM_CODE, recordId, { "Status": "Claimed" });
+    } else if (source === "christmas") {
+      await updateRecord(TABLE_CHRISTMAS, recordId, { "Status": "Claimed" });
     } else if (source === "specialReload") {
       await updateRecord(TABLE_SPECIAL_RELOAD, recordId, {
         "Live Chat Link": liveChatLinkField,

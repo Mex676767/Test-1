@@ -8,7 +8,7 @@ import {
   TABLE_CUSTOMER_APPROACHING, TABLE_REDEEM_CODE, TABLE_PNL,
   TABLE_GRACE_PERIOD, TABLE_TOP_PNL_NIGHT, TABLE_LTV_DAY, TABLE_RISK_PLAYER,
   TABLE_SPECIAL_RELOAD, TABLE_VIP_BOOSTER,
-  TABLE_TELEGRAM28, TABLE_MOONCAKE, TABLE_VS96_FEEDBACK, TABLE_HALLOWEEN, TABLE_BIRTHDAY,
+  TABLE_TELEGRAM28, TABLE_MOONCAKE, TABLE_CHRISTMAS, TABLE_VS96_FEEDBACK, TABLE_HALLOWEEN, TABLE_BIRTHDAY,
 } from "./_lib/lark.js";
 import { summarizeRow, parseChatLink } from "./_lib/ca-row.js";
 import { isConfiguredBonusEligible, listBonusConfigs } from "./_lib/bonus-config.js";
@@ -385,6 +385,7 @@ async function lookupHandler(event, hardEnd) {
       vs96Task,
       halloweenTask,
       birthdayTask,
+      christmasTask,
     ] = await Promise.all([
       otherBrandsTaskP,
       pnlTaskP,
@@ -482,10 +483,19 @@ async function lookupHandler(event, hardEnd) {
         return { row, today, maps: row ? await readOptionMaps() : {} };
       }, { failed: true }),
       optionalLookup("Birthday claim history", () => readBirthdayClaimHistory(uname, brandVal, search), { claimed: false, unavailable: true }),
+
+      // Same rules as Redeem Code. LARK_TABLE_CHRISTMAS unset = no Christmas bonus and no Lark call.
+      optionalLookup("Christmas Bonus", () => TABLE_CHRISTMAS ? findRow(
+        TABLE_CHRISTMAS, uname, brandVal,
+        (fields) => !!toDisplay(fields[F.status]).trim() && !hidden(toDisplay(fields[F.status])),
+        undefined,
+        { usernameField: F.usernameUid, fieldNames: [F.status, F.inspection] }
+      ) : null),
     ]);
     noteLookupTimings([
       otherBrandsTask, pnlTask, topPnlTask, ltvTask, graceTask, riskTask, vipTask,
       specialReloadTask, telegram28Task, redeemTask, mooncakeTask, vs96Task, halloweenTask, birthdayTask,
+      ...(TABLE_CHRISTMAS ? [christmasTask] : []),
     ]);
     const { configs: configuredBonusConfigs, lookups: configuredBonusTasks } = await configuredBonusLookupsP;
     const [
@@ -503,6 +513,7 @@ async function lookupHandler(event, hardEnd) {
       vs96Row,
       halloweenRead,
       birthdayHistory,
+      christmasRow,
       ...configuredBonusValues
     ] = await (async () => {
       budget.searchMs = Math.max(retryMinMs, Math.min(RETRY_MAX_MS, startedAt + lookupBudgetMs - Date.now()));
@@ -521,6 +532,7 @@ async function lookupHandler(event, hardEnd) {
       vs96Task,
       halloweenTask,
       birthdayTask,
+      christmasTask,
       ...configuredBonusTasks,
       ]);
     })();
@@ -539,7 +551,7 @@ async function lookupHandler(event, hardEnd) {
     ]));
     const bonusExpiryMs = Object.fromEntries([
       ...Object.entries({ topPnl: topPnlRow, ltvTest: ltvRow, gracePeriod: graceRow, riskPlayer: riskRow,
-        vipBooster: vipRow, specialReload: specialReloadRow, telegram28: telegram28Row, redeemCode: redeemRow,
+        vipBooster: vipRow, specialReload: specialReloadRow, telegram28: telegram28Row, redeemCode: redeemRow, christmas: christmasRow,
         mooncake: mooncakeRow, vs96Feedback: vs96Row }).map(([key, row]) => [key, row ? expiryEpoch(row.fields) : null]),
       ...configuredBonusConfigs.map((config, index) => [config.key, configuredBonusValues[index]?.expiryMs ?? null]),
     ]);
@@ -645,6 +657,9 @@ async function lookupHandler(event, hardEnd) {
             : null,
           redeemCode: redeemRow
             ? { recordId: redeemRow.record_id, status: toDisplay(redeemRow.fields[F.status]) }
+            : null,
+          christmas: christmasRow
+            ? { recordId: christmasRow.record_id, status: toDisplay(christmasRow.fields[F.status]) }
             : null,
           mooncake: mooncakeRow ? toDisplay(mooncakeRow.fields[F.status]) : "",
           vs96Feedback: vs96Row ? toDisplay(vs96Row.fields[F.status]) : "",
