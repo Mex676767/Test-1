@@ -1142,6 +1142,27 @@ body { font-size: 13px; }
 .ca-bonus-section .ticket[class*="bonus-tone-"] .ticket-meta .amount,
 .ca-bonus-section .ticket[class*="bonus-tone-"] .ticket-meta .pass-value,
 .ca-bonus-section .ticket[class*="bonus-tone-"] .ticket-meta .eligible-value { color: var(--bonus-accent); }
+/* Christmas Bonus: candy-cane strip, light snow, red to green wash. No animation. */
+.ca-bonus-section .bonus-tone-xmas { --bonus-accent: #e5484d; --xmas-green: #2f9e62; --xmas-snow: rgba(255,255,255,.5); }
+:root[data-theme="light"] .ca-bonus-section .bonus-tone-xmas { --bonus-accent: #c62f36; --xmas-green: #1f7a48; --xmas-snow: rgba(198,47,54,.2); }
+.ca-bonus-section .ticket.bonus-tone-xmas {
+  overflow: hidden; padding-top: 15px;
+  background:
+    radial-gradient(circle at 34% 30%, var(--xmas-snow) 0 1.5px, transparent 2px),
+    radial-gradient(circle at 52% 58%, var(--xmas-snow) 0 1px, transparent 1.5px),
+    radial-gradient(circle at 63% 24%, var(--xmas-snow) 0 2px, transparent 2.5px),
+    radial-gradient(circle at 71% 47%, var(--xmas-snow) 0 1px, transparent 1.5px),
+    radial-gradient(circle at 95% 58%, var(--xmas-snow) 0 1.5px, transparent 2px),
+    linear-gradient(110deg, color-mix(in srgb, var(--bonus-accent) 16%, var(--surface)), color-mix(in srgb, var(--xmas-green) 18%, var(--surface)));
+}
+.ca-bonus-section .ticket.bonus-tone-xmas::before {
+  display: block; top: 0; left: 0; width: 100%; height: 5px; border-radius: 0; transform: none;
+  background: repeating-linear-gradient(-45deg, #d6363c 0 7px, #fff 7px 14px, #2f9e62 14px 21px, #fff 21px 28px);
+}
+.ca-bonus-section .ticket.bonus-tone-xmas .ticket-icon { font-size: 15px; }
+.ca-bonus-section .ticket.bonus-tone-xmas .ticket-meta.code { color: var(--bonus-accent); }
+.ca-bonus-section .ticket.bonus-tone-xmas .claim-btn:not(.reactivate-btn):not(.informed-btn):not(.claimed) { background: var(--xmas-green); border-color: var(--xmas-green); color: #fff; }
+.ca-bonus-section .ticket.bonus-tone-xmas .claim-btn:not(.reactivate-btn):not(.informed-btn):not(.claimed):hover { filter: brightness(1.1); }
 .ca-bonus-section .ticket-vs96 { border-color: color-mix(in srgb, var(--danger) 62%, transparent); }
 .ca-bonus-section .ticket-vs96.feedback-complete { border-color: color-mix(in srgb, var(--teal) 62%, transparent); }
 .vs96-feedback-input, .risk-reload-input, .risk-claim-preview { border-radius: 8px; background: var(--surface-2); }

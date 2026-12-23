@@ -392,10 +392,10 @@ const BONUS_PROGRAMS = [
 ];
 // Reload bonuses: Claim works only after the customer's deposit amount is entered. Every bonus is either a reload
 // bonus or a free bonus; when a new bonus is added, ask the user which one it is.
-// Reload bonuses: Risk Player, Halloween, Grace Period, 12h VIP Deposit Booster, Redeem Code, Special Reload.
+// Reload bonuses: Risk Player, Halloween, Grace Period, 12h VIP Deposit Booster, Redeem Code, Special Reload, Christmas.
 // Risk Player ("Customer reload"), Halloween Day 1 / top-up and the Grace Period claim after Activate have their own
 // deposit fields; the programs below use the shared field. The amount entered is not recorded anywhere.
-const RELOAD_DEPOSIT_PROGRAMS = new Set(["vipBooster", "redeemCode", "specialReload", "gracePeriod"]);
+const RELOAD_DEPOSIT_PROGRAMS = new Set(["vipBooster", "redeemCode", "specialReload", "gracePeriod", "christmas"]);
 function needsReloadDeposit(key, row) {
   if (!RELOAD_DEPOSIT_PROGRAMS.has(key)) return false;
   // Grace Period "Pass": Activate needs no deposit, and the claim right after it checks its own deposit field.
@@ -684,6 +684,7 @@ const BONUS_CARD_TONES = {
   telegram28: "green",
   redeemCode: "indigo",
   specialReload: "orange",
+  christmas: "xmas",
   birthday: "pink",
 };
 const BONUS_CARD_MARKS = {
@@ -697,6 +698,7 @@ const BONUS_CARD_MARKS = {
   telegram28: "T",
   redeemCode: "#",
   specialReload: "✦",
+  christmas: "🎄",
   birthday: "🎂",
 };
 const BONUS_CARD_TONE_NAMES = ["amber", "blue", "teal", "violet", "cyan", "pink", "rose", "green", "indigo", "orange"];
@@ -1382,6 +1384,7 @@ function hasAnyBonus(chatId) {
   if (r.telegram28 && !isHiddenStatus(r.telegram28.status) && !bonusCardExpired("telegram28", r, s)) return true;
   if (r.redeemCode && !isHiddenStatus(r.redeemCode.status) && !bonusCardExpired("redeemCode", r, s)) return true;
   if (r.specialReload && !bonusCardExpired("specialReload", r, s)) return true;
+  if (r.christmas && !isHiddenStatus(r.christmas.status) && !bonusCardExpired("christmas", r, s)) return true;
   if (r.birthdayEnabled && birthdayInWindow(state[chatId])) return true;
   if (halloweenActionable(r.halloween)) return true;
   return false;
@@ -2573,7 +2576,8 @@ let inquiryOptions = [
   "Maintenance",
   "Halloween Day 1",
   "Halloween Day 2",
-  "Halloween Day 3"
+  "Halloween Day 3",
+  "Christmas Promotion"
 ];
 async function fetchInquiryOptions({ fresh = false } = {}) {
   try {
@@ -2592,6 +2596,7 @@ const BONUS_INQUIRY_MAP = {
   telegram28: "Telegram RM28",
   redeemCode: "Redeem Code",
   specialReload: "Reload - Ang Pao",
+  christmas: "Christmas Promotion",
   mooncake: "Moon Bonus",
   vs96Feedback: "VS96 Feedback bonus",
   birthday: "Birthday",
@@ -3864,6 +3869,10 @@ function renderTickets(chatId) {
     }
     defs.push(def);
   });
+
+  if (r.christmas && !usedElsewhere.has("christmas") && !isHiddenStatus(r.christmas.status) && !bonusCardExpired("christmas", r, s)) {
+    defs.push({ key: "christmas", kind: "special", label: "Christmas Bonus", display: r.christmas.status, isCode: true });
+  }
 
   if (r.telegram28 && !usedElsewhere.has("telegram28") && !isHiddenStatus(r.telegram28.status) && !bonusCardExpired("telegram28", r, s)) {
     defs.push({ key: "telegram28", kind: "special", label: "Telegram RM28", display: r.telegram28.status });
@@ -6927,6 +6936,7 @@ function applyPreviewSampleState(chat) {
       telegram28: { status: "Eligible · RM28" },
       redeemCode: { status: "SUNNY-88" },
       specialReload: { status: "Eligible Angpao" },
+      christmas: { status: "XMAS-88" },
       halloween: halloweenPreviewSample(),
       claimsToday: freeBonusPreviewClaims(),
       claimsDay: malaysiaDay(),
@@ -7814,6 +7824,7 @@ chatListEl.addEventListener("click", async (e) => {
       { key: "telegram28", label: "Telegram RM28", display: r.telegram28?.status },
       { key: "redeemCode", label: "Redeem Code", display: r.redeemCode?.status },
       { key: "specialReload", label: "Special Reload (Ang Pao)", display: r.specialReload?.status },
+      { key: "christmas", label: "Christmas Bonus", display: r.christmas?.status },
       { key: "birthday", label: "Birthday Bonus", display: s.birthdayCheck?.amount ? `RM${s.birthdayCheck.amount}` : "" },
     ];
     const claimedSource = allSources.find((src) => src.key === programKey);
@@ -7836,7 +7847,7 @@ chatListEl.addEventListener("click", async (e) => {
       card = chatListEl.querySelector(`.chat-card[data-chat-id="${chatId}"]`) || card;
     }
 
-    if (!previewMode && (programKey === "telegram28" || programKey === "redeemCode" || programKey === "specialReload")) {
+    if (!previewMode && (programKey === "telegram28" || programKey === "redeemCode" || programKey === "specialReload" || programKey === "christmas")) {
       const source = r[programKey];
       const chatDef = activeChats.find((c) => c.chatId === chatId);
       btn.disabled = true;
@@ -7944,7 +7955,7 @@ chatListEl.addEventListener("click", async (e) => {
     s.autoRecordError = "";
     if (s.chatOpen && activeChats[0]?.chatId === chatId) startChatStatusPolling(chatId);
 
-    const special = programKey === "telegram28" || programKey === "redeemCode" || programKey === "specialReload";
+    const special = programKey === "telegram28" || programKey === "redeemCode" || programKey === "specialReload" || programKey === "christmas";
     setStatus(special
       ? "Unclaimed — record cleared. The source table's Claimed status was left as is."
       : "Unclaimed — Inquiry, Status, Amount and Claim Secret cleared.", "success");

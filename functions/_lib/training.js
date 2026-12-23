@@ -56,6 +56,7 @@ export function trainingLookupBody(nowMs = Date.now()) {
       specialReload: { recordId: `${TRAINING_RECORD_PREFIX}reload`, status: "Eligible Angpao" },
       telegram28: { recordId: `${TRAINING_RECORD_PREFIX}telegram`, status: "Eligible — RM28" },
       redeemCode: { recordId: `${TRAINING_RECORD_PREFIX}redeem`, status: "SUNNY-88" },
+      christmas: { recordId: `${TRAINING_RECORD_PREFIX}christmas`, status: "XMAS-88" },
       mooncake: "Eligible · RM28",
       vs96Feedback: "Eligible",
     },

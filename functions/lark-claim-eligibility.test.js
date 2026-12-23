@@ -12,12 +12,12 @@ test('unknown source names never read or write a bonus table', async t => {
   }
 });
 
-for (const source of ['telegram28', 'redeemCode', 'specialReload']) {
+for (const source of ['telegram28', 'redeemCode', 'specialReload', 'christmas']) {
   test(`${source}: reread current status/expiry before writing, with no writes on rejection`, async t => {
     const original = globalThis.fetch;
     t.after(() => { globalThis.fetch = original; });
     initEnv({ LARK_APP_ID: `claim-fake-${source}`, LARK_APP_SECRET: 'fake', LARK_BASE_APP_TOKEN: 'fake',
-      LARK_TABLE_TELEGRAM28: 'telegram28', LARK_TABLE_REDEEM_CODE: 'redeemCode', LARK_TABLE_SPECIAL_RELOAD: 'specialReload' });
+      LARK_TABLE_TELEGRAM28: 'telegram28', LARK_TABLE_REDEEM_CODE: 'redeemCode', LARK_TABLE_SPECIAL_RELOAD: 'specialReload', LARK_TABLE_CHRISTMAS: 'christmas' });
     let fields, readFailure = false;
     const calls = [];
     globalThis.fetch = async (input, options = {}) => {
@@ -55,7 +55,7 @@ for (const source of ['telegram28', 'redeemCode', 'specialReload']) {
     assert.match(JSON.parse((await call()).body).error, /This bonus expired on 20/);
     assert.deepEqual(calls, ['GET'], 'a really expired bonus is still refused');
     for (const expiry of [undefined, Date.now() + 86400000, dayCount(Date.now() + 3600000)]) {
-      fields = { Status: source === 'redeemCode' ? 'SUNNY-88' : 'Eligible', Expired: expiry };
+      fields = { Status: source === 'redeemCode' || source === 'christmas' ? 'SUNNY-88' : 'Eligible', Expired: expiry };
       calls.length = 0;
       assert.equal(JSON.parse((await call()).body).ok, true);
       assert.deepEqual(calls, ['GET', 'PUT']);
