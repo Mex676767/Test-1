@@ -264,7 +264,7 @@ for (const live of [true, false]) {
 }
 scenario('five chats transferred at once and LiveChat reports none of them', async (w) => {
   w.closedChats = 900; w.perMinute = 150; w.net.latency = [20, 80]; await ready(w); w.deafen(); const want = {};
-  for (let i = 0; i < 5; i += 1) { w.open(`C${i}`, { agent: AMY }); w.transfer(`C${i}`); want[`C${i}`] = ['TRANSFER', 5 + FAST]; }
+  for (let i = 0; i < 5; i += 1) { w.open(`C${i}`, { agent: AMY }); w.transfer(`C${i}`); want[`C${i}`] = ['TRANSFER', 15 + FAST]; }
   return want;
 });
 

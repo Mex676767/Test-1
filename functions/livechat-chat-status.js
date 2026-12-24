@@ -6,6 +6,20 @@ function orderedPats(preferredAccountKey) {
   return preferred ? [preferred.pat, ...LIVECHAT_PATS.filter((pat) => pat !== preferred.pat)] : LIVECHAT_PATS;
 }
 
+// LiveChat's request limit is shared by the whole account (confirmed by LiveChat support, 24 Dec 2026).
+function throwIfRefused(res, data) {
+  if (!data?.error) return;
+  const error = new Error(data.error.message || JSON.stringify(data.error));
+  error.limited = res.status === 429 || data.error.type === "too_many_requests";
+  throw error;
+}
+
+// Says "not known just now": neither closed nor missing, so nothing is recorded or given up because of it.
+const limitedReply = (threadId) => ({
+  statusCode: 200,
+  body: JSON.stringify({ ok: true, isActive: null, isTelegram: null, limited: true, threadId, error: "LiveChat is limiting requests just now. Try again in a moment." }),
+});
+
 async function listChatsFor(pat) {
   const res = await fetch("https://api.livechatinc.com/v3.6/agent/action/list_chats", {
     method: "POST",
@@ -13,9 +27,7 @@ async function listChatsFor(pat) {
     body: JSON.stringify({ limit: 100, sort_order: "desc" }),
   });
   const data = await res.json();
-  if (data && data.error) {
-    throw new Error(data.error.message || JSON.stringify(data.error));
-  }
+  throwIfRefused(res, data);
   return data;
 }
 
@@ -26,9 +38,7 @@ export async function getArchiveForThread(pat, threadId) {
     body: JSON.stringify({ filters: { thread_ids: [String(threadId)] } }),
   });
   const data = await res.json();
-  if (data && data.error) {
-    throw new Error(data.error.message || JSON.stringify(data.error));
-  }
+  throwIfRefused(res, data);
   const match = (data?.chats || []).find(
     (chat) => chat?.thread && String(chat.thread.id) === String(threadId)
   ) || null;
@@ -42,9 +52,7 @@ async function getChatFor(pat, realChatId) {
     body: JSON.stringify({ chat_id: realChatId }),
   });
   const data = await res.json();
-  if (data && data.error) {
-    throw new Error(data.error.message || JSON.stringify(data.error));
-  }
+  throwIfRefused(res, data);
   return data;
 }
 
@@ -70,6 +78,11 @@ export async function handler(event) {
     }
     const body = JSON.parse(event.body || "{}");
     const pats = orderedPats(typeof body.accountKey === "string" ? body.accountKey : "");
+    // An account that refuses for its request limit is not asked again for this check: the other ways of finding the chat
+    // would only add to the limit. When it is the chat's own account, the check ends there.
+    const limited = new Set();
+    const ownPat = LIVECHAT_ACCOUNTS.find((account) => account.key === body.accountKey)?.pat;
+    const stopFor = (err, pat) => { if (err?.limited) limited.add(pat); return limited.has(ownPat); };
     const wantRaw = !!body.debug;
     threadId = body.chatId;
     if (!threadId) {
@@ -95,7 +108,7 @@ export async function handler(event) {
               ...(wantRaw ? { raw: { id: data.id, thread: data.thread, users: data.users } } : {}),
             }),
           };
-        } catch (_) { }
+        } catch (err) { if (stopFor(err, pat)) return limitedReply(threadId); }
       }
     }
 
@@ -105,6 +118,7 @@ export async function handler(event) {
     let totalSearched = 0;
     let matchedPat = "";
     for (const pat of pats) {
+      if (limited.has(pat)) continue;
       try {
         const data = await listChatsFor(pat);
         lastData = data;
@@ -113,6 +127,7 @@ export async function handler(event) {
         match = chats.find((c) => c.last_thread_summary && String(c.last_thread_summary.id) === String(threadId));
         if (match) { matchedPat = pat; break; }
       } catch (err) {
+        if (stopFor(err, pat)) return limitedReply(threadId);
         lastErr = err;
       }
     }
@@ -120,6 +135,7 @@ export async function handler(event) {
     if (!match) {
       let archiveData = null;
       for (const pat of pats) {
+        if (limited.has(pat)) continue;
         try {
           const result = await getArchiveForThread(pat, threadId);
           archiveData = result.data;
@@ -142,9 +158,11 @@ export async function handler(event) {
             }),
           };
         } catch (err) {
+          if (stopFor(err, pat)) return limitedReply(threadId);
           lastErr = err;
         }
       }
+      if (limited.size) return limitedReply(threadId);
 
       if (lastErr && !lastData && !archiveData) throw lastErr;
       return {

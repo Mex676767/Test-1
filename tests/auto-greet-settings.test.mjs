@@ -18,7 +18,7 @@ function storage(initial = {}) {
   return { values, getItem: (k) => (values.has(k) ? values.get(k) : null), setItem: (k, v) => values.set(k, String(v)), removeItem: (k) => values.delete(k) };
 }
 
-function page({ server = { record: null, down: false }, connected = true, local = storage(), refuseActive = false, channel } = {}) {
+function page({ withChat = false, server = { record: null, down: false }, connected = true, local = storage(), refuseActive = false, limited = () => false, channel } = {}) {
   let time = NOW;
   const calls = [];
   const session = storage();
@@ -39,6 +39,10 @@ function page({ server = { record: null, down: false }, connected = true, local 
       return json({ ok: true, login: 'uuid-1', stored: Boolean(server.record), settings: server.record?.settings || {}, at: server.record?.at || 0 });
     }
     if (action === 'livechat-agent-identity') return json({ ok: true, login: 'uuid-1', email: ME });
+    if (action !== 'livechat-agent-identity' && limited(action)) return json({ error: { type: 'too_many_requests', message: 'Too many requests' } }, 400);
+    if (action === 'get_chat') return json({ users: [{ id: 'cust', type: 'customer' }, { id: ME, type: 'agent' }], thread: { id: 'T1', active: true, events: [{ type: 'message', author_id: 'cust', text: 'hi' }] } });
+    if (action === 'send_event') return json({ event_id: 'E1' });
+    if (action === 'list_chats' && withChat) return json({ chats_summary: [{ id: 'C1', users: [{ id: 'cust', type: 'customer' }, { id: ME, type: 'agent', present: true }], last_thread_summary: { id: 'T1', active: true, created_at: new Date(NOW).toISOString() } }] });
     if (action === 'list_chats') return refuseActive && 'active' in (body.filters || {}) ? json({ error: { type: 'validation', message: 'bad filter' } }, 400) : json({ chats_summary: [] });
     throw new Error(action);
   };
@@ -160,4 +164,21 @@ test('only open chats are asked for; should LiveChat ever refuse that filter, al
   const q = page({ server: { record: { settings: SAVED, at: 5 } }, refuseActive: true });
   await q.greeter.tick(); q.advance(1000); await q.greeter.tick();
   assert.deepEqual(q.calls.filter((c) => c.action === 'list_chats').map((c) => 'active' in c.body.filters), [true, false, false]);
+});
+
+// LiveChat's docs name the error (too_many_requests) but give no status number for it.
+test('the request limit is recognised by its name, whatever status comes with it: a pause, no chat given up, the open-chats filter kept', async () => {
+  let limitedAction = 'list_chats';
+  const p = page({ withChat: true, server: { record: { settings: SAVED, at: 5 } }, limited: (action) => action === limitedAction });
+  const count = (action) => p.calls.filter((c) => c.action === action).length;
+  await p.greeter.tick();
+  assert.equal(count('list_chats'), 1, 'not asked again at once without the filter');
+  assert.match(p.greeter.readLog()[0].msg, /limiting requests/);
+  limitedAction = 'get_chat';
+  for (let i = 0; i < 5; i += 1) { p.advance(10_000); await p.greeter.tick(); }
+  assert.equal(count('send_event'), 0);
+  limitedAction = '';
+  p.advance(10_000); await p.greeter.tick();
+  assert.equal(count('send_event'), 1, 'refused five times for the limit, and still greeted');
+  assert.ok(p.calls.filter((c) => c.action === 'list_chats').every((c) => c.body.filters.active === true));
 });
