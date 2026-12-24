@@ -124,12 +124,41 @@ test('the focused chat is skipped while the widget is visible, but swept while i
   assert.equal(h.submits.length, 1, 'hidden: the sweep covers it so background auto-record keeps working');
 });
 
-test('the 2 s chat-status tick is skipped while the widget is hidden and runs once when it becomes visible', () => {
+test('an open chat that is not on screen is asked about every second sweep, not on each one', async () => {
+  const h = sweepHarness();
+  const asked = [];
+  vm.runInContext('const SWEEP_STATUS_MS = 15000; const sweepCheckedAt = new Map();', h.context);
+  h.context.loadPersistedState = () => ({ c1: { chatOpen: true, liveChatAccount: 'lc1' }, c2: { chatOpen: true, liveChatAccount: 'lc1' } });
+  h.context.checkChatStatus = async (chatId) => { asked.push(chatId); };
+  for (let tick = 0; tick < 8; tick++) { await h.sweep(); h.clock.now += 8000; }
+  assert.deepEqual(asked, ['c1', 'c2', 'c1', 'c2', 'c1', 'c2', 'c1', 'c2'], '4 checks each in 64 s');
+});
+
+test('when LiveChat is limiting requests, every chat check waits 10 s, and nothing is taken for closed', async () => {
+  const clock = { now: 1_000_000 };
+  let calls = 0; let answer = { ok: true, isActive: null, isTelegram: null, limited: true, error: 'LiveChat is limiting requests just now.' };
+  const st = { c1: { chatOpen: true, chatUrl: 'https://my.livechatinc.com/chats/C1/T1' }, c2: { chatOpen: true, chatUrl: 'https://my.livechatinc.com/chats/C2/T2' } };
+  const context = vm.createContext({ state: st, JSON, Date: { now: () => clock.now }, currentLiveChatAccount: 'lc1', activeChats: [],
+    firstCheckLoggedFor: new Set(), errorLoggedFor: new Set(), rawStatusDebugLoggedFor: new Set(), closeStatusEvidenceByChat: new Map(),
+    setCurrentLiveChatAccount() {}, saveLinkToRecord() {}, checkLastUsername() {}, renderChats() {}, logDiagnostic() {}, renderNeedsAttentionPanel() {},
+    submitRecord: async () => { throw new Error('must not record'); },
+    fetch: async () => { calls += 1; return { json: async () => answer }; } });
+  vm.runInContext('const CHAT_STATUS_POLL_MS = 5000, CLOSE_STATUS_CONFIRMATIONS = 2, CHAT_STATUS_LIMITED_PAUSE_MS = 10000; let chatStatusPausedUntil = 0;\n' + fn('checkChatStatus'), context);
+  const check = (id) => vm.runInContext(`checkChatStatus('${id}')`, context);
+  await check('c1'); await check('c2'); clock.now += 9_999; await check('c1');
+  assert.equal(calls, 1);
+  assert.equal(st.c1.chatOpen, true);
+  answer = { ok: true, isActive: true, isTelegram: null };
+  clock.now += 1; await check('c1'); await check('c2');
+  assert.equal(calls, 3, 'and then carries on');
+});
+
+test('the chat-status tick is skipped while the widget is hidden and runs once when it becomes visible', () => {
   const checks = [];
   let interval;
   const st = { c1: { chatOpen: true, logged: false } };
   const context = vm.createContext({
-    state: st, document: { hidden: true }, CHAT_STATUS_POLL_MS: 2000, chatStatusPollTimer: null,
+    state: st, document: { hidden: true }, CHAT_STATUS_POLL_MS: 5000, chatStatusPollTimer: null,
     checkChatStatus: (id) => checks.push(id), setInterval: (f) => { interval = f; return 1; }, clearInterval() {},
   });
   vm.runInContext(['let chatStatusPollTick = null;', fn('stopChatStatusPolling'), fn('startChatStatusPolling')].join('\n'), context);
@@ -140,7 +169,7 @@ test('the 2 s chat-status tick is skipped while the widget is hidden and runs on
   vm.runInContext('chatStatusPollTick()', context);
   assert.equal(checks.length, 1, 'one immediate check on becoming visible');
   interval();
-  assert.equal(checks.length, 2, 'normal 2 s ticks resume');
+  assert.equal(checks.length, 2, 'normal ticks resume');
 });
 
 test('fetchBonusRow passes caseRowError through, so the widget shows results plus a warning', async () => {

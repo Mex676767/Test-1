@@ -471,10 +471,10 @@ test('switched on, it connects with the organisation id, logs in as away with th
   const before = h.lists();
   await h.greeter.tick();
   assert.equal(h.lists(), before + 1, 'one check right after connecting, to catch anything that arrived meanwhile');
-  for (let i = 0; i < 4; i += 1) { h.advance(1000); await h.greeter.tick(); }
+  for (let i = 0; i < 14; i += 1) { h.advance(1000); await h.greeter.tick(); }
   assert.equal(h.lists(), before + 1, 'no asking every second while live');
   h.advance(1000); await h.greeter.tick();
-  assert.equal(h.lists(), before + 2, 'a backup check every 5 s');
+  assert.equal(h.lists(), before + 2, 'a backup check every 15 s');
   assert.equal(h.sockets.length, 1);
   assert.ok(h.timers.some((timer) => timer.ms === 15_000), 'a ping is scheduled');
   assert.ok(!h.sockets[0].sent.some((m) => m.action === 'logout'), 'never logs the agent out');

@@ -125,3 +125,40 @@ test("the raw LiveChat payload is returned only when requested or when the statu
   assert.equal(notFound.notFound, true);
   assert.ok(notFound.raw, "not-found replies keep their diagnostic payload");
 });
+
+function limitedWorld(t, limitedPat) {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  initEnv({ LIVECHAT_PAT: "pat-one", LIVECHAT_PAT_2: "pat-two" });
+  const calls = [];
+  globalThis.fetch = async (url, options) => {
+    const pat = options.headers.Authorization.replace("Basic ", "");
+    const action = String(url).split("/").pop();
+    calls.push(`${pat}:${action}`);
+    if (pat === limitedPat) return { status: 429, json: async () => ({ error: { type: "too_many_requests", message: "Too many requests" } }) };
+    if (action === "get_chat" && pat === "pat-two") return { status: 200, json: async () => ({ id: "C1", users: [], thread: { id: "T1", active: true } }) };
+    return { status: 200, json: async () => ({ chats_summary: [], chats: [] }) };
+  };
+  return { calls, ask: async (body) => JSON.parse((await handler({ body: JSON.stringify(body) })).body) };
+}
+
+test("the chat's own account at its request limit: one request, no other tries, and the chat is neither closed nor missing", async (t) => {
+  const w = limitedWorld(t, "pat-one");
+  const body = await w.ask({ chatId: "T1", realChatId: "C1", accountKey: "lc1" });
+  assert.deepEqual(w.calls, ["pat-one:get_chat"]);
+  assert.deepEqual([body.ok, body.limited, body.isActive, body.notFound, body.chatId], [true, true, null, undefined, undefined]);
+  assert.match(body.error, /limiting requests/);
+  w.calls.length = 0;
+  assert.equal((await w.ask({ chatId: "T1", accountKey: "lc1" })).limited, true);
+  assert.deepEqual(w.calls, ["pat-one:list_chats"], "the same when the chat id is not known yet");
+});
+
+test("account not known: the limited one is asked once, the chat is still found in the other", async (t) => {
+  const w = limitedWorld(t, "pat-one");
+  const found = await w.ask({ chatId: "T1", realChatId: "C1" });
+  assert.deepEqual([found.isActive, found.accountKey, w.calls], [true, "lc2", ["pat-one:get_chat", "pat-two:get_chat"]]);
+  w.calls.length = 0;
+  const unknown = await w.ask({ chatId: "T9" });
+  assert.deepEqual([unknown.limited, unknown.notFound], [true, undefined], "not called missing while one account could not be asked");
+  assert.deepEqual(w.calls, ["pat-one:list_chats", "pat-two:list_chats", "pat-two:list_archives"]);
+});

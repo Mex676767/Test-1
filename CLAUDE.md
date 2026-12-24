@@ -38,7 +38,8 @@ Chat logging to Lark is automatic only while the agent is on the **Retention** t
 - **Never** commit secrets, `.env` files or stats keys; do not print credential values.
 - **Production tests** (bursts against the live site) create real rows in Lark with `zz…` usernames; the user deletes them. Do not delete production data yourself. Keep bursts ≤ about 70 requests.
 - **Editing files:** `app.js` and most files use mixed CRLF/LF line endings; preserve each line's ending. The Bash tool mangles backslashes — write scripts with the Write tool.
-- Do not lengthen the 2 s chat-status poll, and do not change Blast's checkpoint/journal duplicate-send protection, without asking.
+- **LiveChat's request limit is one allowance for the whole account** (LiveChat support, 24 Dec 2026; they do not give the number; the answer is HTTP 429). Every poll counts for every agent: do not add or speed up LiveChat polling without asking, and on a 429 wait, never try another call instead.
+- Do not change the 5 s chat-status poll (15 s for chats not on screen; slowed from 2 s and 8 s on 24 Dec 2026 with the user's OK), and do not change Blast's checkpoint/journal duplicate-send protection, without asking.
 
 ## Where to look
 - `HANDOVER.md` — runbook: architecture, variable names, deploy/rollback, DO versions, monitoring, known limits.

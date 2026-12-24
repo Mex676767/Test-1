@@ -2334,7 +2334,10 @@ function updateLastUsernameUi(chatId) {
 }
 
 let chatStatusPollTimer = null;
-const CHAT_STATUS_POLL_MS = 2_000;
+// Every agent's checks count toward one request limit for the whole LiveChat account, so they are kept few.
+const CHAT_STATUS_POLL_MS = 5_000;
+const CHAT_STATUS_LIMITED_PAUSE_MS = 10_000;
+let chatStatusPausedUntil = 0;
 const CLOSE_STATUS_CONFIRMATIONS = 2;
 const closeStatusEvidenceByChat = new Map();
 const rawStatusDebugLoggedFor = new Set();
@@ -2367,6 +2370,7 @@ function startChatStatusPolling(chatId) {
 async function checkChatStatus(chatId) {
   const s = state[chatId];
   if (!s || !s.chatOpen || s.logged) return;
+  if (Date.now() < chatStatusPausedUntil) return;
   try {
     const realChatId = s.chatUrl?.match(/\/chats\/([^/]+)\//)?.[1] || null;
     const res = await fetch("/livechat-chat-status", {
@@ -2376,6 +2380,7 @@ async function checkChatStatus(chatId) {
     });
     const data = await res.json();
     if (!data.ok) return;
+    if (data.limited) chatStatusPausedUntil = Date.now() + CHAT_STATUS_LIMITED_PAUSE_MS;
     if (data.accountKey) setCurrentLiveChatAccount(data.accountKey, chatId);
 
     const linkSuffix = data.chatUrl ? ` (${data.chatUrl})` : ` (thread ${chatId}, chat id not yet resolved)`;
@@ -9371,6 +9376,9 @@ window.addEventListener("pagehide", saveState);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") saveState(); });
 
 const PENDING_SWEEP_MS = 8_000;
+// Open chats that are not on screen are asked about on every second sweep (failed records are still retried on each).
+const SWEEP_STATUS_MS = 15_000;
+const sweepCheckedAt = new Map();
 const SWEEP_BACKOFF_CAP_MS = 5 * 60_000;
 const SWEEP_TAB_ID = Math.random().toString(36).slice(2) + Date.now().toString(36);
 function holdsSweepLease() {
@@ -9427,7 +9435,8 @@ async function sweepPendingChats() {
         const failures = (backoff && backoff.signature === sweepSignature(live) ? backoff.n : 0) + 1;
         after.sweepRetry = { n: failures, nextAt: Date.now() + nextSweepDelay(failures), signature: sweepSignature(after) };
       }
-    } else {
+    } else if (Date.now() - (sweepCheckedAt.get(chatId) || 0) >= SWEEP_STATUS_MS) {
+      sweepCheckedAt.set(chatId, Date.now());
       await checkChatStatus(chatId);
     }
   }

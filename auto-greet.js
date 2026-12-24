@@ -45,8 +45,8 @@
   ];
   const LIVE_PING_MS = 15_000;
   // While the live connection is up, the chat list is still checked this often, in case a push was lost.
-  // One request per check, so a chat whose push was lost waits a few seconds, not a quarter of a minute.
-  const BACKUP_POLL_MS = 5000;
+  // Not more often: LiveChat's request limit is shared by every agent of the account.
+  const BACKUP_POLL_MS = 15_000;
   // One live connection per browser and account: the tab holding it refreshes this mark on every check.
   const LIVE_OWNER_KEY = "ca-autogreet-live-owner";
   const LIVE_OWNER_TTL_MS = 8000;
@@ -529,7 +529,8 @@
       try { data = text ? JSON.parse(text) : {}; } catch (_) { }
       if (!response.ok || data.error) {
         const error = new Error(data.error?.message || (typeof data.error === "string" ? data.error : "") || `${name} failed (${response.status})`);
-        error.status = response.status;
+        // LiveChat support says 429, the docs only give the error's name: either one counts.
+        error.status = data.error?.type === "too_many_requests" ? 429 : response.status;
         throw error;
       }
       return data;
