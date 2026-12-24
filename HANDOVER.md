@@ -175,3 +175,18 @@ Run it before and after any change and compare p50.
 Risks: (a) during the switch (a few seconds while new deployments propagate) isolates on the old and new settings use TWO queues, so for a moment Lark can see up to double the request rate: switch when agents are quiet. (b) The create memory (identical creates share one row, 120 s) does not move: a create retried across the switch could make a twin; again, off-peak. (c) The hint is a preference, not a guarantee. The code for this exists (`functions/_lib/queue-stub.js`) and is inert while the variables are unset.
 
 **Lever 2: a burst allowance for the gate (`GATE_BURST`, Worker variable, default 1 = today).** A token bucket on the start spacing: with `GATE_BURST=N`, an idle gate lets up to N starts go back to back (still at most `GATE_CONCURRENCY` in flight), the bucket refills at one start per `GATE_START_GAP_MS`, so the long-run rate stays 4/s and 60 s of traffic can never exceed the same average. A Lark throttle (1254290) empties the bucket and forces a bucket of 1 for 60 s, on top of the usual doubled gap and cooldown. Set it in `wrangler.jsonc` `vars` and `npx wrangler deploy` (off-peak). Stats: `burst` {size, effective, offUntil}, `bucketBursts` (starts that went ahead of the one-per-gap spacing), `throttlesWhileBursting` (a throttle within 5 s of such a start: if this is non-zero the allowance is too generous), and `perMinute.maxStartsPerSec` (the most starts in any 1 s that minute). Because Lark's 1254290 is probably a per-Base limit shared with the Base's automations (section 12), start with a small value (4-6), compare `scripts/lookup-latency.mjs` before and after, and watch `limited` / `throttlesWhileBursting`; set it back to 1 if either moves.
+
+## 11. Greeting server (Auto FRT)
+
+Worker **rtn-auto-greet** (`greet-server/`), one Durable Object per LiveChat account. Off until the settings in step 4 exist.
+
+**Set up (once):**
+1. Deploy: `cd greet-server`, then `npx wrangler deploy`. Note the address it prints.
+2. `npx wrangler secret put GREET_SECRET` and paste a random text of 32 characters or more. Keep it for steps 3 and 4.
+3. For each LiveChat account: `node scripts/register-greet-webhooks.mjs` from the main folder. It needs a LiveChat personal access token with the scopes `webhooks.configuration:rw` and `webhooks.state:rw`, and the Client ID of that account's app.
+4. On every server the widget runs on: set `GREET_SERVER_URL` (the address) and `GREET_SECRET` (the same text), then redeploy. Agents are handed over when their widget next loads its settings.
+
+**Check:** `<address>/health` shows, per account, how many agents are covered and how long ago LiveChat last reported something. Log lines "Sent by the server after 2.x s" in the Auto FRT panel.
+**Switch off:** `node scripts/register-greet-webhooks.mjs --remove` for each account; the widgets notice within about 15 minutes and greet by themselves again, still asking the server first. Then remove `GREET_SERVER_URL` and redeploy. Do not remove the setting first: the server would go on greeting next to the widgets.
+**Change GREET_SECRET:** the stored logins become unreadable (they come back as widgets reload their settings) and the webhooks must be registered again (`--remove` with the old one first).
+**Limits:** a login lasts 8 h, so an agent must have connected LiveChat that day. A customer who first writes more than a minute after the chat opened is greeted up to about 15 s later. If a webhook is lost, the widget greets the chat after 20 to 50 s, if it is open.
