@@ -943,7 +943,27 @@ function accountsLastUsedFirst(clients) {
   return [...clients].sort((a, b) => Number(b.key === last) - Number(a.key === last));
 }
 
-function connectLiveChatLogin(clients, redirectUri, onProgress) {
+// A login that renews itself starts with a one-time code. Only this page can use the code: it has to show the secret
+// (verifier) whose fingerprint (challenge) was sent along when the window opened.
+async function liveChatCodeProof() {
+  const text = (data) => btoa(String.fromCharCode(...data)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const verifier = text(crypto.getRandomValues(new Uint8Array(48)));
+  return { verifier, challenge: text(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)))), refused: false };
+}
+async function useLiveChatCode(accountKey, code, verifier) {
+  let data = null;
+  try {
+    const response = await fetch("/livechat-login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ op: "connect", accountKey, code, verifier }) });
+    data = await response.json();
+  } catch (_) { }
+  if (data?.ok && data.token && data.expiresIn > 0) return { accountKey, token: data.token, expiresAt: Date.now() + data.expiresIn * 1000, renewKey: data.key || "" };
+  logDiagnostic(`Automatic LiveChat renewal is not available (${data?.error || "no answer"}). Using the normal 8-hour login.`, "warn");
+  return null;
+}
+
+// proof (liveChatCodeProof) = ask for a login that renews itself. If LiveChat or the server does not go along, the same
+// window carries on with the normal 8-hour login, and so does every later try on this page.
+function connectLiveChatLogin(clients, redirectUri, onProgress, proof = null) {
   return new Promise((resolve, reject) => {
     const ordered = accountsLastUsedFirst(clients);
     let callbackOrigin = location.origin;
@@ -954,6 +974,7 @@ function connectLiveChatLogin(clients, redirectUri, onProgress) {
     let popup = null;
     let watcher = 0;
     let done = false;
+    let byCode = false;
     const stopWatching = () => { if (watcher) { clearInterval(watcher); watcher = 0; } };
     const finish = (settle, value) => { done = true; stopWatching(); window.removeEventListener("message", onMessage); settle(value); };
     const watch = (state) => {
@@ -963,7 +984,9 @@ function connectLiveChatLogin(clients, redirectUri, onProgress) {
         stopWatching();
         setTimeout(() => {
           if (done || state !== pendingState) return;
-          if (!advance()) finish(reject, new Error("The LiveChat login window was closed before the login finished."));
+          if (advance()) return;
+          if (byCode) proof.refused = true;
+          finish(reject, new Error("The LiveChat login window was closed before the login finished."));
         }, LOGIN_POPUP_GRACE_MS);
       }, LOGIN_POPUP_POLL_MS);
     };
@@ -973,8 +996,10 @@ function connectLiveChatLogin(clients, redirectUri, onProgress) {
       if (!pendingClient) return false;
       pendingState = crypto.randomUUID();
       onProgress(index ? "Checking your other LiveChat workspace…" : "Complete the login in the new window…");
+      byCode = Boolean(proof && !proof.refused);
       const url = new URL("https://accounts.livechat.com/");
-      url.search = new URLSearchParams({ response_type: "token", client_id: pendingClient.clientId, redirect_uri: redirectUri, state: pendingState, prompt: "consent" }).toString();
+      url.search = new URLSearchParams({ response_type: byCode ? "code" : "token", client_id: pendingClient.clientId, redirect_uri: redirectUri, state: pendingState, prompt: "consent",
+        ...(byCode ? { code_challenge: proof.challenge, code_challenge_method: "s256" } : {}) }).toString();
       popup = window.open(url, "livechat-agent-oauth", "popup=yes,width=560,height=720");
       if (popup) watch(pendingState);
       return Boolean(popup);
@@ -987,8 +1012,25 @@ function connectLiveChatLogin(clients, redirectUri, onProgress) {
       finish(reject, new Error("Your browser blocked the next LiveChat window. Click Connect LiveChat to continue."));
       return true;
     };
-    const onMessage = (event) => {
+    const normalLogin = () => {
+      proof.refused = true;
+      index -= 1;
+      if (!next()) finish(reject, new Error("Your browser blocked the LiveChat login window. Click Connect LiveChat to continue."));
+    };
+    const onMessage = async (event) => {
       if (event.origin !== callbackOrigin || event.data?.source !== "ca-livechat-oauth" || event.data.state !== pendingState) return;
+      if (event.data.type === "CODE" && byCode) {
+        stopWatching();
+        pendingState = crypto.randomUUID(); // nothing more from this window counts
+        onProgress("Finishing the login…");
+        const login = await useLiveChatCode(pendingClient.key, event.data.code, proof.verifier);
+        if (!login) { normalLogin(); return; }
+        rememberLiveChatAccount(login.accountKey);
+        try { popup.close(); } catch (_) { }
+        finish(resolve, login);
+        return;
+      }
+      if (event.data.type === "ERROR" && byCode && event.data.reason !== "access_denied") { normalLogin(); return; }
       if (event.data.type === "SUCCESS" && pendingClient) {
         rememberLiveChatAccount(pendingClient.key);
         finish(resolve, { accountKey: pendingClient.key, token: event.data.token, expiresAt: event.data.expiresAt });
@@ -1020,7 +1062,7 @@ function applyBoundAgent(name, accountKey) {
 
 async function signOutLiveChat() {
   if (!confirm("Sign out of LiveChat in this widget? Nothing can be recorded until you sign in again.")) return;
-  for (const accountKey of ["lc1", "lc2"]) forgetLiveChatLogin(accountKey);
+  for (const accountKey of ["lc1", "lc2"]) { endLiveChatRenewal(accountKey); forgetLiveChatLogin(accountKey); }
   try { localStorage.removeItem(AGENT_KEY); } catch (_) { }
   if (qaView && IS_EMBEDDED_APP) { qaView = false; syncMainTabs(); }
   selectedAgent = "";
@@ -1149,7 +1191,14 @@ async function requireAgentLogin(accountKey = "") {
   }
   const redirectUri = config.redirectUri || `${location.origin}/blast/oauth.html`;
   let failure = "";
-  for (;;) {
+  // Ready before the button can be clicked: a browser only opens the login window straight from the click.
+  let proof = null;
+  if (config.renewal) try { proof = await liveChatCodeProof(); } catch (_) { }
+  // A login that ended while this page was closed or the computer slept may only need renewing.
+  const stillIn = liveChatAgentTokens();
+  await Promise.all(clients.filter((client) => !stillIn[client.key]).map((client) => renewLiveChatLogin(client.key)));
+  const renewed = new Set();
+  signIn: for (;;) {
     const tokens = liveChatAgentTokens();
     const usable = clients.map((client) => client.key).filter((key) => tokens[key]);
     for (const key of usable) {
@@ -1163,7 +1212,13 @@ async function requireAgentLogin(accountKey = "") {
         applyQaAgent(key);
         return;
       }
-      if (data.loginExpired) { dropLiveChatToken(key); failure = data.error || ""; continue; }
+      if (data.loginExpired) {
+        if (!renewed.has(key)) {
+          renewed.add(key);
+          if (await renewLiveChatLogin(key, { refused: true })) continue signIn;
+        }
+        dropLiveChatToken(key); failure = data.error || ""; continue;
+      }
       if (data.ok && data.bound) { applyBoundAgent(data.name, key); return; }
       if (data.ok) { await pickAgentName(key, tokens[key], Array.isArray(data.available) ? data.available : []); return; }
       failure = data.error || "Agent login failed.";
@@ -1184,8 +1239,8 @@ async function requireAgentLogin(accountKey = "") {
         button.disabled = true;
         status.className = "login-status";
         try {
-          const login = await connectLiveChatLogin(clients, redirectUri, (text) => { status.textContent = text; });
-          saveLiveChatLogin(login.accountKey, login.token, login.expiresAt);
+          const login = await connectLiveChatLogin(clients, redirectUri, (text) => { status.textContent = text; }, proof);
+          saveLiveChatLogin(login.accountKey, login.token, login.expiresAt, login.renewKey);
           resolve();
         } catch (error) {
           failure = error.message;
@@ -1487,8 +1542,11 @@ async function reconnectLookupLogin(chatId) {
   const s = state[chatId];
   if (previewMode || !s?.lookupReadOnly || !s.lookupLoginRequired) return;
   if (!lookupReconnectTask) {
-    forgetLiveChatLogin(currentLiveChatAccount);
-    lookupReconnectTask = requireAgentLogin(currentLiveChatAccount).finally(() => { lookupReconnectTask = null; });
+    const accountKey = currentLiveChatAccount;
+    lookupReconnectTask = (async () => {
+      if (!(await renewLiveChatLogin(accountKey, { refused: true }))) forgetLiveChatLogin(accountKey);
+      await requireAgentLogin(accountKey);
+    })().finally(() => { lookupReconnectTask = null; });
   }
   await lookupReconnectTask;
   if (state[chatId] !== s || !liveChatAgentTokens()[currentLiveChatAccount]) return;
@@ -2093,16 +2151,71 @@ function liveChatAgentTokens() {
 }
 
 const LIVECHAT_LOGIN_BACKUP = "ca-livechat-login-backup";
-function saveLiveChatLogin(accountKey, token, expiresAt) {
+// renewKey: what the server wants to see to renew this login ("" = a normal 8-hour login). It is kept with
+// the login it belongs to: a login made elsewhere since then (Blast) is not replaced by it.
+const LIVECHAT_RENEW_KEY = "ca-livechat-renew-key";
+function storeLiveChatLogin(accountKey, token, expiresAt, renewKey) {
   try {
     sessionStorage.setItem(`ca-livechat-agent-token:${accountKey}`, token);
     sessionStorage.setItem(`ca-livechat-agent-token-expiry:${accountKey}`, String(expiresAt));
-    sessionStorage.setItem("ca-livechat-selected-account", accountKey);
+    if (renewKey) sessionStorage.setItem(`${LIVECHAT_RENEW_KEY}:${accountKey}`, JSON.stringify({ key: renewKey, token }));
+    else sessionStorage.removeItem(`${LIVECHAT_RENEW_KEY}:${accountKey}`);
   } catch (_) { }
-  try { localStorage.setItem(`${LIVECHAT_LOGIN_BACKUP}:${accountKey}`, JSON.stringify({ token, expiresAt: Number(expiresAt) })); } catch (_) { }
+  try { localStorage.setItem(`${LIVECHAT_LOGIN_BACKUP}:${accountKey}`, JSON.stringify({ token, expiresAt: Number(expiresAt), ...(renewKey ? { renewKey } : {}) })); } catch (_) { }
+}
+function saveLiveChatLogin(accountKey, token, expiresAt, renewKey = "") {
+  storeLiveChatLogin(accountKey, token, expiresAt, renewKey);
+  try { sessionStorage.setItem("ca-livechat-selected-account", accountKey); } catch (_) { }
+}
+function liveChatRenewKey(accountKey) {
+  try {
+    const token = sessionStorage.getItem(`ca-livechat-agent-token:${accountKey}`) || "";
+    const mine = JSON.parse(sessionStorage.getItem(`${LIVECHAT_RENEW_KEY}:${accountKey}`) || "null");
+    if (mine?.key && mine.token === token) return mine.key;
+    if (token) return "";
+    return JSON.parse(localStorage.getItem(`${LIVECHAT_LOGIN_BACKUP}:${accountKey}`) || "null")?.renewKey || "";
+  } catch (_) { return ""; }
+}
+function forgetLiveChatRenewal(accountKey) {
+  try { sessionStorage.removeItem(`${LIVECHAT_RENEW_KEY}:${accountKey}`); } catch (_) { }
+  try {
+    const shared = JSON.parse(localStorage.getItem(`${LIVECHAT_LOGIN_BACKUP}:${accountKey}`) || "null");
+    if (shared?.renewKey) localStorage.setItem(`${LIVECHAT_LOGIN_BACKUP}:${accountKey}`, JSON.stringify({ token: shared.token, expiresAt: shared.expiresAt }));
+  } catch (_) { }
+}
+// Signing out also ends the login at LiveChat.
+function endLiveChatRenewal(accountKey) {
+  const key = liveChatRenewKey(accountKey);
+  if (key) fetch("/livechat-login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ op: "end", accountKey, key }), keepalive: true }).catch(() => { });
+}
+// Gets a fresh login from the server, without the agent. refused = LiveChat turned the current one down before its time.
+// true = there is a working login again. A normal 8-hour login has no key: false, and nothing is asked.
+const liveChatRenewals = {};
+function renewLiveChatLogin(accountKey, options = {}) {
+  liveChatRenewals[accountKey] ||= renewLiveChatLoginNow(accountKey, options).finally(() => { delete liveChatRenewals[accountKey]; });
+  return liveChatRenewals[accountKey];
+}
+async function renewLiveChatLoginNow(accountKey, { refused = false }) {
+  const key = liveChatRenewKey(accountKey);
+  if (!key) return false;
+  const stored = () => { try { return sessionStorage.getItem(`ca-livechat-agent-token:${accountKey}`) || ""; } catch (_) { return ""; } };
+  const before = stored();
+  let data = null;
+  try {
+    const response = await fetch("/livechat-login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ op: "renew", accountKey, key, ...(refused && before ? { refused: before } : {}) }) });
+    data = await response.json();
+  } catch (_) { return false; }
+  // Signed in or out by hand while the server was answering: that counts.
+  if (stored() !== before || liveChatRenewKey(accountKey) !== key) return Boolean(liveChatAgentTokens()[accountKey]);
+  if (data?.ended) forgetLiveChatRenewal(accountKey);
+  if (!data?.ok || !data.token || !(data.expiresIn > 0)) return false;
+  storeLiveChatLogin(accountKey, data.token, Date.now() + data.expiresIn * 1000, key);
+  try { if (!sessionStorage.getItem("ca-livechat-selected-account")) sessionStorage.setItem("ca-livechat-selected-account", accountKey); } catch (_) { }
+  return true;
 }
 function forgetLiveChatLogin(accountKey) {
   try {
+    sessionStorage.removeItem(`${LIVECHAT_RENEW_KEY}:${accountKey}`);
     sessionStorage.removeItem(`ca-livechat-agent-token:${accountKey}`);
     sessionStorage.removeItem(`ca-livechat-agent-token-expiry:${accountKey}`);
   } catch (_) { }
@@ -2116,9 +2229,11 @@ function restoreLiveChatLogins() {
       if (own) continue;
       const shared = JSON.parse(localStorage.getItem(`${LIVECHAT_LOGIN_BACKUP}:${accountKey}`) || "null");
       if (!shared || !shared.token) continue;
-      if (!(shared.expiresAt > Date.now())) { localStorage.removeItem(`${LIVECHAT_LOGIN_BACKUP}:${accountKey}`); continue; }
+      // One that has ended is kept when it can still be renewed (requireAgentLogin does that).
+      if (!(shared.expiresAt > Date.now())) { if (!shared.renewKey) localStorage.removeItem(`${LIVECHAT_LOGIN_BACKUP}:${accountKey}`); continue; }
       sessionStorage.setItem(`ca-livechat-agent-token:${accountKey}`, shared.token);
       sessionStorage.setItem(`ca-livechat-agent-token-expiry:${accountKey}`, String(shared.expiresAt));
+      if (shared.renewKey) sessionStorage.setItem(`${LIVECHAT_RENEW_KEY}:${accountKey}`, JSON.stringify({ key: shared.renewKey, token: shared.token }));
       if (!sessionStorage.getItem("ca-livechat-selected-account")) sessionStorage.setItem("ca-livechat-selected-account", accountKey);
     } catch (_) { }
   }
@@ -2137,12 +2252,14 @@ function dropOldLiveChatTokens() {
 dropOldLiveChatTokens();
 restoreLiveChatLogins();
 
-// The LiveChat login lasts 8 hours. Shortly before it ends a new one is asked for in a hidden frame, the way LiveChat's
+// The LiveChat login lasts 8 hours. When the server can renew it (renewLiveChatLogin) it does so shortly before it ends,
+// or as soon as the computer is awake again. A normal login is asked for again in a hidden frame, the way LiveChat's
 // own Accounts SDK does it. That works while the agent is still signed in to LiveChat in this browser and the browser
 // lets the frame see that sign-in. When it does not, nothing changes: the agent is asked to connect again as before.
 // The new login is only kept when it belongs to the same LiveChat agent as the one it replaces.
 const LIVECHAT_RENEW_BEFORE_MS = 45 * 60_000;
 const LIVECHAT_RENEW_RETRY_MS = 5 * 60_000;
+const LIVECHAT_RENEW_ENDED_RETRY_MS = 55_000;
 const LIVECHAT_RENEW_TIMEOUT_MS = 8000;
 const LIVECHAT_ACCOUNTS_ORIGINS = ["https://accounts.livechat.com", "https://accounts.livechatinc.com"];
 const liveChatRenewTriedAt = {};
@@ -2194,6 +2311,13 @@ async function keepLiveChatLoginFresh() {
         expiry = Number(sessionStorage.getItem(`ca-livechat-agent-token-expiry:${accountKey}`) || 0);
       } catch (_) { }
       const now = Date.now();
+      if (liveChatRenewKey(accountKey)) {
+        const gap = expiry > now ? LIVECHAT_RENEW_RETRY_MS : LIVECHAT_RENEW_ENDED_RETRY_MS;
+        if (expiry - now > LIVECHAT_RENEW_BEFORE_MS || now - (liveChatRenewTriedAt[accountKey] || 0) < gap) continue;
+        liveChatRenewTriedAt[accountKey] = now;
+        await renewLiveChatLogin(accountKey);
+        continue;
+      }
       // Only while the current login still works: it is what says whose login the new one must be.
       if (!token || expiry <= now || expiry - now > LIVECHAT_RENEW_BEFORE_MS || now - (liveChatRenewTriedAt[accountKey] || 0) < LIVECHAT_RENEW_RETRY_MS) continue;
       liveChatRenewTriedAt[accountKey] = now;
@@ -2220,6 +2344,7 @@ async function keepLiveChatLoginFresh() {
 if (typeof window !== "undefined" && typeof document !== "undefined" && typeof setInterval === "function" && typeof setTimeout === "function") {
   setTimeout(keepLiveChatLoginFresh, 15_000);
   setInterval(keepLiveChatLoginFresh, 60_000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) keepLiveChatLoginFresh(); });
 }
 
 async function resolveBrandFromGroupId(chatId, groupID) {

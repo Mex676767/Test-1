@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
+import { loginCode } from './login-code.mjs';
 
 const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
 const fn = (name) => app.match(new RegExp(`(?:async )?function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}`))[0];
@@ -13,7 +14,7 @@ function tab(initial = {}) {
   const shared = new Map();
   const localStorage = { getItem: (k) => (shared.has(k) ? shared.get(k) : null), setItem: (k, v) => shared.set(k, String(v)), removeItem: (k) => shared.delete(k) };
   const context = vm.createContext({ sessionStorage, localStorage, Number, Date, JSON });
-  vm.runInContext([constLine('LIVECHAT_TOKEN_EPOCH'), constLine('LIVECHAT_TOKEN_EPOCH_KEY'), constLine('LIVECHAT_LOGIN_BACKUP'), fn('forgetLiveChatLogin'), fn('dropOldLiveChatTokens'), fn('liveChatAgentTokens')].join('\n'), context);
+  vm.runInContext([constLine('LIVECHAT_TOKEN_EPOCH'), constLine('LIVECHAT_TOKEN_EPOCH_KEY'), constLine('LIVECHAT_LOGIN_BACKUP'), loginCode, fn('forgetLiveChatLogin'), fn('dropOldLiveChatTokens'), fn('liveChatAgentTokens')].join('\n'), context);
   return { store, boot: () => vm.runInContext('dropOldLiveChatTokens()', context), tokens: () => JSON.stringify(vm.runInContext('liveChatAgentTokens()', context)) };
 }
 const future = String(Date.now() + 3600_000);
@@ -42,7 +43,7 @@ test('a fresh tab with no login is unaffected, and blocked storage does not thro
   assert.equal(t.tokens(), '{}');
   const blocked = { getItem() { throw new Error('blocked'); }, setItem() { throw new Error('blocked'); }, removeItem() { throw new Error('blocked'); } };
   const broken = vm.createContext({ sessionStorage: blocked, localStorage: blocked });
-  vm.runInContext([constLine('LIVECHAT_TOKEN_EPOCH'), constLine('LIVECHAT_TOKEN_EPOCH_KEY'), constLine('LIVECHAT_LOGIN_BACKUP'), fn('forgetLiveChatLogin'), fn('dropOldLiveChatTokens')].join('\n') + '\ndropOldLiveChatTokens()', broken);
+  vm.runInContext([constLine('LIVECHAT_TOKEN_EPOCH'), constLine('LIVECHAT_TOKEN_EPOCH_KEY'), constLine('LIVECHAT_LOGIN_BACKUP'), loginCode, fn('forgetLiveChatLogin'), fn('dropOldLiveChatTokens')].join('\n') + '\ndropOldLiveChatTokens()', broken);
 });
 
 test('the drop runs at load, before anything reads the stored logins', () => {

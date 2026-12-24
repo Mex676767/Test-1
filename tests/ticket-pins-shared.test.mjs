@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
+import { loginCode } from './login-code.mjs';
 
 const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
 const fn = name => app.match(new RegExp(`(?:async )?function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}`))[0];
@@ -136,7 +137,7 @@ function renewWorld({ answer, owners = { 'old-token': 'agent-1', 'new-token': 'a
       return { json: async () => (owners[token] ? { ok: true, login: owners[token] } : { ok: false }) };
     },
   });
-  vm.runInContext(['silentLiveChatLogin', 'liveChatLoginOwner', 'keepLiveChatLoginFresh'].map(fn).join('\n'), context);
+  vm.runInContext([loginCode, ...['liveChatAgentTokens', 'silentLiveChatLogin', 'liveChatLoginOwner', 'keepLiveChatLoginFresh'].map(fn)].join('\n'), context);
   return { context, session, local, frames, fetched, listeners, advance: (ms) => { now += ms; }, run: code => vm.runInContext(code, context) };
 }
 const tokenReply = (extra = {}) => (url) => ({ data: { data: { access_token: 'new-token', expires_in: '28800', state: url.searchParams.get('state'), client_id: 'client-1', ...extra } } });

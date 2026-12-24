@@ -33,14 +33,17 @@ test('the lookup sends the signed-in account token and preserves the read-only s
 test('reconnection uses the same workspace, shares one login attempt, and requires another role check before enabling edits', async () => {
   let finish;
   const pending = new Promise(resolve => { finish = resolve; });
-  const forgotten = [], connected = [];
+  const forgotten = [], connected = [], renewed = [];
   const s = { lookupReadOnly: true, lookupLoginRequired: true };
   const c = vm.createContext({ state: { c1: s }, previewMode: false, currentLiveChatAccount: 'lc2', activeChats: [],
+    renewLiveChatLogin: async (key, options) => { renewed.push([key, options.refused]); return false; },
     forgetLiveChatLogin: key => forgotten.push(key), requireAgentLogin: key => { connected.push(key); return pending; },
     liveChatAgentTokens: () => ({ lc2: 'new-token' }), saveState() {}, renderChats() {} });
   vm.runInContext('let lookupReconnectTask = null;\n' + fn('reconnectLookupLogin'), c);
   const first = c.reconnectLookupLogin('c1');
   const second = c.reconnectLookupLogin('c1');
+  await new Promise(setImmediate);
+  assert.deepEqual(renewed, [['lc2', true]], 'renewing without the agent is tried first');
   assert.deepEqual(forgotten, ['lc2']);
   assert.deepEqual(connected, ['lc2']);
   finish(); await Promise.all([first, second]);
@@ -55,7 +58,7 @@ test('supervision, preview and a chat replaced during reconnect cannot be unlock
   const s = { lookupReadOnly: true, lookupLoginRequired: true };
   let logins = 0;
   const c = vm.createContext({ state: { c1: s }, previewMode: true, currentLiveChatAccount: 'lc1',
-    forgetLiveChatLogin() {}, requireAgentLogin: () => { logins++; return pending; }, liveChatAgentTokens: () => ({ lc1: 'new' }),
+    renewLiveChatLogin: async () => false, forgetLiveChatLogin() {}, requireAgentLogin: () => { logins++; return pending; }, liveChatAgentTokens: () => ({ lc1: 'new' }),
     saveState: () => { throw new Error('Unexpected state change'); } });
   vm.runInContext('let lookupReconnectTask = null;\n' + fn('reconnectLookupLogin'), c);
   await c.reconnectLookupLogin('c1');

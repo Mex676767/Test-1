@@ -4,6 +4,9 @@
 // (auto-greet.js), so the two can never disagree.
 // The widget is the safety net for a webhook that never came: it asks claim() before it sends, so only one of them does.
 import "../../auto-greet.js";
+import { Vault, deriveSecret, sameText, webhookSecret } from "./secrets.js";
+
+export { deriveSecret, sameText, webhookSecret };
 
 const core = globalThis.AutoGreetCore;
 
@@ -28,27 +31,11 @@ const SAFETY_MS = 10_000;
 const LOG_LIMIT = 40;
 
 const lower = (value) => String(value ?? "").trim().toLowerCase();
-const bytes = (text) => new TextEncoder().encode(text);
-const toBase64 = (data) => btoa(String.fromCharCode(...new Uint8Array(data)));
-const fromBase64 = (text) => Uint8Array.from(atob(text), (ch) => ch.charCodeAt(0));
-
-export async function deriveSecret(secret, purpose) {
-  const key = await crypto.subtle.importKey("raw", bytes(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  return new Uint8Array(await crypto.subtle.sign("HMAC", key, bytes(purpose)));
-}
-export async function webhookSecret(secret) {
-  return [...await deriveSecret(secret, "livechat-webhook")].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-export function sameText(a, b) {
-  const x = bytes(String(a ?? "")); const y = bytes(String(b ?? ""));
-  let diff = x.length ^ y.length;
-  for (let i = 0; i < x.length; i += 1) diff |= x[i] ^ (y[i] ?? 0);
-  return diff === 0;
-}
 
 export class AccountGreeter {
-  constructor({ storage, secret, fetch, api = "https://api.livechatinc.com/v3.6/agent/action/", now = () => Date.now(), setTimer = (fn, ms) => setTimeout(fn, ms), random = Math.random }) {
-    Object.assign(this, { storage, secret, fetch, api, now, setTimer, random });
+  constructor({ storage, secret, fetch, logins = null, api = "https://api.livechatinc.com/v3.6/agent/action/", now = () => Date.now(), setTimer = (fn, ms) => setTimeout(fn, ms), random = Math.random }) {
+    Object.assign(this, { storage, fetch, logins, api, now, setTimer, random });
+    this.vault = new Vault(secret, "agent-logins");
     this.agents = new Map();
     this.byId = new Map();
     this.jobs = new Map();
@@ -65,6 +52,7 @@ export class AccountGreeter {
   // Everything is in memory; storage has the same, for when Cloudflare restarts this object.
   ready() {
     this.loading ||= (async () => {
+      await this.logins?.ready();
       for (const [key, agent] of await this.storage.list({ prefix: "agent:" })) this.keepAgent(key.slice(6), agent);
       for (const [key, job] of await this.storage.list({ prefix: "job:" })) this.jobs.set(key, job);
       for (const [key, items] of await this.storage.list({ prefix: "log:" })) this.logs.set(key.slice(4), items);
@@ -77,22 +65,14 @@ export class AccountGreeter {
     this.agents.set(login, agent);
     for (const id of agent.ids) this.byId.set(id, login);
   }
-  async aesKey() {
-    this.key ||= crypto.subtle.importKey("raw", await deriveSecret(this.secret, "agent-logins"), "AES-GCM", false, ["encrypt", "decrypt"]);
-    return this.key;
-  }
-  async seal(token) {
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    return { iv: toBase64(iv), data: toBase64(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await this.aesKey(), bytes(token))) };
-  }
-  async tokenOf(login) {
+  // refused = a login LiveChat has just turned down: a renewable one (logins.js) is then replaced early.
+  async tokenOf(login, refused = "") {
     const agent = this.agents.get(login);
+    const renewed = agent?.renewal && this.logins ? await this.logins.tokenFor(agent.renewal, refused) : "";
+    if (renewed) return renewed;
     if (!agent?.token || agent.expired || this.now() - agent.tokenAt >= LOGIN_MS) return "";
     if (!this.tokens.has(login)) {
-      try {
-        const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: fromBase64(agent.token.iv) }, await this.aesKey(), fromBase64(agent.token.data));
-        this.tokens.set(login, new TextDecoder().decode(plain));
-      } catch (_) { return ""; }
+      try { this.tokens.set(login, await this.vault.open(agent.token)); } catch (_) { return ""; }
     }
     return this.tokens.get(login);
   }
@@ -111,14 +91,17 @@ export class AccountGreeter {
     const name = lower(login);
     const before = this.agents.get(name);
     const newer = !before || Number(at || 0) >= before.at;
-    const sameLogin = before && await this.tokenOf(name) === token;
+    const renewal = await this.logins?.idOf(token) || "";
+    if (renewal) await this.logins.touch(renewal);
+    const sameLogin = before && !before.expired && (renewal ? before.renewal === renewal : await this.tokenOf(name) === token);
     const agent = {
       ids: [...new Set([name, ...(ids || []).map(lower)].filter(Boolean))],
       settings: newer ? core.normalizeSettings(settings) : before.settings,
       at: newer ? Number(at || 0) : before.at,
-      token: sameLogin ? before.token : await this.seal(token),
+      token: sameLogin ? before.token : await this.vault.seal(token),
       tokenAt: sameLogin ? before.tokenAt : this.now(),
       expired: false,
+      ...(renewal ? { renewal } : {}),
     };
     const changed = !sameLogin || !before || newer && (agent.at !== before.at || before.expired);
     this.keepAgent(name, agent);
@@ -290,7 +273,8 @@ export class AccountGreeter {
         return this.plan(key, job, this.pauseUntil - this.now() + Math.floor(this.random() * 1500));
       }
       if (error.status === 401) {
-        if (this.tokens.get(login) !== token) return this.plan(key, job, 0);
+        const other = await this.tokenOf(login, token);
+        if (other && other !== token) return this.plan(key, latest(), 0);
         const expired = { ...agent(), expired: true };
         this.agents.set(login, expired);
         await this.storage.put(`agent:${login}`, expired);
@@ -311,5 +295,9 @@ export class AccountGreeter {
     if (!others) await this.log(job.login, "LiveChat login expired. Connect LiveChat again: waiting chats are greeted as soon as it is connected.", "warn");
   }
 
-  async health() { await this.ready(); return { lastWebhookSecondsAgo: this.hookAt ? Math.round((this.now() - this.hookAt) / 1000) : null, agents: [...this.agents.values()].filter((agent) => agent.settings.enabled && !agent.expired && this.now() - agent.tokenAt < LOGIN_MS).length }; }
+  async health() {
+    await this.ready();
+    const connected = (agent) => this.logins?.alive(agent.renewal) || !agent.expired && this.now() - agent.tokenAt < LOGIN_MS;
+    return { lastWebhookSecondsAgo: this.hookAt ? Math.round((this.now() - this.hookAt) / 1000) : null, agents: [...this.agents.values()].filter((agent) => agent.settings.enabled && connected(agent)).length, renewedLogins: this.logins?.count() || 0 };
+  }
 }
