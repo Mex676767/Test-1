@@ -218,7 +218,7 @@ const scenario = (name, play, { seconds = 60 } = {}) => test(`scenario: ${name}`
 });
 
 const ready = async (w, settings) => { const page = w.page(w.browser(settings)); await w.run(5000 + w.between(0, 16_000)); w.mark = w.now(); return page; };
-const FAST = 4; // 1 s delay + up to 0.6 s stagger + network
+const FAST = 5; // 2 s delay + up to 0.6 s stagger + network
 
 // ---- ordinary chats ----
 scenario('new customer', async (w) => { await ready(w); w.open('A'); return { A: ['NEW', FAST] }; });
@@ -307,10 +307,10 @@ scenario('live connection just went dead', async (w) => { await ready(w); w.deaf
 
 // ---- network trouble ----
 function failing(w, action, times, fault) { let left = times; w.net.fail = (a) => { if (a === action && left > 0) { left -= 1; return fault; } return undefined; }; }
-for (const [action, limit] of [['get_chat', 8], ['send_event', 8]]) {
+for (const [action, limit] of [['get_chat', 9], ['send_event', 9]]) {
   scenario(`${action} fails once (500)`, async (w) => { await ready(w); failing(w, action, 1, 500); w.open('A'); return { A: ['NEW', limit] }; });
   scenario(`${action} fails twice (no network)`, async (w) => { await ready(w); failing(w, action, 2, 'offline'); w.open('A'); return { A: ['NEW', limit + 3] }; });
-  scenario(`${action} is told to slow down (429)`, async (w) => { await ready(w); failing(w, action, 1, 429); w.open('A'); return { A: ['NEW', 16] }; });
+  scenario(`${action} is told to slow down (429)`, async (w) => { await ready(w); failing(w, action, 1, 429); w.open('A'); return { A: ['NEW', 17] }; });
   scenario(`${action} never answers`, async (w) => { await ready(w); failing(w, action, 1, 'hang'); w.open('A'); return { A: ['NEW', 20] }; });
 }
 scenario('list_chats never answers (no live connection)', async (w) => { w.rtm.refuse = 'login'; await ready(w); failing(w, 'list_chats', 1, 'hang'); await w.run(1500); w.mark = w.now(); w.open('A'); return { A: ['NEW', 20] }; });
