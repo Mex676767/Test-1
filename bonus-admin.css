@@ -35,6 +35,7 @@
 .tc-table th, .tc-table td { padding: 5px 8px; border-bottom: 1px solid var(--border); text-align: left; }
 .tc-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .tc-table .tc-open td { color: var(--text-muted); }
+.tc-table a { color: var(--teal); }
 .tc-warn, .tc-bad { color: var(--danger); font-size: 12px; line-height: 1.5; }
 .tc-check { margin-top: 16px; }
 .tc-probe { max-height: 380px; overflow: auto; white-space: pre-wrap; }
