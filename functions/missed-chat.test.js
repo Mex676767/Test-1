@@ -133,6 +133,16 @@ test("15. transferred chat: the end belongs to who had it", () => {
   assert.equal(judge([ASK, s("10:01:00", "R.Ana transferred the chat to DEMO2 Priority Support"), idle("10:06:10")]), "check archive DEMO2 Priority Support 5");
 });
 
+test("only agents named R. are counted; a group stays under check because its agent is not known", () => {
+  assert.equal(judge([ASK, hello("10:00:03", "s@x", "Sam"), idle("10:05:10")]), "otherAgent");
+  assert.equal(judge([ASK, a("10:00:20", "RM 8 is ready boss", "s@x"), idle("10:05:40")]), "answered");
+  assert.equal(judge([ASK, s("10:01:10", "Chat assigned to R.Ben because Sam CS hasn't replied in 1 minutes"), a("10:01:30", "RM 8 is ready boss", "b@x"), idle("10:07:00")]), "otherAgent");
+  assert.equal(judge([ASK, s("10:01:10", "Chat assigned to R.Ben because Sam CS hasn't replied in 1 minutes"), idle("10:07:00")]), "missed archive R.Ben 6");
+  assert.equal(judge([ASK, s("10:01:10", "Chat assigned to Sam CS because R.Ana hasn't replied in 1 minutes"), idle("10:07:00")]), "missed autoAssign R.Ana 1");
+  for (const name of ["R. Ana", "r.ana"]) assert.equal(judge([ASK, s("10:01:10", `Chat assigned to ${name}`), idle("10:07:00")]), `missed archive ${name} 6`);
+  assert.equal(judge([ASK, s("10:01:10", "Chat assigned to Rose"), idle("10:07:00")]), "otherAgent");
+});
+
 test("a chat without a closing line is not judged, and every not-counted key has a text", () => {
   assert.equal(judge([ASK]), "open");
   assert.deepEqual(judgeChat({ id: "X", thread: {} }), { findings: [], notCounted: "open" });

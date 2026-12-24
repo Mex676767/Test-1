@@ -89,7 +89,7 @@
         ${complete ? "" : `<p class="tc-bad">Partial: the numbers below are only the part read so far.</p>`}
         ${run.warning ? `<p class="tc-warn">${esc(run.warning)}</p>` : ""}
         <div class="tc-big"><strong id="mcMissed">${num(missed.length)}</strong> missed chats</div>
-        <p class="bonus-admin-help">${num(run.chats)} archived chats read. <span id="mcCheck">${num(check.length)}</span> more to check by a person. A chat can count for two agents: one who let it be reassigned, and one who did not reply before it closed. ${run.maintenance.from ? `Maintenance chats left out from ${dmy(run.maintenance.from)}${run.maintenance.to ? ` to ${dmy(run.maintenance.to)}` : ""}.` : "Maintenance chats are included (switch off)."}</p>
+        <p class="bonus-admin-help">${num(run.chats)} archived chats read. Only agents whose name starts with “R.” are counted. <span id="mcCheck">${num(check.length)}</span> more to check by a person. A chat can count for two agents: one who let it be reassigned, and one who did not reply before it closed. ${run.maintenance.from ? `Maintenance chats left out from ${dmy(run.maintenance.from)}${run.maintenance.to ? ` to ${dmy(run.maintenance.to)}` : ""}.` : "Maintenance chats are included (switch off)."}</p>
         <h4>Per agent</h4>${table(["Agent", "No reply before the chat closed", "Reassigned after 1 minute", "Total"], perAgent.map(([agent, a, b]) => [td(agent), tdNum(a), tdNum(b), tdNum(a + b)]))}
         <h4>Missed chats</h4>${table(CHAT_HEAD, chatRows(missed))}
         <h4>To check (not counted)</h4>${table(CHAT_HEAD, chatRows(check))}

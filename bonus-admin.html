@@ -101,7 +101,7 @@
 
     <section class="bonus-admin-card" id="missedChatCard">
       <div class="bonus-admin-section-head"><h2>Missed chat count</h2></div>
-      <p class="bonus-admin-help">Finds missed chats (VR-MC-01) in LiveChat's archive: the customer was still waiting when the chat closed 5 or more displayed minutes later, or LiveChat gave the chat to somebody else because the agent had not replied for 1 minute. A slow first reply is not counted (paused). Chats that are not clear are listed under “To check” and are not in the count. Nothing is saved or changed.</p>
+      <p class="bonus-admin-help">Finds missed chats (VR-MC-01) in LiveChat's archive: the customer was still waiting when the chat closed 5 or more displayed minutes later, or LiveChat gave the chat to somebody else because the agent had not replied for 1 minute. Only agents whose name starts with “R.” are counted. A slow first reply is not counted (paused). Chats that are not clear are listed under “To check” and are not in the count. Nothing is saved or changed.</p>
       <div class="tc-form">
         <label>First day<input id="mcFrom" class="input" type="date" /></label>
         <label>Last day (included, at most 31 days)<input id="mcTo" class="input" type="date" /></label>
@@ -172,7 +172,7 @@ Active, Amount Eligible                           → Checkbox fields</pre>
   <script src="transfer-count-admin.js?v=20261221-1"></script>
   <script src="exclusion-count-admin.js?v=20261221-1"></script>
   <script src="transcript-download-admin.js?v=20261221-2"></script>
-  <script src="missed-chat-admin.js?v=20261224-3"></script>
+  <script src="missed-chat-admin.js?v=20261224-4"></script>
 
 </body>
 </html>

@@ -7,6 +7,8 @@
 //   autoAssign  "Chat assigned to B because A hasn't replied in 1 minutes": missed for A. B is judged separately.
 // A slow first reply is NOT a missed chat (paused since 16 December 2026).
 //
+// Only agents named "R.…" are counted (owner, 24 December 2026).
+//
 // The rules are about meaning and this file only sees words, so a case that is not clear is answered as "check" (a
 // person decides) and never counted as missed.
 import { klDay, klTime } from "./transcripts.js";
@@ -28,9 +30,11 @@ export const NOT_COUNTED = {
   noCustomer: "The customer never wrote (outreach)",
   noAgent: "No agent in the chat (bot only)",
   open: "No closing line in the archive",
+  otherAgent: "The agent's name does not start with R.",
 };
 
 const clean = (value) => String(value ?? "").trim();
+const COUNTED_AGENT = /^r\s*\./i;
 const squash = (value) => clean(value).normalize("NFKC").replace(/[’‘`]/g, "'").replace(/\s+/g, " ").toLowerCase();
 const minuteOf = (ms) => Math.floor(ms / 60_000); // displayed minutes: 10:07:59 to 10:12:01 is 5
 const displayedMinutes = (from, to) => minuteOf(to) - minuteOf(from);
@@ -169,12 +173,17 @@ export function judgeChat(chat, options = {}) {
   if (excluded.reason) return { findings: [], notCounted: excluded.reason };
 
   const findings = [];
-  const add = (verdict, kind, agent, from, to, why, waiting) => findings.push({
-    verdict: verdict === "missed" && excluded.soft ? "check" : verdict, kind, agent: agent || "(no agent name)",
-    customerAt: klTime(from), endAt: klTime(to), minutes: displayedMinutes(from, to),
-    why: excluded.soft ? `${why}. ${excluded.soft}` : why,
-    lastMessage: (waiting.filter((event) => event.text).at(-1)?.text || (waiting.length ? "[picture or file]" : "")).replace(/\s+/g, " ").slice(0, 160),
-  });
+  let skipped = false;
+  const add = (verdict, kind, agent, from, to, why, waiting) => {
+    // A group is kept (as "check"): the agent who had the chat is not known, it can be an R. agent.
+    if (!COUNTED_AGENT.test(agent) && !(kind === "archive" && unnamedGroup)) { skipped = true; return; }
+    findings.push({
+      verdict: verdict === "missed" && excluded.soft ? "check" : verdict, kind, agent,
+      customerAt: klTime(from), endAt: klTime(to), minutes: displayedMinutes(from, to),
+      why: excluded.soft ? `${why}. ${excluded.soft}` : why,
+      lastMessage: (waiting.filter((event) => event.text).at(-1)?.text || (waiting.length ? "[picture or file]" : "")).replace(/\s+/g, " ").slice(0, 160),
+    });
+  };
 
   // Walk the chat: who holds it, whether it is with another team, and which customer messages wait for an answer.
   let holder = "";
@@ -213,7 +222,7 @@ export function judgeChat(chat, options = {}) {
     }
   }
 
-  const done = (reason) => ({ findings, notCounted: findings.length ? "" : reason });
+  const done = (reason) => ({ findings, notCounted: findings.length ? "" : skipped ? "otherAgent" : reason });
   if (!holder) return done("noAgent");
   if (otherTeam) return done("otherTeam");
   const lastAnswer = squash(lastRun.at(-1)?.text);
