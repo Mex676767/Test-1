@@ -18,6 +18,7 @@
     "/transfer-count-admin.js",
     "/exclusion-count-admin.js",
     "/transcript-download-admin.js",
-    "/missed-chat-admin.js"
+    "/missed-chat-admin.js",
+    "/admin-controls.js"
   ]
 }
