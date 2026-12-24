@@ -78,7 +78,8 @@
   // Pings are answered, so a live connection this long without a word is dead even if the browser still calls it open.
   const LIVE_SILENCE_MS = 35_000;
   // The same for every agent: the greeting goes out this long after the chat reaches them. Not adjustable.
-  const SEND_DELAY_MS = 1000;
+  // 2 s (was 1 s, user's decision 24 Dec 2026): gives LiveChat's own screen time to open the chat before a message lands.
+  const SEND_DELAY_MS = 2000;
   const LOG_LIMIT = 60;
   const DEFAULTS = Object.freeze({ enabled: false, messageNew: "", messageReturning: "", delayMs: SEND_DELAY_MS, live: true, replyTransferred: "", replyReassigned: "" });
   const MESSAGE_TYPES = new Set(["message", "file", "rich_message"]);
