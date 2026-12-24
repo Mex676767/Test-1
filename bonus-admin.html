@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Bonus Setup</title>
   <link rel="stylesheet" href="style.css" />
-  <link rel="stylesheet" href="bonus-admin.css?v=20261221-3" />
+  <link rel="stylesheet" href="bonus-admin.css?v=20261224-1" />
 </head>
 <body class="bonus-admin-page">
   <main class="bonus-admin-shell">
@@ -99,6 +99,27 @@
       <div id="exResults"></div>
     </section>
 
+    <section class="bonus-admin-card" id="missedChatCard">
+      <div class="bonus-admin-section-head"><h2>Missed chat count</h2></div>
+      <p class="bonus-admin-help">Finds missed chats (VR-MC-01) in LiveChat's archive: the customer was still waiting when the chat closed 5 or more displayed minutes later, or LiveChat gave the chat to somebody else because the agent had not replied for 1 minute. A slow first reply is not counted (paused). Chats that are not clear are listed under “To check” and are not in the count. Nothing is saved or changed.</p>
+      <div class="tc-form">
+        <label>First day<input id="mcFrom" class="input" type="date" /></label>
+        <label>Last day (included, at most 7 days)<input id="mcTo" class="input" type="date" /></label>
+        <div class="tc-licenses">
+          <label class="bonus-checkbox"><input id="mc_lc1" type="checkbox" checked /> License 1</label>
+          <label class="bonus-checkbox"><input id="mc_lc2" type="checkbox" checked /> License 2</label>
+        </div>
+        <label>Payment maintenance from (empty = no maintenance)<input id="mcMaintFrom" class="input" type="date" value="2026-12-19" /></label>
+        <label>Payment maintenance until (empty = still on)<input id="mcMaintTo" class="input" type="date" /></label>
+      </div>
+      <div class="tc-actions">
+        <button id="mcRun" class="submit-btn" type="button">Count missed chats</button>
+        <button id="mcStop" class="secondary-btn" type="button" disabled>Stop</button>
+      </div>
+      <p id="mcStatus" class="bonus-admin-status">Dates are Kuala Lumpur time, by when the chat started. One day takes about 2 minutes; leave this page open.</p>
+      <div id="mcResults"></div>
+    </section>
+
     <section class="bonus-admin-card" id="transcriptCard">
       <div class="bonus-admin-section-head"><h2>Chat transcript download</h2></div>
       <p class="bonus-admin-help">Reads every conversation that started in the chosen days from LiveChat's archive and saves them as one file, one row per message (chat, time, who wrote it, text). At most 92 days at a time. Nothing is saved or changed in LiveChat or Lark.</p>
@@ -144,6 +165,7 @@ Active, Amount Eligible                           → Checkbox fields</pre>
   <script src="transfer-count-admin.js?v=20261221-1"></script>
   <script src="exclusion-count-admin.js?v=20261221-1"></script>
   <script src="transcript-download-admin.js?v=20261221-2"></script>
+  <script src="missed-chat-admin.js?v=20261224-1"></script>
 
 </body>
 </html>
