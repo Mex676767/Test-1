@@ -36,6 +36,37 @@
 .tc-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .tc-table .tc-open td { color: var(--text-muted); }
 .tc-table a { color: var(--teal); }
+#mcResults .tc-result { overflow-x: auto; }
+.mc-maint { margin-top: 14px; padding: 10px 12px; gap: 14px; }
+.mc-maint strong { font-size: 12.5px; font-weight: 600; } .mc-maint p { margin: 2px 0 0; }
+.mc-maint input:focus-visible + .slider { outline: 2px solid var(--blue); outline-offset: 2px; }
+.mc-maint-dates { margin-top: 10px; }
+.mc-maint-dates.hidden { display: none; }
+/* admin-controls.js: the page's own dropdowns and calendars */
+.ac { position: relative; display: block; width: 100%; }
+.bonus-admin-inline .ac { flex: 0 0 150px; width: auto; }
+.ac-native { position: absolute !important; inset: 0; width: 100%; height: 100%; opacity: 0; pointer-events: none; }
+.ac-button { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 40px; text-align: left; cursor: pointer; }
+.ac-button:hover, .ac-button[aria-expanded="true"] { border-color: var(--blue); }
+.ac-button:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+.ac-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ac-empty { color: var(--text-faint); }
+.ac-mark { color: var(--text-faint); font-size: 12px; transition: transform .15s ease; }
+.ac-button[aria-expanded="true"] .ac-mark { transform: rotate(180deg); }
+.ac-menu { position: absolute; z-index: 60; top: calc(100% + 5px); left: 0; padding: 6px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); box-shadow: 0 14px 36px rgba(0, 0, 0, .34); cursor: default; }
+.ac-menu.hidden { display: none; }
+.ac-menu.ac-right { left: auto; right: 0; }
+.ac-menu.ac-up { top: auto; bottom: calc(100% + 5px); }
+.ac-list { width: 100%; max-height: 240px; overflow-y: auto; }
+.ac-option { display: block; width: 100%; padding: 9px 10px; border: 0; border-radius: 7px; background: transparent; color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.ac-option:hover, .ac-option.selected { background: color-mix(in srgb, var(--blue) 15%, var(--surface-2)); }
+.ac-option.selected { color: var(--blue); font-weight: 600; }
+.ac-option:focus-visible, .ac-calendar button:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+.ac-calendar { width: 264px; padding: 10px; }
+.ac-cal-head { display: flex; align-items: center; gap: 4px; margin-bottom: 8px; }
+.ac-cal-head strong { flex: 1; color: var(--text); font-size: 13px; text-align: center; }
+.ac-today { margin-left: auto; }
+@media (max-width: 680px) { .tc-form { grid-template-columns: 1fr; } .bonus-admin-inline .ac { flex: none; } }
 .tc-warn, .tc-bad { color: var(--danger); font-size: 12px; line-height: 1.5; }
 .tc-check { margin-top: 16px; }
 .tc-probe { max-height: 380px; overflow: auto; white-space: pre-wrap; }

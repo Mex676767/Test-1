@@ -13,6 +13,8 @@
   const klDay = (ms) => new Date(ms + 8 * 3_600_000).toISOString().slice(0, 10);
   const dayAfter = (day) => new Date(Date.parse(`${day}T00:00:00Z`) + DAY_MS).toISOString().slice(0, 10);
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const dmy = (day) => day.split("-").reverse().join("/");
+  const SWITCH_KEY = "missedChat:leaveOutMaintenance";
   let stopRequested = false;
   let busy = false;
 
@@ -87,7 +89,7 @@
         ${complete ? "" : `<p class="tc-bad">Partial: the numbers below are only the part read so far.</p>`}
         ${run.warning ? `<p class="tc-warn">${esc(run.warning)}</p>` : ""}
         <div class="tc-big"><strong id="mcMissed">${num(missed.length)}</strong> missed chats</div>
-        <p class="bonus-admin-help">${num(run.chats)} archived chats read. <span id="mcCheck">${num(check.length)}</span> more to check by a person. A chat can count for two agents: one who let it be reassigned, and one who did not reply before it closed.</p>
+        <p class="bonus-admin-help">${num(run.chats)} archived chats read. <span id="mcCheck">${num(check.length)}</span> more to check by a person. A chat can count for two agents: one who let it be reassigned, and one who did not reply before it closed. ${run.maintenance.from ? `Maintenance chats left out from ${dmy(run.maintenance.from)}${run.maintenance.to ? ` to ${dmy(run.maintenance.to)}` : ""}.` : "Maintenance chats are included (switch off)."}</p>
         <h4>Per agent</h4>${table(["Agent", "No reply before the chat closed", "Reassigned after 1 minute", "Total"], perAgent.map(([agent, a, b]) => [td(agent), tdNum(a), tdNum(b), tdNum(a + b)]))}
         <h4>Missed chats</h4>${table(CHAT_HEAD, chatRows(missed))}
         <h4>To check (not counted)</h4>${table(CHAT_HEAD, chatRows(check))}
@@ -103,10 +105,13 @@
     if (!from || !last || last < from) return setStatus("Choose a first day and a last day that is not earlier.", "error");
     if ((Date.parse(last) - Date.parse(from)) / DAY_MS >= MAX_DAYS) return setStatus(`Choose at most ${MAX_DAYS} days at a time.`, "error");
     if (!accounts.length) return setStatus("Choose at least one license.", "error");
-    const ask = { from, to: dayAfter(last), maintenanceFrom: $("mcMaintFrom").value, maintenanceTo: $("mcMaintTo").value };
+    const maintenance = $("mcMaintOn").checked ? { from: $("mcMaintFrom").value, to: $("mcMaintTo").value } : { from: "", to: "" };
+    if ($("mcMaintOn").checked && !maintenance.from) return setStatus("Choose the first maintenance day, or turn the maintenance switch off.", "error");
+    if (maintenance.to && maintenance.to < maintenance.from) return setStatus("The last maintenance day is earlier than the first.", "error");
+    const ask = { from, to: dayAfter(last), maintenanceFrom: maintenance.from, maintenanceTo: maintenance.to };
     busy = true; stopRequested = false;
     $("mcRun").disabled = true; $("mcStop").disabled = false; $("mcResults").innerHTML = "";
-    const run = { chats: 0, findings: [], notCounted: {}, reasons: {}, warning: "" };
+    const run = { chats: 0, findings: [], notCounted: {}, reasons: {}, warning: "", maintenance };
     let started = false;
     try {
       setStatus("Reading the Non-VVIP / No ID records…");
@@ -143,6 +148,15 @@
       busy = false; $("mcRun").disabled = false; $("mcStop").disabled = true;
     }
   }
+
+  // The switch is remembered in this browser; storage can be blocked (private windows), then it is simply on.
+  function showMaintenance() { $("mcMaintDates").classList.toggle("hidden", !$("mcMaintOn").checked); }
+  try { if (localStorage.getItem(SWITCH_KEY) === "off") $("mcMaintOn").checked = false; } catch (_) { }
+  $("mcMaintOn").addEventListener("change", () => {
+    try { localStorage.setItem(SWITCH_KEY, $("mcMaintOn").checked ? "on" : "off"); } catch (_) { }
+    showMaintenance();
+  });
+  showMaintenance();
 
   const today = klDay(Date.now());
   $("mcFrom").value = today;

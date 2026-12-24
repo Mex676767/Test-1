@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Bonus Setup</title>
   <link rel="stylesheet" href="style.css" />
-  <link rel="stylesheet" href="bonus-admin.css?v=20261224-1" />
+  <link rel="stylesheet" href="bonus-admin.css?v=20261224-2" />
 </head>
 <body class="bonus-admin-page">
   <main class="bonus-admin-shell">
@@ -74,7 +74,7 @@
         <p class="bonus-admin-help">Paste the ID of a chat you know was transferred. This shows the raw transfer messages LiveChat stored and how they were read, so you can confirm the counting before running a whole month. Message text is not shown.</p>
         <div class="bonus-admin-inline">
           <input id="tcChat" class="input mono" placeholder="Chat ID, e.g. PJ0MRSHTDG" />
-          <select id="tcChatLicense" class="input settings-select"><option value="lc1">License 1</option><option value="lc2">License 2</option></select>
+          <select id="tcChatLicense" class="input settings-select" aria-label="License"><option value="lc1">License 1</option><option value="lc2">License 2</option></select>
           <button id="tcProbe" class="secondary-btn" type="button">Check</button>
         </div>
         <pre id="tcProbeOut" class="tc-probe"></pre>
@@ -109,8 +109,14 @@
           <label class="bonus-checkbox"><input id="mc_lc1" type="checkbox" checked /> License 1</label>
           <label class="bonus-checkbox"><input id="mc_lc2" type="checkbox" checked /> License 2</label>
         </div>
-        <label>Payment maintenance from (empty = no maintenance)<input id="mcMaintFrom" class="input" type="date" value="2026-12-19" /></label>
-        <label>Payment maintenance until (empty = still on)<input id="mcMaintTo" class="input" type="date" /></label>
+      </div>
+      <div class="toggle-row mc-maint">
+        <div><strong id="mcMaintLabel">Leave out maintenance chats</strong><p class="bonus-admin-help">On: chats about a deposit or withdrawal problem during the maintenance days are not counted. Off: every chat is judged as normal.</p></div>
+        <label class="switch"><input id="mcMaintOn" type="checkbox" aria-labelledby="mcMaintLabel" checked /><span class="slider"></span></label>
+      </div>
+      <div id="mcMaintDates" class="tc-form mc-maint-dates">
+        <label>Maintenance from<input id="mcMaintFrom" class="input" type="date" value="2026-12-19" /></label>
+        <label>Maintenance until<input id="mcMaintTo" class="input" type="date" data-empty="Still on" /></label>
       </div>
       <div class="tc-actions">
         <button id="mcRun" class="submit-btn" type="button">Count missed chats</button>
@@ -161,11 +167,12 @@ Active, Amount Eligible                           → Checkbox fields</pre>
     </section>
 
   </main>
+  <script src="admin-controls.js?v=20261224-1"></script>
   <script src="bonus-admin.js"></script>
   <script src="transfer-count-admin.js?v=20261221-1"></script>
   <script src="exclusion-count-admin.js?v=20261221-1"></script>
   <script src="transcript-download-admin.js?v=20261221-2"></script>
-  <script src="missed-chat-admin.js?v=20261224-1"></script>
+  <script src="missed-chat-admin.js?v=20261224-2"></script>
 
 </body>
 </html>
