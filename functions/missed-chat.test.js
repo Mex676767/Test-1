@@ -177,6 +177,13 @@ test("endpoint: judges one archive page of one license and names the chats liste
   assert.deepEqual([single.chats, single.findings[0].chatId, w.calls[2].name], [1, "CHAT3", "get_chat"]);
 });
 
+test("endpoint: a whole month (31 days) can be asked for", async (t) => {
+  const w = world(() => ({ chats: [], found_chats: 0 }));
+  t.after(w.restore);
+  assert.equal((await call({ accountKey: "lc1", from: "2026-12-01", to: "2027-01-01" })).body.ok, true);
+  assert.deepEqual(w.calls[0].body.filters, { from: "2026-11-30T16:00:00.000000+00:00", to: "2026-12-31T15:59:59.999000+00:00" });
+});
+
 test("endpoint: bad input is refused before LiveChat is asked, and a busy LiveChat is reported, not retried here", async (t) => {
   const w = world(() => ({ error: { message: "Too many requests" } }));
   t.after(w.restore);
@@ -184,7 +191,7 @@ test("endpoint: bad input is refused before LiveChat is asked, and a busy LiveCh
   assert.equal((await call(range, "GET")).status, 405);
   assert.equal((await call({ ...range, accountKey: "lc9" })).status, 400);
   assert.equal((await call({ ...range, to: "2026-12-10" })).status, 400);
-  assert.match((await call({ ...range, to: "2026-12-18" })).body.error, /at most 7 days/);
+  assert.match((await call({ ...range, to: "2027-01-11" })).body.error, /at most 31 days/);
   assert.equal((await call({ ...range, maintenanceFrom: "19/12/2026" })).status, 400);
   assert.equal(w.calls.length, 0);
   assert.deepEqual((await call(range)).body, { ok: false, error: "Too many requests" });

@@ -14,7 +14,7 @@ const reply = (statusCode, body) => ({ statusCode, headers, body: JSON.stringify
 const clean = (value) => String(value ?? "").trim();
 const ID_RE = /^[A-Za-z0-9_-]{4,64}$/;
 // LiveChat's request limit is shared by every agent, and a day is about 35 archive pages.
-export const MISSED_MAX_RANGE_DAYS = 7;
+export const MISSED_MAX_RANGE_DAYS = 31;
 
 async function post(pat, name, payload) {
   const response = await fetch(`${API}/${name}`, {
