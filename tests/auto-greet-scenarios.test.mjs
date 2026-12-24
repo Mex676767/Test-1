@@ -31,6 +31,8 @@ function world(seed) {
   const queue = [];
   const at = (ms, fn) => { queue.push({ at: time + Math.max(0, ms), order: order += 1, fn }); };
   const w = { random, between, at, now: () => time, chats: new Map(), sockets: new Set(), sends: [], pages: [], requests: 0,
+    // Closed chats LiveChat still lists unless only open ones are asked for, and how many requests a minute it takes.
+    closedChats: 0, perMinute: Infinity, refused: 0, server: null,
     net: { latency: [40, 350], fail: null }, rtm: { refuse: null, silent: false } };
 
   const iso = () => new Date(time).toISOString();
@@ -83,8 +85,15 @@ function world(seed) {
 
   // ---- LiveChat's API ----
   const answer = (action, body) => {
+    if (action === 'auto-greet-settings') {
+      if (body.op === 'put') w.server = { settings: body.settings, at: time };
+      return { ok: true, login: ME, stored: Boolean(w.server), settings: w.server?.settings || {}, at: w.server?.at || 0 };
+    }
     if (action === 'list_chats') {
-      return { chats_summary: [...w.chats.values()].filter((c) => c.thread.active && c.users.some((u) => u.id === ME)).map((c) => {
+      const page = Number(body.page_id || 1);
+      const openOnly = body.filters?.active === true || String(body.page_id || '').startsWith('open');
+      if (!openOnly && page > 1) return { chats_summary: [], ...(page * 100 < w.closedChats ? { next_page_id: String(page + 1) } : {}) };
+      return { ...(!openOnly && w.closedChats > 100 ? { next_page_id: '2' } : {}), chats_summary: [...w.chats.values()].filter((c) => c.thread.active && c.users.some((u) => u.id === ME)).map((c) => {
         const last = {};
         for (const event of c.thread.events) last[event.type] = { thread_id: c.thread.id, event };
         return { id: c.id, users: c.users, last_event_per_type: last, last_thread_summary: { id: c.thread.id, active: true, created_at: c.thread.created_at, properties: c.thread.properties } };
@@ -100,10 +109,18 @@ function world(seed) {
     throw new Error(action);
   };
 
+  const recent = [];
+  const overLimit = () => {
+    while (recent.length && recent[0] <= time - 60_000) recent.shift();
+    if (recent.length >= w.perMinute) return true;
+    recent.push(time);
+    return false;
+  };
+
   // ---- the widget: one page (a tab, or the widget after a reload) ----
   w.browser = (settings = SETTINGS) => {
     const local = storage();
-    local.setItem('ca-autogreet-settings:lc1', JSON.stringify(settings));
+    w.server ||= { settings, at: START };
     const session = storage();
     session.setItem('rc-livechat-account', 'lc1');
     session.setItem('ca-livechat-agent-token:lc1', 'token');
@@ -139,6 +156,7 @@ function world(seed) {
       at(between(...w.net.latency), () => {
         let data; let status = 200;
         if (action === 'livechat-agent-identity') data = { ok: true, login: ME, email: ME, organizationId: 'org' };
+        else if (action !== 'auto-greet-settings' && overLimit()) { status = 429; w.refused += 1; data = { error: { type: 'too_many_requests', message: 'slow down' } }; }
         else if (typeof fault === 'number') { status = fault; data = { error: { type: 'x', message: 'simulated' } }; }
         else { data = clone(answer(action, body)); if (data.error) status = data.status; }
         // "lost-answer": LiveChat did it, but the widget never hears back.
@@ -231,6 +249,31 @@ scenario('transferred to me and straight on to someone else', async (w) => {
   await ready(w); await amys(w); w.transfer('A'); await w.run(w.between(100, 900)); w.transfer('A', { to: AMY }); return { A: null };
 });
 
+// ---- a spike: LiveChat limits requests and has hundreds of closed chats ----
+for (const live of [true, false]) {
+  scenario(`five chats transferred at once on a busy day${live ? '' : ', no live connection'}`, async (w) => {
+    w.closedChats = 900; w.perMinute = 150; w.net.latency = [20, 80];
+    if (!live) w.rtm.refuse = 'login';
+    await ready(w); const want = {};
+    for (let i = 0; i < 5; i += 1) w.open(`C${i}`, { agent: AMY });
+    await w.run(w.between(20_000, 80_000)); w.mark = w.now();
+    for (let i = 0; i < 5; i += 1) { w.transfer(`C${i}`, { text: 'Transferred due to inactivity', reason: 'inactive' }); want[`C${i}`] = ['REASSIGN', FAST + 1]; }
+    w.at(50_000, () => assert.equal(w.refused, 0, 'LiveChat never had to refuse a request'));
+    return want;
+  });
+}
+scenario('five chats transferred at once and LiveChat reports none of them', async (w) => {
+  w.closedChats = 900; w.perMinute = 150; w.net.latency = [20, 80]; await ready(w); w.deafen(); const want = {};
+  for (let i = 0; i < 5; i += 1) { w.open(`C${i}`, { agent: AMY }); w.transfer(`C${i}`); want[`C${i}`] = ['TRANSFER', 5 + FAST]; }
+  return want;
+});
+
+// ---- settings on the server ----
+scenario('settings do not load at first', async (w) => { failing(w, 'auto-greet-settings', 2, 'offline'); w.page(w.browser()); w.open('A'); return { A: ['NEW', FAST + 6] }; });
+scenario('a new incognito window: nothing in the browser, same greetings', async (w) => {
+  const p = await ready(w); p.kill(); w.page(w.browser({ enabled: false })); await w.run(4000); w.mark = w.now(); w.open('A'); return { A: ['NEW', FAST] };
+});
+
 // ---- must not be greeted ----
 scenario('Blast chat', async (w) => { await ready(w); w.agentOpens('A'); return { A: null }; });
 scenario('Blast chat, customer replies', async (w) => { await ready(w); w.agentOpens('A'); await w.run(w.between(200, 40_000)); w.say('A', 'cust-A', 'what promo?'); return { A: null }; });
@@ -263,7 +306,7 @@ scenario('live connection looks fine but is dead for a while', async (w) => { aw
 scenario('live connection just went dead', async (w) => { await ready(w); w.deafen(); w.open('A'); return { A: ['NEW', 20] }; });
 
 // ---- network trouble ----
-const failing = (w, action, times, fault) => { let left = times; w.net.fail = (a) => { if (a === action && left > 0) { left -= 1; return fault; } return undefined; }; };
+function failing(w, action, times, fault) { let left = times; w.net.fail = (a) => { if (a === action && left > 0) { left -= 1; return fault; } return undefined; }; }
 for (const [action, limit] of [['get_chat', 8], ['send_event', 8]]) {
   scenario(`${action} fails once (500)`, async (w) => { await ready(w); failing(w, action, 1, 500); w.open('A'); return { A: ['NEW', limit] }; });
   scenario(`${action} fails twice (no network)`, async (w) => { await ready(w); failing(w, action, 2, 'offline'); w.open('A'); return { A: ['NEW', limit + 3] }; });

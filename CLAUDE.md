@@ -24,6 +24,7 @@ Chat logging to Lark is automatic only while the agent is on the **Retention** t
 ## How it is built
 - **Widget:** plain HTML / JavaScript / CSS. Main code `app.js`; Blast in `blast/`; `deployment-refresh.js` only shows a "new version available" notice (agents click ⟳ to update).
 - **Backend:** Cloudflare Pages Functions in `functions/`, one endpoint per file (`export const onRequest = adapt(handler)`). `functions/_middleware.js` answers 404 for everything that is not widget/API (docs, tests, scripts, dot-paths). Lark client: `functions/_lib/lark.js`.
+- **Auto greeting (Auto FRT):** `auto-greet.js`. Its switch and messages live on the server only (`functions/auto-greet-settings.js`, KV `UNKNOWN_TICKS`, key `auto-greet:<account>:<LiveChat login>`), because agents use incognito windows; do not move them back into browser storage. `list_chats` in API v3.6 filters open chats with `filters.active` (`include_active` is the old v3.5 name and is ignored).
 - **Shared Lark queue:** one Durable Object (Worker `rtn-lark-rate-queue`, source `claude-lookup-review/worker-v2-deploy/src/index.ts`, identical copy in `claude-lookup-review/proposal/worker-v2/index.ts`) gates all Lark traffic: merges searches and creates, orders work by request age, runs record get/update/delete, caches rarely-changing reads, optional batch updates. Its stats are at `GET /queue-stats` (header `x-stats-key`).
 - **Data:** Lark Bitable. **Auth:** none on the API yet (decision pending; do not add it unasked).
 

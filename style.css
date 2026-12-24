@@ -1687,6 +1687,7 @@ body { font-size: 13px; }
 /* Auto greeting (auto-greet.js): top-bar button beside the bell, and a popover laid out like the LC Auto Greeter extension popup, in the widget's theme colours */
 .auto-greet-btn { position: relative; }
 .auto-greet-dot { position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); }
+.auto-greet-btn.warn .auto-greet-dot { background: var(--gold); }
 .auto-greet-btn.on { color: var(--blue); border-color: color-mix(in srgb, var(--blue) 50%, transparent); }
 .auto-greet-btn.on .auto-greet-dot { background: var(--blue); box-shadow: 0 0 8px color-mix(in srgb, var(--blue) 60%, transparent); animation: ag-pulse 2s ease-in-out infinite; }
 @keyframes ag-pulse { 0%,100% { opacity: 1 } 50% { opacity: .4 } }
@@ -1730,6 +1731,7 @@ body { font-size: 13px; }
 .ag-char-bar > span { font-size: 10px; color: var(--ag-dim); font-family: ui-monospace, Consolas, monospace; }
 .ag-save-inline { background: none; border: none; cursor: pointer; color: var(--ag-accent); font-size: 11px; font-family: inherit; padding: 2px 6px; border-radius: 4px; transition: background .15s; }
 .ag-save-inline:hover { background: var(--ag-accent-soft); }
+.ag-save-inline:disabled, .ag-msg-input:disabled { opacity: .5; cursor: not-allowed; }
 .ag-save-inline.ag-dim { color: var(--ag-dim); }
 .ag-delay-card { background: var(--ag-s1); border: 1px solid var(--ag-bd); border-radius: 10px; padding: 11px 14px; }
 .ag-delay-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }

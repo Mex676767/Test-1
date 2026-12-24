@@ -39,7 +39,6 @@ function harness({ identity = () => ({ ok: true, login: 'uuid-1', email: ME, org
     push(action, payload) { this.onmessage?.({ data: JSON.stringify({ action, type: 'push', payload }) }); }
   }
   const calls = [];
-  local.setItem('ca-autogreet-settings:lc1', JSON.stringify(SETTINGS));
   const session = memoryStorage({
     'rc-livechat-account': 'lc1',
     'ca-livechat-agent-token:lc1': 'agent-token',
@@ -49,6 +48,7 @@ function harness({ identity = () => ({ ok: true, login: 'uuid-1', email: ME, org
   const fetch = async (url, init = {}) => {
     const body = JSON.parse(init.body || '{}');
     if (url === '/livechat-agent-identity') { calls.push({ action: 'identity' }); return json(identity()); }
+    if (url === '/auto-greet-settings') return json({ ok: true, login: 'uuid-1', stored: true, settings: SETTINGS, at: 1 });
     const action = String(url).split('/').pop();
     calls.push({ action, body });
     if (action === 'list_chats') return json({ chats_summary: [summary()] });

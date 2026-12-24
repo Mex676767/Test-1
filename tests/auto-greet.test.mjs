@@ -94,7 +94,7 @@ test('settings default to off and the delay is fixed at 1 second', () => {
   assert.equal(core.normalizeSettings({ enabled: 'yes' }).enabled, false);
 });
 
-function harness({ settings, chats, chatDetail, sendFails = 0, sendHangs = false, onSleep, listStatus, random = () => 0, identity = { ok: true, login: 'uuid-1', email: ME, organizationId: 'org-1' }, local, tabId = 'tab-A' } = {}) {
+function harness({ settings, chats, chatDetail, sendFails = 0, sendHangs = false, onSleep, listStatus, random = () => 0, identity = { ok: true, login: 'uuid-1', email: ME, organizationId: 'org-1' }, local, tabId = 'tab-A', server, channel } = {}) {
   let time = NOW;
   const timers = [];
   const sockets = [];
@@ -110,7 +110,9 @@ function harness({ settings, chats, chatDetail, sendFails = 0, sendHangs = false
   const calls = [];
   let failuresLeft = sendFails;
   local ||= memoryStorage();
-  if (settings) local.setItem('ca-autogreet-settings:lc1', JSON.stringify(settings));
+  // The settings kept on the server for this agent: the same for every page given the same browser storage.
+  server ||= local.server || { record: settings ? { settings, at: 1 } : null, down: false };
+  local.server = server;
   const session = memoryStorage({
     'rc-livechat-account': 'lc1',
     'ca-livechat-agent-token:lc1': 'agent-token',
@@ -120,6 +122,12 @@ function harness({ settings, chats, chatDetail, sendFails = 0, sendHangs = false
   const fetch = async (url, init = {}) => {
     const body = JSON.parse(init.body || '{}');
     if (url === '/livechat-agent-identity') { calls.push({ action: 'identity', body }); return json(identity); }
+    if (url === '/auto-greet-settings') {
+      calls.push({ action: 'settings', body });
+      if (server.down) return json({ ok: false, temporary: true, error: 'server down' }, 503);
+      if (body.op === 'put') server.record = { settings: body.settings, at: (server.record?.at || 1) + 1 };
+      return json({ ok: true, login: 'uuid-1', stored: Boolean(server.record), settings: server.record?.settings || {}, at: server.record?.at || 0 });
+    }
     const action = String(url).split('/').pop();
     calls.push({ action, body, auth: init.headers?.Authorization, at: time });
     if (action === 'list_chats') { const status = listStatus?.() || 200; return status === 200 ? json({ chats_summary: chats() }) : json({ error: { type: 'too_many_requests', message: 'slow down' } }, status); }
@@ -132,10 +140,10 @@ function harness({ settings, chats, chatDetail, sendFails = 0, sendHangs = false
     throw new Error(`unexpected ${url}`);
   };
   const greeter = core.createAutoGreeter({
-    fetch, localStorage: local, sessionStorage: session, now: () => time, random, tabId, WebSocket: FakeSocket,
+    fetch, localStorage: local, sessionStorage: session, now: () => time, random, tabId, channel, WebSocket: FakeSocket,
     sleep: async (ms) => { time += ms; await onSleep?.(ms); }, setTimer: (fn, ms) => { timers.push({ fn, ms }); },
   });
-  return { greeter, calls, local, timers, sockets, lists: () => calls.filter((c) => c.action === 'list_chats').length, advance: (ms) => { time += ms; }, sends: () => calls.filter((c) => c.action === 'send_event') };
+  return { greeter, calls, local, session, server, timers, sockets, lists: () => calls.filter((c) => c.action === 'list_chats').length, advance: (ms) => { time += ms; }, sends: () => calls.filter((c) => c.action === 'send_event') };
 }
 
 const detail = (events = [], customer = { id: 'cust-1', type: 'customer', name: 'Ali', statistics: { visits_count: 3 } }, { agentOpened = false } = {}) =>
@@ -145,7 +153,7 @@ const detail = (events = [], customer = { id: 'cust-1', type: 'customer', name: 
 test('does nothing while disabled', async () => {
   const h = harness({ settings: { enabled: false, messageNew: 'Hi' }, chats: () => [summary()], chatDetail: detail() });
   await h.greeter.tick();
-  assert.equal(h.calls.length, 0);
+  assert.deepEqual(h.calls.map((c) => c.action), ['settings'], 'only its own settings are asked for');
 });
 
 test('greets a new assigned chat once, with the returning template and a custom_id, using the agent token', async () => {
@@ -313,6 +321,7 @@ test('when LiveChat says to slow down (429), checking pauses for 10 s and then c
   status = 200;
   h.advance(5000); await h.greeter.tick();
   assert.equal(h.calls.filter((c) => c.action === 'list_chats').length, 1, 'no calls during the pause');
+  assert.match(h.greeter.readLog()[0].msg, /limiting requests/, 'and the log says why greetings are late');
   h.advance(5000); await h.greeter.tick();
   assert.equal(h.sends().length, 1);
 });
@@ -462,10 +471,10 @@ test('switched on, it connects with the organisation id, logs in as away with th
   const before = h.lists();
   await h.greeter.tick();
   assert.equal(h.lists(), before + 1, 'one check right after connecting, to catch anything that arrived meanwhile');
-  for (let i = 0; i < 10; i += 1) { h.advance(1000); await h.greeter.tick(); }
+  for (let i = 0; i < 4; i += 1) { h.advance(1000); await h.greeter.tick(); }
   assert.equal(h.lists(), before + 1, 'no asking every second while live');
-  h.advance(6000); await h.greeter.tick();
-  assert.equal(h.lists(), before + 2, 'a backup check every 15 s');
+  h.advance(1000); await h.greeter.tick();
+  assert.equal(h.lists(), before + 2, 'a backup check every 5 s');
   assert.equal(h.sockets.length, 1);
   assert.ok(h.timers.some((timer) => timer.ms === 15_000), 'a ping is scheduled');
   assert.ok(!h.sockets[0].sent.some((m) => m.action === 'logout'), 'never logs the agent out');
