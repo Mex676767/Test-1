@@ -4,10 +4,10 @@
   const $ = (id) => document.getElementById(id);
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   const LICENSE_LABEL = { lc1: "License 1", lc2: "License 2" };
-  const RETRY_WAITS = [5000, 15000, 30000];
+  const RETRY_WAITS = [5000, 15000, 30000, 60_000, 120_000]; // a month is an hour of reading: wait out a busy LiveChat
   const PAGE_GAP_MS = 1000; // LiveChat's request limit is shared with every agent
   const DAY_MS = 86_400_000;
-  const MAX_DAYS = 7;
+  const MAX_DAYS = 31;
   const REASON_KEY = { "Non-VVIP": "nonVvip", "No ID": "noId" };
   const num = (value) => Number(value || 0).toLocaleString("en-US");
   const klDay = (ms) => new Date(ms + 8 * 3_600_000).toISOString().slice(0, 10);
@@ -121,6 +121,7 @@
       for (const accountKey of accounts) {
         let pageId = "";
         let read = 0;
+        const began = Date.now();
         do {
           if (stopRequested) break;
           if (started) await sleep(PAGE_GAP_MS);
@@ -136,7 +137,8 @@
           read += data.chats + (data.pending || []).length;
           pageId = data.nextPageId;
           render(run, false);
-          setStatus(`${LICENSE_LABEL[accountKey]}: ${num(read)} chats read${data.found ? ` of about ${num(data.found)}` : ""}…`);
+          const left = data.found > read && read ? Math.ceil((Date.now() - began) / read * (data.found - read) / 60_000) : 0;
+          setStatus(`${LICENSE_LABEL[accountKey]}: ${num(read)} chats read${data.found ? ` of about ${num(data.found)}` : ""}${left ? `, about ${left} min left for this license` : ""}…`);
         } while (pageId);
       }
       render(run, !stopRequested);

@@ -104,7 +104,7 @@
       <p class="bonus-admin-help">Finds missed chats (VR-MC-01) in LiveChat's archive: the customer was still waiting when the chat closed 5 or more displayed minutes later, or LiveChat gave the chat to somebody else because the agent had not replied for 1 minute. A slow first reply is not counted (paused). Chats that are not clear are listed under “To check” and are not in the count. Nothing is saved or changed.</p>
       <div class="tc-form">
         <label>First day<input id="mcFrom" class="input" type="date" /></label>
-        <label>Last day (included, at most 7 days)<input id="mcTo" class="input" type="date" /></label>
+        <label>Last day (included, at most 31 days)<input id="mcTo" class="input" type="date" /></label>
         <div class="tc-licenses">
           <label class="bonus-checkbox"><input id="mc_lc1" type="checkbox" checked /> License 1</label>
           <label class="bonus-checkbox"><input id="mc_lc2" type="checkbox" checked /> License 2</label>
@@ -122,7 +122,7 @@
         <button id="mcRun" class="submit-btn" type="button">Count missed chats</button>
         <button id="mcStop" class="secondary-btn" type="button" disabled>Stop</button>
       </div>
-      <p id="mcStatus" class="bonus-admin-status">Dates are Kuala Lumpur time, by when the chat started. One day takes about 2 minutes; leave this page open.</p>
+      <p id="mcStatus" class="bonus-admin-status">Dates are Kuala Lumpur time, by when the chat started. One day takes about 2 minutes, a whole month about an hour; leave this page open. LiveChat's request limit is shared with every agent, so count long periods at a quiet time.</p>
       <div id="mcResults"></div>
     </section>
 
@@ -172,7 +172,7 @@ Active, Amount Eligible                           → Checkbox fields</pre>
   <script src="transfer-count-admin.js?v=20261221-1"></script>
   <script src="exclusion-count-admin.js?v=20261221-1"></script>
   <script src="transcript-download-admin.js?v=20261221-2"></script>
-  <script src="missed-chat-admin.js?v=20261224-2"></script>
+  <script src="missed-chat-admin.js?v=20261224-3"></script>
 
 </body>
 </html>
