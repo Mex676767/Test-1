@@ -1,0 +1,10 @@
+{
+	// Auto greeting (Auto FRT) on the server. Deploy: npx wrangler deploy (from this folder).
+	// GREET_SECRET is a secret (npx wrangler secret put GREET_SECRET), never written here.
+	"name": "rtn-auto-greet",
+	"main": "src/index.js",
+	"compatibility_date": "2026-10-01",
+	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["GreetAccount"] }],
+	"durable_objects": { "bindings": [{ "name": "GREET_ACCOUNT", "class_name": "GreetAccount" }] },
+	"observability": { "enabled": true }
+}

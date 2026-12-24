@@ -80,6 +80,13 @@
   // The same for every agent: the greeting goes out this long after the chat reaches them. Not adjustable.
   // 2 s (was 1 s, user's decision 24 Dec 2026): gives LiveChat's own screen time to open the chat before a message lands.
   const SEND_DELAY_MS = 2000;
+  // The greeting server (greet-server/) greets by itself when LiveChat tells it about a chat, so a slow computer does not
+  // matter. This page is then the safety net: it looks less often, and only greets a chat nobody has greeted after this long.
+  const BACKUP_AFTER_MS = 20_000;
+  const BACKUP_LIST_MS = 30_000;
+  const CLAIM_ASK_AGAIN_MS = 4000;
+  // Names this browser to the greeting server. Its tabs and reloads share it: between them the mark below decides.
+  const BROWSER_KEY = "ca-autogreet-browser";
   const LOG_LIMIT = 60;
   const DEFAULTS = Object.freeze({ enabled: false, messageNew: "", messageReturning: "", delayMs: SEND_DELAY_MS, live: true, replyTransferred: "", replyReassigned: "" });
   const MESSAGE_TYPES = new Set(["message", "file", "rich_message"]);
@@ -283,6 +290,10 @@
     const random = deps.random || Math.random;
     const accountFromUrl = deps.accountFromUrl || (() => "");
     const tabId = deps.tabId || `tab-${now()}-${Math.floor(random() * 1e9)}`;
+    const browserId = (() => {
+      try { const known = local.getItem(BROWSER_KEY); if (known) return known; local.setItem(BROWSER_KEY, tabId); } catch (_) { }
+      return tabId;
+    })();
     const logListeners = new Set();
 
     let ticking = false;
@@ -375,18 +386,19 @@
       if (running?.token === token) return running.work;
       const work = (async () => {
         try {
-          const data = await askSettings({ op: "get", accountKey: account, agentToken: token });
+          const data = await askSettings({ op: "get", accountKey: account, agentToken: token, serverGreet: true });
           const current = book.get(account);
           const known = current?.token === token ? current : null;
           settingsTrouble.delete(account);
           // A save made meanwhile, or a newer one than this answer knows of, wins.
-          if (known && (savesPending || Number(data.at || 0) < known.at)) { known.loadedAt = now(); return true; }
+          if (known && (savesPending || Number(data.at || 0) < known.at)) { known.loadedAt = now(); known.server = data.server || null; return true; }
           const carried = data.stored ? null : oldSettings(account);
-          book.set(account, { token, login: String(data.login || ""), settings: carried || normalizeSettings(data.settings), at: Number(data.at || 0), loadedAt: now() });
-          lastPollAt = 0;
+          book.set(account, { token, login: String(data.login || ""), settings: carried || normalizeSettings(data.settings), at: Number(data.at || 0), loadedAt: now(), server: data.server || null });
+          if (!known) lastPollAt = 0;
           if (data.stored) dropOldSettings(account);
           else if (carried) saveSettings({}, account).then((result) => { if (result.ok) { dropOldSettings(account); log("Your greetings are now kept on the server.", "ok"); } });
           tellSettings();
+          tellLog();
           return true;
         } catch (error) {
           const known = book.get(account);
@@ -428,7 +440,8 @@
       tellSettings();
       const work = saveQueue.then(async () => {
         try {
-          const data = await askSettings({ op: "put", accountKey: account, agentToken: token, settings: entry.settings });
+          const data = await askSettings({ op: "put", accountKey: account, agentToken: token, settings: entry.settings, serverGreet: true });
+          if (data.server) entry.server = data.server;
           entry.at = Math.max(entry.at, Number(data.at || 0));
           try { deps.channel?.postMessage({ account, login: entry.login, settings: normalizeSettings(data.settings), at: entry.at }); } catch (_) { }
           return { ok: true };
@@ -453,14 +466,34 @@
       tellSettings();
     };
 
+    const greetServer = (account) => { const entry = book.get(account || accountKey()); return entry && entry.token === agentToken(account || accountKey()) ? entry.server : null; };
+    // True while the greeting server hears from LiveChat: this page then only looks after what it missed.
+    const serverGreets = (account) => greetServer(account)?.hooks === true;
+    // Asked right before greeting: "go", "done" (nothing left to do) or "wait" (the server has it in hand). No answer = go:
+    // the chat is read once more before sending anyway.
+    async function askServer(account, token, chatId, threadId) {
+      if (!greetServer(account)) return "go";
+      try {
+        const data = await askSettings({ op: "claim", accountKey: account, agentToken: token, chatId, threadId, by: browserId });
+        return data.go ? "go" : data.done ? "done" : "wait";
+      } catch (_) { return "go"; }
+    }
+
     function readLog() { const items = readJson(local, LOG_KEY, []); return Array.isArray(items) ? items : []; }
+    // What the panel shows: this page's lines and the greeting server's, newest first.
+    function fullLog() {
+      const cleared = Number(readJson(local, `${LOG_KEY}-cleared`, 0)) || 0;
+      const fromServer = (greetServer()?.log || []).filter((item) => Number(item?.ts) > cleared);
+      return [...readLog(), ...fromServer].sort((a, b) => b.ts - a.ts);
+    }
     function log(msg, type = "") {
       const items = readLog();
       items.unshift({ ts: now(), msg: String(msg), type });
       if (items.length > LOG_LIMIT) items.length = LOG_LIMIT;
       writeJson(local, LOG_KEY, items);
-      logListeners.forEach((fn) => { try { fn(items); } catch (_) { } });
+      tellLog();
     }
+    const tellLog = () => logListeners.forEach((fn) => { try { fn(fullLog()); } catch (_) { } });
     function warnOnce(key, msg) { if (warned.has(key)) return; warned.add(key); log(msg, "warn"); }
 
     function greetedMap() {
@@ -617,7 +650,16 @@
       // The page that marked it may have been reloaded: look again at the next second, not at the next slow check.
       if (!claim(threadId)) { again.set(threadId, now() + POLL_MS); return "claimed-elsewhere"; }
       inFlight.add(threadId);
+      const account = accountKey();
+      const mayGreet = async () => {
+        const answer = await askServer(account, token, chatId, threadId);
+        if (answer === "done") settled.set(threadId, "server");
+        if (answer === "wait") again.set(threadId, now() + CLAIM_ASK_AGAIN_MS);
+        return answer === "go";
+      };
       try {
+        const backup = serverGreets(account);
+        if (backup && !(await mayGreet())) return "server";
         const pause = sleep(50 + Math.floor(random() * 100));
         let chat;
         try { chat = await api(token, "get_chat", { chat_id: chatId, thread_id: threadId }); } finally { await pause; }
@@ -662,6 +704,7 @@
         const stagger = Math.floor(random() * SEND_STAGGER_MS) + (yielding ? YIELD_MS : 0);
         if (stagger > 0) await sleep(stagger);
         if (!keepClaim(threadId)) return "claimed-elsewhere";
+        if (!backup && !(await mayGreet())) return "server";
         const latest = await api(token, "get_chat", { chat_id: chatId, thread_id: threadId });
         if (latest?.thread?.active === false) { settled.set(threadId, "closed"); return "closed"; }
         if (leftChat(latest, myIds)) return "left";
@@ -854,6 +897,7 @@
 
     // Opens, keeps or closes the live connection; true while pushes are arriving (here or in another tab of this browser).
     function keepLive(settings, account, token, ids) {
+      if (serverGreets(account)) { closeLive(); return true; }
       if (!settings.live || !WebSocketImpl) { closeLive(); return false; }
       const record = readJson(local, liveOwnerKey(account), null);
       if (record && record.owner !== tabId && now() - Number(record.at || 0) < LIVE_OWNER_TTL_MS) { closeLive(); return record.live === true; }
@@ -884,7 +928,7 @@
         const ids = await myIds(account, token);
         if (!ids) return [];
         const due = [...again].filter(([, when]) => when <= now()).map(([id]) => id);
-        if (keepLive(settings, account, token, ids) && !due.length && now() - lastPollAt < BACKUP_POLL_MS) return [];
+        if (keepLive(settings, account, token, ids) && !due.length && now() - lastPollAt < (serverGreets(account) ? BACKUP_LIST_MS : BACKUP_POLL_MS)) return [];
         lastPollAt = now();
         let chats;
         try {
@@ -911,6 +955,9 @@
             continue;
           }
           if (!firstSeen.has(id)) firstSeen.set(id, time);
+          // Still the server's to greet. By this page's own clock when the computer's clock is off.
+          const waited = Math.max(time - firstSeen.get(id), Math.min(time - candidate.arrivedAt, FRESH_THREAD_MS));
+          if (serverGreets(account) && waited < BACKUP_AFTER_MS) { again.set(id, now() + BACKUP_AFTER_MS - Math.max(0, waited)); continue; }
           started.push(greet(candidate, token, ids, firstSeen.get(id)));
         }
         if (quiet.size > 500) {
@@ -932,7 +979,7 @@
       // The agent opened a chat: check the chat list now, also while the live connection is on (a push can be lost).
       // At most once a second.
       nudge() {
-        if (now() - lastNudgeAt >= POLL_MS) { lastNudgeAt = now(); lastPollAt = 0; }
+        if (!serverGreets() && now() - lastNudgeAt >= POLL_MS) { lastNudgeAt = now(); lastPollAt = 0; }
         return tick();
       },
       liveState: () => live.state,
@@ -958,7 +1005,9 @@
       getSettings,
       saveSettings,
       readLog,
-      clearLog() { writeJson(local, LOG_KEY, []); logListeners.forEach((fn) => { try { fn([]); } catch (_) { } }); },
+      fullLog,
+      serverGreets: () => serverGreets(),
+      clearLog() { writeJson(local, LOG_KEY, []); writeJson(local, `${LOG_KEY}-cleared`, now()); tellLog(); },
       onLog(fn) { logListeners.add(fn); return () => logListeners.delete(fn); },
       log,
       accountKey,
@@ -1110,6 +1159,7 @@
       const state = greeter.settingsState();
       const ready = state === "ready";
       const on = ready && settings.enabled;
+      const byServer = on && greeter.serverGreets?.();
       enabled.disabled = !ready;
       paintFields(settings, ready);
       enabled.checked = on;
@@ -1117,9 +1167,9 @@
       $("agBadge").classList.toggle("on", on);
       $("agBadge").textContent = on ? "ON" : "OFF";
       $("agToggleCard").classList.toggle("on", on);
-      $("agToggleSub").textContent = ready ? (on ? "Watching for new chats on LiveChat…" : "Enable to auto-send greeting on new chats") : STATE_TEXT[state];
+      $("agToggleSub").textContent = ready ? (byServer ? "Sent by the server, also when this computer is slow" : on ? "Watching for new chats on LiveChat…" : "Enable to auto-send greeting on new chats") : STATE_TEXT[state];
       if (!statusTimer) {
-        status.textContent = ready ? (on ? "Watching for new chats…" : "Off — toggle to activate") : STATE_TEXT[state];
+        status.textContent = ready ? (byServer ? "The server is greeting your new chats" : on ? "Watching for new chats…" : "Off — toggle to activate") : STATE_TEXT[state];
         status.className = `ag-status-line ${on ? "on" : "off"}`;
       }
     };
@@ -1183,10 +1233,13 @@
     const stopLog = greeter.onLog(renderLog);
     const stopSettings = greeter.onSettings(paint);
     const unsubscribe = () => { stopLog(); stopSettings(); };
-    renderLog(greeter.readLog());
+    renderLog(greeter.fullLog ? greeter.fullLog() : greeter.readLog());
     paint();
     greeter.refreshSettings();
-    const observer = new MutationObserver(() => { if (!card.isConnected) { unsubscribe(); observer.disconnect(); clearTimeout(statusTimer); } });
+    // The server's lines of the log are fetched, so an open panel asks for them now and then.
+    const refresher = setInterval(() => { if (greeter.serverGreets?.()) greeter.refreshSettings(); }, 15_000);
+    refresher?.unref?.();
+    const observer = new MutationObserver(() => { if (!card.isConnected) { unsubscribe(); observer.disconnect(); clearTimeout(statusTimer); clearInterval(refresher); } });
     observer.observe(container.ownerDocument?.body || container, { childList: true, subtree: true });
   }
 
@@ -1236,7 +1289,7 @@
 
   // ---- boot ----
 
-  const exported = { classifyCustomer, pickMessage, pickCandidates, threadAnswered, normalizeSettings, greetIdFor, createAutoGreeter, createWorkerTimer, customerWrote, openedByAgent, isWelcomeMessage, arrivedAtFromChat, classifyArrival, transferReply, SEND_STAGGER_MS, SEND_DELAY_MS, QUIET_RECHECK_MS, settingsCardHtml, bindSettingsCard, mountButton, openPanel, POLL_MS };
+  const exported = { classifyCustomer, pickMessage, pickCandidates, threadAnswered, normalizeSettings, greetIdFor, createAutoGreeter, createWorkerTimer, customerWrote, openedByAgent, isWelcomeMessage, arrivedAtFromChat, classifyArrival, transferReply, leftChat, hasMessage, SEND_STAGGER_MS, SEND_DELAY_MS, QUIET_RECHECK_MS, settingsCardHtml, bindSettingsCard, mountButton, openPanel, POLL_MS };
   root.AutoGreetCore = exported;
 
   if (root.__AUTO_GREET_NO_BOOT || typeof root.document === "undefined" || typeof root.fetch !== "function") return;

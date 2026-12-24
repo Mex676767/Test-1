@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
+import { AccountGreeter } from '../greet-server/src/greeter.js';
 
 const source = readFileSync(new URL('../auto-greet.js', import.meta.url), 'utf8');
 const context = vm.createContext({ __AUTO_GREET_NO_BOOT: true });
@@ -35,8 +36,55 @@ function world(seed) {
     closedChats: 0, perMinute: Infinity, refused: 0, server: null,
     net: { latency: [40, 350], fail: null }, rtm: { refuse: null, silent: false } };
 
+  // ---- the greeting server (greet-server/): the real code, told about chats by simulated webhooks ----
+  w.greet = null;
+  w.busy = 0;
+  w.hooks = { lost: 0, latency: [50, 400] };
+  w.serverFail = null;
+  const held = (work) => { w.busy += 1; return Promise.resolve(work).finally(() => { w.busy -= 1; }); };
+  w.startServer = ({ hooks = true, storage: kept } = {}) => {
+    const data = kept || new Map();
+    const storage = { data, get: async (k) => data.get(k), put: async (k, v) => { data.set(k, structuredClone(v)); }, delete: async (k) => data.delete(k),
+      list: async ({ prefix }) => new Map([...data].filter(([k]) => k.startsWith(prefix)).map(([k, v]) => [k, structuredClone(v)])),
+      setAlarm: async (when) => { storage.alarm = when; at(when - time, () => { if (alive() && storage.alarm === when) greeter.alarm(); }); } };
+    const alive = () => w.greet === greeter;
+    const greeter = new AccountGreeter({ storage, secret: 'x'.repeat(40), now: () => time, random, setTimer: (fn, ms) => at(ms, () => { if (alive()) fn(); }),
+      fetch: (url, init) => new Promise((resolve, reject) => {
+        const action = String(url).split('/').pop(); const body = JSON.parse(init.body);
+        w.requests += 1; w.serverRequests = (w.serverRequests || 0) + 1;
+        const fault = w.serverFail?.(action, body) ?? ((f) => (typeof f === 'number' ? f : undefined))(w.net.fail?.(action, body));
+        if (fault === 'hang') return;
+        if (fault === 'offline') { at(30, () => reject(new Error('fetch failed'))); return; }
+        at(between(20, 80), () => {
+          let result; let status = 200;
+          if (init.headers.Authorization !== 'Bearer token') { status = 401; result = { error: { type: 'authentication', message: 'bad token' } }; }
+          else if (overLimit()) { status = 429; w.refused += 1; result = { error: { type: 'too_many_requests', message: 'slow down' } }; }
+          else if (typeof fault === 'number') { status = fault; result = { error: { type: 'x', message: 'simulated' } }; }
+          else { result = clone(answer(action, body)); if (result.error) status = result.status; }
+          at(between(20, 80), () => (fault === 'lost-answer' ? reject(new Error('lost')) : resolve({ ok: status < 400, status, text: async () => JSON.stringify(result) })));
+        });
+      }) });
+    w.greet = greeter; w.greetStorage = storage;
+    if (hooks) greeter.hookAt = time;
+    return greeter;
+  };
+  const webhook = (action, payload) => {
+    if (!w.greet || random() < w.hooks.lost) return;
+    const copy = clone(payload);
+    at(between(...w.hooks.latency), () => { if (w.greet) held(w.greet.hook(action, copy)); });
+  };
+  // What functions/auto-greet-settings.js does when the greeting server is set up.
+  const viaServer = async (body) => {
+    if (body.op === 'claim') return { ok: true, ...(await w.greet.claim({ login: ME, chatId: body.chatId, threadId: body.threadId, by: body.by })) };
+    const base = answer('auto-greet-settings', body);
+    if (!body.serverGreet) return base;
+    const got = await w.greet.sync({ login: ME, ids: [ME], token: body.agentToken, settings: base.settings, at: base.at });
+    return { ...base, server: { ready: true, hooks: got.hooks, log: got.log } };
+  };
+
   const iso = () => new Date(time).toISOString();
   const push = (action, payload, agent = ME) => {
+    if (action !== 'incoming_event') webhook(action, payload);
     for (const socket of w.sockets) if (socket.ready && !socket.deaf && socket.agent === agent) socket.deliver({ type: 'push', action, payload: clone(payload) });
   };
   const inChat = (chat, id) => chat.users.some((u) => u.id === id && u.present);
@@ -153,9 +201,10 @@ function world(seed) {
       const fault = w.net.fail?.(action, body);
       if (fault === 'hang') return;
       if (fault === 'offline') { later(30, () => reject(new Error('Failed to fetch'))); return; }
-      at(between(...w.net.latency), () => {
+      at(between(...w.net.latency), async () => {
         let data; let status = 200;
         if (action === 'livechat-agent-identity') data = { ok: true, login: ME, email: ME, organizationId: 'org' };
+        else if (action === 'auto-greet-settings' && w.greet && fault === undefined) data = clone(await held(viaServer(body)));
         else if (action !== 'auto-greet-settings' && overLimit()) { status = 429; w.refused += 1; data = { error: { type: 'too_many_requests', message: 'slow down' } }; }
         else if (typeof fault === 'number') { status = fault; data = { error: { type: 'x', message: 'simulated' } }; }
         else { data = clone(answer(action, body)); if (data.error) status = data.status; }
@@ -183,7 +232,7 @@ function world(seed) {
   w.run = async (ms) => {
     const end = time + ms;
     for (;;) {
-      await new Promise((resolve) => setImmediate(resolve));
+      do await new Promise((resolve) => setImmediate(resolve)); while (w.busy);
       let best = -1;
       for (let i = 0; i < queue.length; i += 1) if (best < 0 || queue[i].at < queue[best].at || (queue[i].at === queue[best].at && queue[i].order < queue[best].order)) best = i;
       if (best < 0 || queue[best].at > end) break;
@@ -198,16 +247,28 @@ function world(seed) {
 
 // Each scenario: play(w) sets things up and returns the expected greetings as { chatId: [text, seconds allowed] };
 // null means "must never be greeted". The clock for "seconds allowed" starts at w.mark (default: when the chat opens).
-const scenario = (name, play, { seconds = 60 } = {}) => test(`scenario: ${name}`, async () => {
+// Every one is played four times: the widget alone (no greeting server), with the greeting server, with a server that
+// LiveChat tells nothing, and with a server that misses half of what LiveChat tells it (then only the widget's own check
+// is left for those chats, so they may come later, but still exactly once).
+const MODES = [
+  ['', () => { }, () => 0],
+  [', greeting server', (w) => { w.startServer(); }, () => 0],
+  [', greeting server without webhooks', (w) => { w.startServer({ hooks: false }); w.hooks.lost = 1; }, () => 2],
+  [', greeting server missing half the webhooks', (w) => { w.startServer(); w.hooks.lost = 0.5; }, () => 70],
+];
+const scenario = (name, play, { seconds = 60, server = 0 } = {}) => MODES.forEach(([mode, start, later]) => test(`scenario: ${name}${mode}`, async () => {
   for (let seed = 0; seed < RUNS; seed += 1) {
     const w = world(seed * 7919 + name.length);
+    start(w);
+    w.extra = later() + (mode === ', greeting server' ? server : 0);
     const expected = await play(w);
-    await w.run(seconds * 1000);
-    const logs = () => `${name}, run ${seed}\n${w.pages.map((p) => p.log()).join('\n--\n')}`;
+    await w.run((seconds + (w.greet ? 70 : 0)) * 1000);
+    const logs = () => `${name}, run ${seed}\n${w.pages.map((p) => p.log()).join('\n--\n')}\n== server\n${(w.greet?.logs.get(ME) || []).map((e) => e.msg).join('\n')}`;
     for (const [chatId, want] of Object.entries(expected)) {
       const got = w.sends.filter((s) => s.chatId === chatId);
       if (!want) { assert.equal(got.length, 0, `should not be greeted: ${logs()}`); continue; }
-      const [text, limit] = want;
+      const [text, base] = want;
+      const limit = base + w.extra;
       assert.equal(got.length, 1, `greeted ${got.length} times: ${logs()}`);
       assert.equal(got[0].text, text, logs());
       const took = (got[0].at - (w.mark ?? START)) / 1000;
@@ -215,7 +276,7 @@ const scenario = (name, play, { seconds = 60 } = {}) => test(`scenario: ${name}`
     }
     assert.ok(w.requests < (w.requestLimit || 400), `${w.requests} requests: ${logs()}`);
   }
-});
+}));
 
 const ready = async (w, settings) => { const page = w.page(w.browser(settings)); await w.run(5000 + w.between(0, 16_000)); w.mark = w.now(); return page; };
 const FAST = 5; // 2 s delay + up to 0.6 s stagger + network
@@ -227,7 +288,7 @@ scenario('no automatic welcome message', async (w) => { await ready(w); w.open('
 for (const delay of [0.3, 3, 14, 17, 40, 120]) {
   scenario(`customer writes ${delay} s after the chat started`, async (w) => {
     await ready(w); w.open('A', { first: '' }); await w.run(delay * 1000); w.mark = w.now(); w.say('A', 'cust-A', 'hi'); return { A: ['NEW', FAST + 1] };
-  });
+  }, { server: delay > 60 ? 16 : 0 }); // a customer silent for over a minute is looked at every 15 s by the server
 }
 scenario('customer never writes', async (w) => { await ready(w); w.open('A', { first: '' }); return { A: null }; });
 scenario('customer sends several messages at once', async (w) => { await ready(w); w.open('A'); for (const ms of [200, 600, 1200, 1500]) w.at(ms, () => w.say('A', 'cust-A', 'more')); return { A: ['NEW', FAST] }; });
@@ -317,11 +378,11 @@ scenario('list_chats never answers (no live connection)', async (w) => { w.rtm.r
 scenario('agent identity never answers at start', async (w) => { failing(w, 'livechat-agent-identity', 1, 'hang'); w.page(w.browser()); await w.run(2000); w.mark = w.now(); w.open('A'); return { A: ['NEW', 60] }; }, { seconds: 90 });
 scenario('greeting delivered but the answer got lost', async (w) => { await ready(w); failing(w, 'send_event', 1, 'lost-answer'); w.open('A'); return { A: ['NEW', FAST] }; });
 scenario('no internet for 20 seconds', async (w) => { const p = await ready(w); const end = w.now() + 20_000; w.net.fail = () => (w.now() < end ? 'offline' : undefined); p.sockets.forEach((s) => s.drop()); w.open('A'); return { A: ['NEW', 30] }; });
-scenario('very slow network (1 to 3 s per step)', async (w) => { w.net.latency = [1000, 3000]; w.rtm.refuse = 'login'; const p = await ready(w); w.page(p.browser); await w.run(10_000); w.mark = w.now(); w.open('A'); return { A: ['NEW', 35] }; });
+scenario('very slow network (1 to 3 s per step)', async (w) => { w.net.latency = [1000, 3000]; w.rtm.refuse = 'login'; const p = await ready(w); w.page(p.browser); await w.run(10_000); w.mark = w.now(); w.open('A'); return { A: ['NEW', w.greet ? 41 : 35] }; });
 
 scenario('LiveChat refuses the greeting (422) every time: three tries, then it stops', async (w) => {
   const p = await ready(w); let tries = 0; w.net.fail = (a) => { if (a === 'send_event') { tries += 1; return 422; } return undefined; };
-  w.open('A'); await w.run(60_000); assert.equal(tries, 3); assert.match(p.log(), /giving up on this chat/); return { A: null };
+  w.open('A'); await w.run(60_000); assert.equal(tries, 3); assert.match(p.log() + JSON.stringify(w.greet?.logs.get(ME)), /giving up on this chat/); return { A: null };
 });
 scenario('LiveChat is down for 40 seconds (500 on everything)', async (w) => { await ready(w); const end = w.now() + 40_000; w.net.fail = () => (w.now() < end ? 500 : undefined); w.open('A'); return { A: ['NEW', 50] }; });
 
@@ -376,4 +437,81 @@ test('scenario: the same agent on two computers: they sort out who goes first, t
     assert.equal(w.sends.length, 1, 'the waiting one takes over when the other is closed');
   }
   if (process.env.SCENARIO_RUNS) console.log(`two computers: ${doubles} double greetings in ${chats} chats`);
+});
+
+// ---- the greeting server by itself: what happens on the agent's computer makes no difference ----
+const only = (name, play) => test(`greeting server: ${name}`, async () => {
+  for (let seed = 0; seed < RUNS; seed += 1) { const w = world(seed * 104_729 + name.length); w.startServer(); await play(w); }
+});
+const greeted = (w, id, text, within) => {
+  const got = w.sends.filter((s) => s.chatId === id);
+  assert.equal(got.length, 1, `${id} greeted ${got.length} times: ${JSON.stringify(w.greet.logs.get(ME))}`);
+  assert.equal(got[0].text, text);
+  assert.ok((got[0].at - w.mark) / 1000 <= within, `${id} took ${(got[0].at - w.mark) / 1000} s, allowed ${within} s`);
+};
+const connect = (w, extra = {}) => w.greet.sync({ login: ME, ids: [ME], token: 'token', settings: SETTINGS, at: w.now(), ...extra });
+
+only('the computer sleeps, freezes or is closed: ten chats at once are greeted in 3 s, with two requests each', async (w) => {
+  const p = await ready(w); p.kill(false); w.serverRequests = 0;
+  for (let i = 0; i < 10; i += 1) w.open(`C${i}`);
+  await w.run(60_000);
+  for (let i = 0; i < 10; i += 1) greeted(w, `C${i}`, 'NEW', 3);
+  assert.equal(w.serverRequests, 20);
+});
+only('Cloudflare restarts it while a chat is waiting: greeted once', async (w) => {
+  await connect(w); w.mark = w.now(); w.open('A');
+  await w.run(w.between(500, 3000));
+  w.startServer({ storage: w.greetStorage.data }); await w.greet.ready(); await w.greet.tokenOf(ME); // decrypting takes real time, which the simulated clock does not wait for
+  await w.run(60_000); greeted(w, 'A', 'NEW', 7);
+});
+only('Cloudflare restarts it and only the alarm wakes it: greeted once', async (w) => {
+  await connect(w); w.mark = w.now(); w.open('A'); await w.run(1000);
+  w.startServer({ storage: w.greetStorage.data }); await w.greet.alarm(); await w.greet.tokenOf(ME);
+  await w.run(60_000); greeted(w, 'A', 'NEW', 14);
+});
+for (const [what, fault, within] of [['a LiveChat fault (500)', 500, 5], ['no network', 'offline', 5], ['no answer', 'hang', 13], ['a request limit (429)', 429, 16], ['an answer that got lost', 'lost-answer', 5]]) {
+  for (const action of ['get_chat', 'send_event']) {
+    only(`${action} meets ${what}: greeted once`, async (w) => {
+      await connect(w); await w.run(1000); let left = 1; w.serverFail = (a) => (a === action && left-- > 0 ? fault : undefined);
+      w.serverFail = ((inner) => (a) => (a === action ? inner(a) : undefined))(w.serverFail);
+      w.mark = w.now(); w.open('A'); await w.run(60_000); greeted(w, 'A', 'NEW', within);
+    });
+  }
+}
+only('the login runs out: the chat waits and is greeted when the agent connects again', async (w) => {
+  await connect(w, { token: 'old' }); w.open('A'); await w.run(30_000);
+  assert.equal(w.sends.length, 0); assert.match(JSON.stringify(w.greet.logs.get(ME)), /login expired/);
+  w.mark = w.now(); await connect(w); await w.run(30_000); greeted(w, 'A', 'NEW', 3);
+});
+only('a login older than 8 hours is not used', async (w) => {
+  await connect(w); await w.run(8 * 3600_000 + 1000); w.serverRequests = 0; w.open('A'); await w.run(30_000);
+  assert.equal(w.sends.length, 0); assert.equal(w.serverRequests, 0);
+});
+only('switched off: nothing is sent, not even to a chat already waiting', async (w) => {
+  await connect(w); w.open('A'); await w.run(600); await connect(w, { settings: { ...SETTINGS, enabled: false } }); w.open('B'); await w.run(60_000);
+  assert.equal(w.sends.length, 0);
+});
+only('the newest settings win; an older copy does not undo them', async (w) => {
+  await connect(w, { at: 2000, settings: { ...SETTINGS, messageNew: 'NEWER' } });
+  const got = await connect(w, { at: 1000 });
+  assert.deepEqual([got.settings.messageNew, got.at], ['NEWER', 2000]);
+  w.mark = w.now(); w.open('A'); await w.run(30_000); greeted(w, 'A', 'NEWER', 3);
+});
+only('the login is kept encrypted, and another secret cannot read it', async (w) => {
+  await connect(w, { token: 'very-secret-login' });
+  assert.ok(!JSON.stringify([...w.greetStorage.data]).includes('very-secret-login'));
+  const again = new AccountGreeter({ storage: w.greetStorage, secret: 'x'.repeat(40), fetch: null, now: w.now, setTimer: () => { } });
+  await again.ready(); assert.equal(await again.tokenOf(ME), 'very-secret-login');
+  const other = new AccountGreeter({ storage: w.greetStorage, secret: 'y'.repeat(40), fetch: null, now: w.now, setTimer: () => { } });
+  await other.ready(); assert.equal(await other.tokenOf(ME), '');
+});
+only('chats of agents it does not know are left alone', async (w) => {
+  await connect(w); w.open('A', { agent: AMY }); await w.greet.hook('incoming_chat', { chat: w.chats.get('A') }); await w.greet.hook('nonsense', {}); await w.greet.hook('incoming_chat', {});
+  await w.run(30_000); assert.equal(w.sends.length, 0);
+});
+only('the widget asking and the server never both get the chat', async (w) => {
+  await connect(w); await w.greet.hook('incoming_chat', { chat: { id: 'Z', users: [{ id: ME, type: 'agent', present: true }], thread: { id: 'T-Z', active: true } } });
+  assert.deepEqual(await w.greet.claim({ login: ME, chatId: 'Z', threadId: 'T-Z', by: 'a' }), { go: false });
+  assert.deepEqual(await w.greet.claim({ login: ME, chatId: 'Y', threadId: 'T-Y', by: 'a' }), { go: true });
+  assert.deepEqual(await w.greet.claim({ login: ME, chatId: 'Y', threadId: 'T-Y', by: 'b' }), { go: false });
 });

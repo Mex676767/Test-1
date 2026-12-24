@@ -24,3 +24,5 @@ jobs:
         run: node --no-warnings --test claude-lookup-review/proposal/worker-v2/gate.test.mjs
       - name: Real Workers runtime smoke test (the Functions must load in workerd, as Cloudflare Pages loads them)
         run: node scripts/runtime-smoke.mjs
+      - name: Greeting server in the real Workers runtime (against a fake LiveChat)
+        run: node scripts/greet-server-smoke.mjs

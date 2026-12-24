@@ -1,0 +1,7 @@
+{
+  "name": "rtn-auto-greet",
+  "private": true,
+  "type": "module",
+  "scripts": { "deploy": "wrangler deploy" },
+  "devDependencies": { "wrangler": "^4.147.0" }
+}
