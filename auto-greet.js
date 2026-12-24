@@ -8,12 +8,18 @@
 //     send_event, as the agent.
 // Duplicate protection: each greeting carries custom_id "frt-<threadId>"; a thread that already has that event, or
 // any message from a human agent, is never greeted. Tabs of one browser also claim a thread in localStorage first.
-// Settings are per browser and LiveChat account, and default to off.
+// Settings (the switch and the messages) are kept on the server per LiveChat login and account (/auto-greet-settings) and
+// default to off. The browser keeps no copy: agents work in incognito windows. Only the marks that stop two tabs from
+// greeting the same chat, and the log, stay in the browser.
 (function (root) {
   "use strict";
 
   const API = "https://api.livechatinc.com/v3.6/agent/action/";
-  const SETTINGS_KEY = "ca-autogreet-settings";
+  const SETTINGS_URL = "/auto-greet-settings";
+  // Where settings were kept before they moved to the server: read once to carry them over, then removed.
+  const OLD_SETTINGS_KEY = "ca-autogreet-settings";
+  // Settings changed on another computer are picked up this often (and whenever the panel is opened).
+  const SETTINGS_REFRESH_MS = 5 * 60_000;
   const GREETED_KEY = "ca-autogreet-greeted";
   const CLAIM_PREFIX = "ca-autogreet-claim:";
   const LOG_KEY = "ca-autogreet-log";
@@ -39,7 +45,8 @@
   ];
   const LIVE_PING_MS = 15_000;
   // While the live connection is up, the chat list is still checked this often, in case a push was lost.
-  const BACKUP_POLL_MS = 15_000;
+  // One request per check, so a chat whose push was lost waits a few seconds, not a quarter of a minute.
+  const BACKUP_POLL_MS = 5000;
   // One live connection per browser and account: the tab holding it refreshes this mark on every check.
   const LIVE_OWNER_KEY = "ca-autogreet-live-owner";
   const LIVE_OWNER_TTL_MS = 8000;
@@ -261,6 +268,8 @@
     };
   }
 
+  const hasMessage = (settings) => [settings.messageNew, settings.messageReturning, settings.replyTransferred, settings.replyReassigned].some((text) => text.trim());
+
   // ---- runtime ----
 
   function createAutoGreeter(deps) {
@@ -300,6 +309,16 @@
     // Chats to look at again at a given time, without waiting for the slow check the live connection allows.
     const again = new Map();
     const settled = new Map();
+    // account -> { token, login, settings, at, loadedAt }: what the server said, in this page's memory only.
+    const book = new Map();
+    const loading = new Map();
+    const settingsTrouble = new Map();
+    const settingsListeners = new Set();
+    let saveQueue = Promise.resolve();
+    let savesPending = 0;
+    let lastSettingsState = "";
+    let slowLoggedAt = 0;
+    let activeFilterRefused = false;
     const failures = new Map();
     const warned = new Set();
 
@@ -324,13 +343,114 @@
       } catch (_) { return ""; }
     }
 
-    const settingsKey = (account) => `${SETTINGS_KEY}:${account || accountKey() || "default"}`;
-    const getSettings = (account) => normalizeSettings(readJson(local, settingsKey(account), DEFAULTS));
-    function saveSettings(patch, account) {
-      const next = normalizeSettings({ ...getSettings(account), ...patch });
-      writeJson(local, settingsKey(account), next);
-      return next;
+    const getSettings = (account) => normalizeSettings(book.get(account || accountKey())?.settings || DEFAULTS);
+    const tellSettings = () => settingsListeners.forEach((fn) => { try { fn(); } catch (_) { } });
+
+    // "no-login" (LiveChat is not connected here), "loading", "error" (being retried) or "ready".
+    function settingsState() {
+      const account = accountKey();
+      const token = account && agentToken(account);
+      if (!token) return "no-login";
+      if (book.get(account)?.token === token) return "ready";
+      return settingsTrouble.get(account)?.token === token ? "error" : "loading";
     }
+
+    async function askSettings(body) {
+      const data = await withTimeout(fetchImpl(SETTINGS_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }).then((response) => response.json()));
+      if (!data?.ok) throw new Error((typeof data?.error === "string" && data.error) || "the server did not answer");
+      return data;
+    }
+
+    const oldKeys = (account) => [`${OLD_SETTINGS_KEY}:${account}`, `${OLD_SETTINGS_KEY}:default`];
+    const oldSettings = (account) => oldKeys(account).map((key) => normalizeSettings(readJson(local, key, null))).find(hasMessage) || null;
+    const dropOldSettings = (account) => oldKeys(account).forEach((key) => { try { local.removeItem(key); } catch (_) { } });
+
+    function loadSettings(account, token) {
+      const running = loading.get(account);
+      if (running?.token === token) return running.work;
+      const work = (async () => {
+        try {
+          const data = await askSettings({ op: "get", accountKey: account, agentToken: token });
+          const current = book.get(account);
+          const known = current?.token === token ? current : null;
+          settingsTrouble.delete(account);
+          // A save made meanwhile, or a newer one than this answer knows of, wins.
+          if (known && (savesPending || Number(data.at || 0) < known.at)) { known.loadedAt = now(); return true; }
+          const carried = data.stored ? null : oldSettings(account);
+          book.set(account, { token, login: String(data.login || ""), settings: carried || normalizeSettings(data.settings), at: Number(data.at || 0), loadedAt: now() });
+          lastPollAt = 0;
+          if (data.stored) dropOldSettings(account);
+          else if (carried) saveSettings({}, account).then((result) => { if (result.ok) { dropOldSettings(account); log("Your greetings are now kept on the server.", "ok"); } });
+          tellSettings();
+          return true;
+        } catch (error) {
+          const known = book.get(account);
+          if (known?.token === token) { known.loadedAt = now(); return true; }
+          const count = (settingsTrouble.get(account)?.token === token ? settingsTrouble.get(account).count : 0) + 1;
+          const retryMs = Math.min(30_000, 1000 * 2 ** (count - 1));
+          settingsTrouble.set(account, { token, count, retryAt: now() + retryMs });
+          if (count <= 3 || count % 10 === 0) log(`Could not load your greetings (${error.message}). Retrying in ${Math.round(retryMs / 1000)} s; chats are greeted once they load.`, "err");
+          tellSettings();
+          return false;
+        } finally { if (loading.get(account)?.work === work) loading.delete(account); }
+      })();
+      loading.set(account, { token, work });
+      return work;
+    }
+
+    // True when the settings of this login are here. Later refreshes run in the background.
+    async function haveSettings(account, token) {
+      const known = book.get(account);
+      if (known?.token === token) {
+        if (now() - known.loadedAt >= SETTINGS_REFRESH_MS) loadSettings(account, token);
+        return true;
+      }
+      const trouble = settingsTrouble.get(account);
+      if (trouble?.token === token && now() < trouble.retryAt) return false;
+      return loadSettings(account, token);
+    }
+
+    // Counts at once on this page; resolves with { ok, error } when the server has it (or has not). What could not be
+    // saved is taken back, except switching off: that always holds on this page.
+    function saveSettings(patch, forAccount) {
+      const account = forAccount || accountKey();
+      const token = account && agentToken(account);
+      const entry = book.get(account);
+      if (!token || entry?.token !== token) return Promise.resolve({ ok: false, error: token ? "Your greetings have not loaded yet." : "Connect LiveChat first." });
+      const before = entry.settings;
+      entry.settings = normalizeSettings({ ...before, ...patch });
+      savesPending += 1;
+      tellSettings();
+      const work = saveQueue.then(async () => {
+        try {
+          const data = await askSettings({ op: "put", accountKey: account, agentToken: token, settings: entry.settings });
+          entry.at = Math.max(entry.at, Number(data.at || 0));
+          try { deps.channel?.postMessage({ account, login: entry.login, settings: normalizeSettings(data.settings), at: entry.at }); } catch (_) { }
+          return { ok: true };
+        } catch (error) {
+          for (const key of Object.keys(patch)) {
+            if (!(key === "enabled" && patch.enabled === false) && entry.settings[key] === patch[key]) entry.settings = { ...entry.settings, [key]: before[key] };
+          }
+          return { ok: false, error: error.message };
+        } finally { savesPending -= 1; tellSettings(); }
+      });
+      saveQueue = work;
+      return work;
+    }
+
+    // Saved in another tab of this browser: counts here at once.
+    if (deps.channel) deps.channel.onmessage = (event) => {
+      const { account, login, settings, at } = event?.data || {};
+      const entry = book.get(account);
+      if (!entry || !settings || entry.login !== login || savesPending || !(at > entry.at)) return;
+      entry.settings = normalizeSettings(settings);
+      entry.at = at;
+      tellSettings();
+    };
 
     function readLog() { const items = readJson(local, LOG_KEY, []); return Array.isArray(items) ? items : []; }
     function log(msg, type = "") {
@@ -452,13 +572,34 @@
       }
     }
 
+    // LiveChat asked us to slow down: say so, or a late greeting has no explanation in the log.
+    function slowDown() {
+      pauseUntil = now() + RATE_LIMIT_PAUSE_MS;
+      if (now() - slowLoggedAt < 60_000) return;
+      slowLoggedAt = now();
+      log(`LiveChat is limiting requests. Waiting chats are greeted after a ${RATE_LIMIT_PAUSE_MS / 1000} s pause.`, "warn");
+    }
+
+    // Only chats that are open now. Without the "active" filter LiveChat lists closed chats too, page after page: three
+    // requests for every check instead of one, enough to run into its request limit on a busy day.
     async function listActiveChats(token) {
+      if (!activeFilterRefused) {
+        try { return await listChats(token, { active: true, include_chats_without_threads: false }); } catch (error) {
+          if (error.status !== 400) throw error;
+          activeFilterRefused = true;
+          log(`LiveChat refused the open-chats filter (${error.message}). Listing all chats instead.`, "warn");
+        }
+      }
+      return listChats(token, { include_chats_without_threads: false });
+    }
+
+    async function listChats(token, filters) {
       const chats = [];
       let pageId = "";
       for (let page = 0; page < 3; page += 1) {
         const data = await api(token, "list_chats", pageId
           ? { page_id: pageId }
-          : { filters: { include_active: true, include_chats_without_threads: false }, limit: 100, sort_order: "desc" });
+          : { filters, limit: 100, sort_order: "desc" });
         chats.push(...(Array.isArray(data.chats_summary) ? data.chats_summary : []));
         pageId = data.next_page_id || "";
         if (!pageId) break;
@@ -543,7 +684,7 @@
         log(`Greeted ${chatId}${name}: ${kind} customer${status.detail ? `, ${status.detail}` : ""}.${how}`, "ok");
         return "greeted";
       } catch (error) {
-        if (error.status === 429) { pauseUntil = now() + RATE_LIMIT_PAUSE_MS; again.set(threadId, pauseUntil); return "rate-limited"; }
+        if (error.status === 429) { slowDown(); again.set(threadId, pauseUntil); return "rate-limited"; }
         if (error.status === 401) {
           again.set(threadId, now() + RETRY_MAX_MS);
           warnOnce(`greet-401:${token.slice(-8)}`, "LiveChat login expired. Connect LiveChat again: waiting chats are greeted as soon as it is connected.");
@@ -730,13 +871,14 @@
       ticking = true;
       try {
         if (now() < pauseUntil) return [];
-        const settings = getSettings();
-        if (!settings.enabled || ![settings.messageNew, settings.messageReturning, settings.replyTransferred, settings.replyReassigned].some((text) => text.trim())) { closeLive(); return []; }
         const account = accountKey();
         const token = account && agentToken(account);
         if (!token) closeLive();
-        if (!token) { warnOnce(`token:${account}`, "Auto greeting is on, but LiveChat is not connected in this widget. Connect LiveChat to start."); return []; }
+        if (!token) { warnOnce(`token:${account}`, "LiveChat is not connected in this widget. Connect LiveChat to load your greetings and start auto greeting."); return []; }
         warned.delete(`token:${account}`);
+        if (!(await haveSettings(account, token))) return [];
+        const settings = getSettings(account);
+        if (!settings.enabled || !hasMessage(settings)) { closeLive(); return []; }
         const ids = await myIds(account, token);
         if (!ids) return [];
         const due = [...again].filter(([, when]) => when <= now()).map(([id]) => id);
@@ -747,7 +889,7 @@
           chats = await listActiveChats(token);
         } catch (error) {
           lastPollAt = 0;
-          if (error.status === 429) pauseUntil = now() + RATE_LIMIT_PAUSE_MS;
+          if (error.status === 429) slowDown();
           else if (error.status === 401) warnOnce("list-401", "LiveChat login expired. Connect LiveChat again to keep auto greeting.");
           else warnOnce(`list:${error.message}`, `Could not list chats (${error.message}).`);
           return [];
@@ -778,6 +920,8 @@
         return Promise.all(started);
       } finally {
         ticking = false;
+        const state = settingsState();
+        if (state !== lastSettingsState) { lastSettingsState = state; tellSettings(); }
       }
     }
 
@@ -790,8 +934,11 @@
         return tick();
       },
       liveState: () => live.state,
-      // True when a check could run right now (auto greeting on and LiveChat connected in this widget).
-      ready() { const account = accountKey(); return getSettings().enabled && Boolean(account && agentToken(account)); },
+      // True when a check could run right now (LiveChat connected in this widget).
+      ready() { const account = accountKey(); return Boolean(account && agentToken(account)); },
+      settingsState,
+      refreshSettings() { const account = accountKey(); const token = account && agentToken(account); return token ? loadSettings(account, token) : Promise.resolve(false); },
+      onSettings(fn) { settingsListeners.add(fn); return () => settingsListeners.delete(fn); },
       // The page is going away (LiveChat reloads the widget often): close the connection and give up the "one
       // connection per browser" mark at once, so the reloaded widget can connect immediately instead of waiting for
       // the mark to expire. The same for chats it was about to greet, so the reloaded widget greets them; one whose
@@ -858,6 +1005,12 @@
 
   const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
   const LOG_TIME = (ts) => { try { return new Date(ts).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" }); } catch (_) { return ""; } };
+
+  const STATE_TEXT = {
+    "no-login": "Connect LiveChat first: your saved greetings then load by themselves",
+    loading: "Loading your saved greetings…",
+    error: "Could not load your saved greetings. Trying again…",
+  };
 
   function settingsCardHtml(greeter) {
     const settings = greeter.getSettings();
@@ -938,17 +1091,33 @@
     const returningText = $("autoGreetReturning");
     const status = $("autoGreetStatus");
     let statusTimer = 0;
+    // Text the agent is typing is never replaced by what the server says.
+    const fields = new Map();
+    const paintFields = (settings, ready) => {
+      for (const [field, { key, button, dirty }] of fields) {
+        if (!dirty && field.value !== settings[key]) field.value = settings[key];
+        field.disabled = !ready;
+        button.disabled = !ready;
+      }
+      $("agCountNew").textContent = String(newText.value.length);
+      $("agCountReturning").textContent = String(returningText.value.length);
+    };
 
     const paint = () => {
-      const on = greeter.getSettings().enabled;
+      const settings = greeter.getSettings();
+      const state = greeter.settingsState();
+      const ready = state === "ready";
+      const on = ready && settings.enabled;
+      enabled.disabled = !ready;
+      paintFields(settings, ready);
       enabled.checked = on;
       $("agDot").classList.toggle("on", on);
       $("agBadge").classList.toggle("on", on);
       $("agBadge").textContent = on ? "ON" : "OFF";
       $("agToggleCard").classList.toggle("on", on);
-      $("agToggleSub").textContent = on ? "Watching for new chats on LiveChat…" : "Enable to auto-send greeting on new chats";
+      $("agToggleSub").textContent = ready ? (on ? "Watching for new chats on LiveChat…" : "Enable to auto-send greeting on new chats") : STATE_TEXT[state];
       if (!statusTimer) {
-        status.textContent = on ? "Watching for new chats…" : "Off — toggle to activate";
+        status.textContent = ready ? (on ? "Watching for new chats…" : "Off — toggle to activate") : STATE_TEXT[state];
         status.className = `ag-status-line ${on ? "on" : "off"}`;
       }
     };
@@ -963,23 +1132,40 @@
         .map((item) => `<div class="ag-log-item ${escapeHtml(item.type)}">${escapeHtml(LOG_TIME(item.ts))} ${escapeHtml(item.msg)}</div>`).join("");
     };
     const saveButton = (button, field, key, label) => {
-      button.addEventListener("click", () => {
-        greeter.saveSettings({ [key]: field.value.trim() });
-        greeter.log(`✓ ${label} message saved`, "ok");
-        button.textContent = "✓ Saved";
-        setTimeout(() => { button.textContent = "Save"; }, 1500);
+      const entry = { key, button, dirty: false };
+      fields.set(field, entry);
+      field.addEventListener("input", () => { entry.dirty = true; });
+      button.addEventListener("click", async () => {
+        const text = field.value.trim();
+        entry.dirty = true;
+        button.textContent = "Saving…";
+        const result = await greeter.saveSettings({ [key]: text });
+        if (result.ok) {
+          if (field.value.trim() === text) entry.dirty = false;
+          greeter.log(`✓ ${label} message saved`, "ok");
+        } else {
+          greeter.log(`⚠ ${label} message not saved: ${result.error}`, "err");
+          flash("Not saved. Press Save again.");
+        }
+        button.textContent = result.ok ? "✓ Saved" : "Not saved";
+        setTimeout(() => { button.textContent = "Save"; }, result.ok ? 1500 : 4000);
       });
     };
 
-    enabled.addEventListener("change", () => {
+    enabled.addEventListener("change", async () => {
       const settings = greeter.getSettings();
       if (enabled.checked && !settings.messageNew.trim() && !settings.messageReturning.trim()) {
         enabled.checked = false;
         greeter.log("⚠ Set at least one greeting message first!", "warn");
         return;
       }
-      greeter.saveSettings({ enabled: enabled.checked });
-      greeter.log(enabled.checked ? "▶ Auto greet ON" : "■ Auto greet OFF", enabled.checked ? "ok" : "");
+      const turnOn = enabled.checked;
+      const result = await greeter.saveSettings({ enabled: turnOn });
+      if (result.ok) greeter.log(turnOn ? "▶ Auto greet ON" : "■ Auto greet OFF", turnOn ? "ok" : "");
+      else {
+        greeter.log(`⚠ ${turnOn ? "Auto greet could not be switched on" : "Auto greet is off on this page, but the server still has it on"}: ${result.error}`, "err");
+        flash("Not saved. Try the switch again.");
+      }
       paint();
       onChange?.();
     });
@@ -992,18 +1178,23 @@
 
     $("autoGreetClearLog").addEventListener("click", () => greeter.clearLog());
 
-    const unsubscribe = greeter.onLog(renderLog);
+    const stopLog = greeter.onLog(renderLog);
+    const stopSettings = greeter.onSettings(paint);
+    const unsubscribe = () => { stopLog(); stopSettings(); };
     renderLog(greeter.readLog());
     paint();
+    greeter.refreshSettings();
     const observer = new MutationObserver(() => { if (!card.isConnected) { unsubscribe(); observer.disconnect(); clearTimeout(statusTimer); } });
     observer.observe(container.ownerDocument?.body || container, { childList: true, subtree: true });
   }
 
   function refreshButton(greeter, button) {
     if (!button) return;
-    const on = greeter.getSettings().enabled;
+    const state = greeter.settingsState();
+    const on = state === "ready" && greeter.getSettings().enabled;
     button.classList.toggle("on", on);
-    button.title = on ? "Auto greeting is on" : "Auto greeting is off";
+    button.classList.toggle("warn", state === "no-login" || state === "error");
+    button.title = state !== "ready" ? STATE_TEXT[state] : on ? "Auto greeting is on" : "Auto greeting is off";
     button.setAttribute("aria-pressed", on ? "true" : "false");
   }
 
@@ -1055,6 +1246,7 @@
     fetch: root.fetch.bind(root),
     localStorage: root.localStorage,
     sessionStorage: root.sessionStorage,
+    channel: typeof root.BroadcastChannel === "function" ? new root.BroadcastChannel("ca-autogreet-settings") : null,
     accountFromUrl: () => { try { return new URLSearchParams(root.location.search).get("account") || ""; } catch (_) { return ""; } },
   });
   const button = mountButton(greeter, root.document);
@@ -1064,8 +1256,8 @@
     // app.js calls this when LiveChat reports the opened chat, so a new chat is checked now, not at the next poll.
     nudge: () => greeter.nudge().catch((error) => greeter.log(`Auto greeting error: ${error.message}`, "err")),
   };
-  // Another tab of this browser may switch it on or off; keep the button's state in step.
-  root.addEventListener?.("storage", (event) => { if (String(event.key || "").startsWith(SETTINGS_KEY)) refreshButton(greeter, button); });
+  // Loaded, saved, switched in another tab, or the LiveChat login ended: keep the button's state in step.
+  greeter.onSettings(() => refreshButton(greeter, button));
   // After each check, wake up exactly when a waiting greeting's Send Delay ends instead of at the next poll.
   const safeTick = () => greeter.tick().catch((error) => greeter.log(`Auto greeting error: ${error.message}`, "err"));
   root.addEventListener?.("pagehide", () => greeter.shutdown());
