@@ -26,7 +26,8 @@ const fake = createServer(async (req, res) => {
   if (action === "list_chats") out = { chats_summary: [] };
   if (action === "send_event") { sent.push({ ...body, at: Date.now() }); out = { event_id: `E${sent.length}` }; }
   if (action === "list_webhooks") out = hooks;
-  if (action === "register_webhook") { hooks.push({ id: `H${hooks.length}`, ...body }); out = { id: "H" }; }
+  if (action === "unregister_webhook") hooks.splice(hooks.findIndex((h) => h.id === body.id), 1);
+  if (action === "register_webhook") { hooks.push({ id: `H${calls.length}`, ...body }); out = { id: "H" }; }
   res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify(out));
 });
 await new Promise((resolve) => fake.listen(0, "127.0.0.1", resolve));
@@ -71,10 +72,14 @@ try {
   await check((await post("/claim/lc1", { login: "me", chatId: "A", threadId: "T-A", by: "w" }, auth)).done === true, "a greeted chat must be done");
   const took = sent.map((s) => ((s.at - start) / 1000).toFixed(1));
   // The setup script, against the same fake: registers three webhooks, a second run changes nothing, --remove finds them.
-  const setup = (...args) => new Promise((resolve) => { let out = ""; const run = spawn(process.execPath, ["scripts/register-greet-webhooks.mjs", ...args], { env: { ...process.env, LIVECHAT_CONFIG_API: FAKE, ACCOUNT: "lc1", GREET_SERVER_URL: BASE, GREET_SECRET: SECRET, CLIENT_ID: "c", PAT_ACCOUNT_ID: "a", PAT: "p" } }); run.stdout.on("data", (d) => { out += d; }); run.stderr.on("data", (d) => { out += d; }); run.on("exit", (code) => resolve({ code, out })); });
+  const NEW_SECRET = "another-secret-0123456789-0123456789-012";
+  let key = SECRET;
+  const setup = (...args) => new Promise((resolve) => { let out = ""; const run = spawn(process.execPath, ["scripts/register-greet-webhooks.mjs", ...args], { env: { ...process.env, LIVECHAT_CONFIG_API: FAKE, ACCOUNT: "lc1", GREET_SERVER_URL: BASE, CLIENT_ID: "c", PAT_ACCOUNT_ID: "a" } }); run.stdin.end(`${key}\nthe-token\n`); run.stdout.on("data", (d) => { out += d; }); run.stderr.on("data", (d) => { out += d; }); run.on("exit", (code) => resolve({ code, out })); });
   const first = await setup(); const second = await setup();
   await check(first.code === 0 && second.code === 0 && hooks.length === 3 && hooks.every((h) => h.secret_key === secret_key && h.url === `${BASE}/hook/lc1` && h.type === "license"), `setup script: ${first.out}${second.out}`);
-  await check(!(first.out + second.out).includes(SECRET), "the setup script must not print the secret");
+  key = NEW_SECRET; const swapped = await setup("--replace"); const newKey = await webhookSecret(NEW_SECRET);
+  await check(swapped.code === 0 && hooks.length === 3 && hooks.every((h) => h.secret_key === newKey), `setup script --replace: ${swapped.out}`);
+  await check(![SECRET, NEW_SECRET, "the-token"].some((text) => (first.out + second.out + swapped.out).includes(text)), "the setup script must not print the key or the token");
   await check((await setup("--remove")).out.match(/removed/g)?.length === 3, "setup script --remove");
   await finish(0, `greeting server smoke ok: greeted 2 chats after ${took.join(" and ")} s in the real runtime; setup script ok`);
 } catch (error) { await finish(1, error.stack || error.message); }
