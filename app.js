@@ -1447,7 +1447,7 @@ function hasAnyBonus(chatId) {
 
 function getChatSummary(chatId) {
   const s = state[chatId];
-  if (s.isUnknown) return { text: "Unknown — not recorded", cls: "neutral" };
+  if (s.isUnknown) return { text: "Unknown / Non-VVIP — not recorded", cls: "neutral" };
   if (s.attentionIgnored) return { text: "Ignored — not recorded", cls: "neutral" };
   if (s.autoRecordError) return { text: "⚠︎ Needs attention", cls: "attention" };
   if (s.logged) return { text: "✓ Logged", cls: "done" };
@@ -1923,7 +1923,7 @@ async function runLookup(chatId, { username, brand, telegramNow = false, link = 
       // Non-VVIP chats are not stored in Customer Approaching: the auto-tick removes the fresh row and writes a KV exclusion.
       setUnknown(chatId, true, { silent: true, reason: "Non-VVIP" });
       needFullRender = true;
-      lookupSay(chatId, 'Not VVIP — marked Unknown player. Share the general-support link below. Use "Force lookup" if they are VIP but not on the list yet.', "error");
+      lookupSay(chatId, 'Not VVIP — marked Unknown / Non-VVIP player. Share the general-support link below. Use "Force lookup" if they are VIP but not on the list yet.', "error");
     } else if (notVip) {
       s.notVipResult = false;
       s.forcedVipFor = username;
@@ -2033,7 +2033,7 @@ function openFreshArchivedCard(threadId, entry, profile) {
   saveState();
   resolveBrandFromGroupId(threadId, profile && profile.chat && profile.chat.groupID);
   showTrackedArchivedChat(threadId, profile);
-  setStatus("Archived chat from your unrecorded list — look the player up and record it, or tick Unknown player.");
+  setStatus("Archived chat from your unrecorded list — look the player up and record it, or tick Unknown / Non-VVIP player.");
 }
 
 // Follow up from an archived chat, without a ticket: /ticket-followup reopens it with the agent's own LiveChat login.
@@ -2097,6 +2097,7 @@ function applyProfile(profile) {
     const trackedId = findTrackedChatByThread(profile);
     if (trackedId) {
       showTrackedArchivedChat(trackedId, profile);
+      void openEmptyCase(trackedId, String(profile.chat.id));
       return;
     }
     const threadId = String(profile.chat.id);
@@ -3356,6 +3357,12 @@ function caseSummaryText(c) {
   return parts.join(" · ");
 }
 
+// "Log another case" pressed by accident: the extra case can go while it is not recorded and no bonus was claimed on it.
+function canDeleteCase(s) {
+  return !!(s && s.caRecordId && (s.logs || []).length && !s.logged && !s.lookupReadOnly && ownsCaseRecord(s)
+    && !Object.values(s.claimedPrograms || {}).some(Boolean) && !s.gracePeriodActivated);
+}
+
 function renderCasesBar(chatId) {
   if (previewMode) return "";
   const s = state[chatId];
@@ -3375,6 +3382,7 @@ function renderCasesBar(chatId) {
     <div class="case-row current">
       <span class="case-tag">Case ${s.caseNo || 1} · open</span>
       <span class="case-summary">${caseSummaryText(s)}</span>
+      ${canDeleteCase(s) ? `<button type="button" class="case-edit-btn case-delete-btn" data-action="deleteCase" data-chat="${chatId}" ${busy ? "disabled" : ""} title="Opened by accident: delete this case and go back to the one before">Delete</button>` : ""}
     </div>` : "";
   return `
     <div class="cases-bar">
@@ -3451,6 +3459,19 @@ async function addCaseFlow(chatId) {
     if (s.chatOpen && activeChats[0] && activeChats[0].chatId === chatId) startChatStatusPolling(chatId);
   } catch (err) {
     setStatus("Couldn't start another case: " + err.message, "error");
+  } finally {
+    addingCaseFor.delete(chatId);
+    renderChats(activeChats);
+    saveState();
+  }
+}
+
+async function deleteCaseFlow(chatId) {
+  const s = state[chatId];
+  if (previewMode || !canDeleteCase(s) || addingCaseFor.has(chatId) || s.lookupInFlight || recordSubmitInFlight.has(chatId)) return;
+  addingCaseFor.add(chatId);
+  try {
+    await removeStaleRecord(s.caRecordId, null, `Delete case ${s.caseNo || 1} of ${s.username}?\n\nIt is not recorded yet. Its empty row is deleted from Lark, and the other cases in this chat stay.`);
   } finally {
     addingCaseFor.delete(chatId);
     renderChats(activeChats);
@@ -4273,7 +4294,7 @@ function noteUi(chatId) {
 
 function consoleNoteBlocker(s, writing = true) {
   if (s.lookupReadOnly && writing) return "Read-only lookup: notes cannot be changed.";
-  if (s.isUnknown) return "Unknown player: notes need a real player in the console.";
+  if (s.isUnknown) return "Unknown / Non-VVIP player: notes need a real player in the console.";
   if (!String(s.username || "").trim() || !String(s.brand || "").trim()) return "Notes need the player's username and brand. Look the player up first.";
   return "";
 }
@@ -4389,7 +4410,7 @@ function renderExpandedCard(chat) {
           ? `<button class="lookup-btn lookup-cancel-btn" data-action="cancelLookup" data-chat="${chat.chatId}" title="Cancel this lookup">Cancel</button>`
           : `<button class="lookup-btn ${s.notVipResult ? "force" : ""}" data-action="lookup" data-chat="${chat.chatId}" ${(s.isUnknown && !s.notVipResult) ? "disabled" : ""} ${s.notVipResult ? 'title="Not on the VIP list — look up again anyway and keep them as a VIP"' : ""}>${s.notVipResult ? "Force lookup" : "Look up"}</button>`}
       </div>
-      <label class="unknown-toggle"><input type="checkbox" class="unknown-check" data-chat="${chat.chatId}" ${s.isUnknown ? "checked" : ""} /><span>Unknown player</span></label>
+      <label class="unknown-toggle"><input type="checkbox" class="unknown-check" data-chat="${chat.chatId}" ${s.isUnknown ? "checked" : ""} /><span>Unknown / Non-VVIP player</span></label>
       <div class="player-info-slot">${renderPlayerInfo(chat.chatId)}</div>
       <div class="note-slot">${renderNoteSection(chat.chatId)}</div>
     </section>
@@ -4424,7 +4445,7 @@ function renderExpandedCard(chat) {
         : isLoggingPaused() && !s.logged
         ? `<div class="logged-badge unknown">Logging paused — not recorded</div>`
         : s.isUnknown
-          ? `<div class="logged-badge unknown">Unknown player — won't be recorded</div>`
+          ? `<div class="logged-badge unknown">Unknown / Non-VVIP player — won't be recorded</div>`
           : s.logged
             ? `<div class="logged-badge">✓ Logged to Lark Base</div>`
             : s.chatOpen
@@ -7462,7 +7483,7 @@ chatListEl.addEventListener("click", async (e) => {
 
   try {
 
-  if (s?.lookupReadOnly && ["claim", "unclaim", "submit", "saveCase", "addCase", "editCase", "saveNote", "editPlayerName", "savePlayerName", "birthdayCheck", "birthdayRemovePicture", "reactivateGracePeriod", "toggleRiskInformed"].includes(btn.dataset.action)) {
+  if (s?.lookupReadOnly && ["claim", "unclaim", "submit", "saveCase", "addCase", "editCase", "deleteCase", "saveNote", "editPlayerName", "savePlayerName", "birthdayCheck", "birthdayRemovePicture", "reactivateGracePeriod", "toggleRiskInformed"].includes(btn.dataset.action)) {
     setStatus("This chat is read-only. Look up again after the customer replies and you're handling the chat to make changes.", "info");
     return;
   }
@@ -8164,6 +8185,10 @@ chatListEl.addEventListener("click", async (e) => {
     await addCaseFlow(chatId);
   }
 
+  if (btn.dataset.action === "deleteCase") {
+    await deleteCaseFlow(chatId);
+  }
+
   if (btn.dataset.action === "editCase") {
     await editCaseFlow(chatId, Number(btn.dataset.case));
   }
@@ -8812,7 +8837,7 @@ function reportClaim(chatId, claim) {
   send();
 }
 
-// Unknown player (no ID, or the lookup said not VVIP): the chat is not stored in Customer Approaching.
+// Unknown / Non-VVIP player (no ID, or the lookup said not VVIP): the chat is not stored in Customer Approaching.
 // Its row is removed unless a bonus was claimed on it; the server writes a KV exclusion record instead.
 function setUnknown(chatId, value, { silent = false, reason = "" } = {}) {
   const s = state[chatId];
@@ -8846,7 +8871,7 @@ function setUnknown(chatId, value, { silent = false, reason = "" } = {}) {
     settleStaleRecords(leftovers, data?.staleDeleted || [], silent);
     if (!removedId) return;
     if (data?.ok && data.deleted === removedId) {
-      if (!silent) setStatus("Unknown player — the record was removed from Lark Base.", "success");
+      if (!silent) setStatus("Unknown / Non-VVIP player — the record was removed from Lark Base.", "success");
       return;
     }
     forgetDeletedRecord(removedId);
@@ -8880,7 +8905,7 @@ function settleStaleRecords(rows, deletedIds, silent) {
   for (const row of rows) if (!deleted.has(row.recordId)) forgetDeletedRecord(row.recordId);
   renderNeedsAttentionPanel();
   if (silent) return;
-  if (deleted.size) setStatus("Unknown player — the leftover record was removed from Lark Base.", "success");
+  if (deleted.size) setStatus("Unknown / Non-VVIP player — the leftover record was removed from Lark Base.", "success");
   if (deleted.size < rows.length) {
     logDiagnostic("A leftover record for this Unknown-marked chat could not be removed.", "warn");
     setStatus("Couldn't remove the leftover record from Lark Base.", "error");
@@ -9196,7 +9221,7 @@ async function submitRecordOnce(chatId, { auto, reason } = {}) {
       return;
     }
     if (auto) {
-      s.autoRecordError = `${reasonText} but not fully filled in (missing: ${missing.join(", ")}) — complete it and click Record to Lark Base.`;
+      s.autoRecordError = `${reasonText} but not fully filled in (missing: ${missing.join(", ")}) — complete it and click Record to Lark Base${s.caRecordId ? ", or press Remove in the Needs attention list if it is not a case" : ""}.`;
       const missingKey = missing.join(",");
       if (autoMissingLoggedFor.get(chatId) !== missingKey) {
         autoMissingLoggedFor.set(chatId, missingKey);
@@ -9589,6 +9614,8 @@ function getIncompleteChats() {
       reason: s.autoRecordError,
       chatUrl: s.chatUrl ? archiveUrlFor(chatId) : "",
       recordId: s.caRecordId || null,
+      // A claimed bonus must be recorded, so its row cannot be removed from here.
+      removable: !!s.caRecordId && !Object.values(s.claimedPrograms || {}).some(Boolean),
     }));
 }
 
@@ -9652,6 +9679,63 @@ function markResolvedElsewhere(recordIds) {
 }
 
 const larkRestoreTried = new Set();
+
+// The same rows /lark-stale-records lists: nothing filled in, and not a player who is not logged on purpose.
+function isEmptyRow(r) {
+  return !(r.inquiry || []).length && !r.status && r.customerGaveId !== "No" && !/^non[-\s]?vvip$/i.test(r.vipStatus || "");
+}
+
+// An empty row stays on the Needs attention list until it is filled in or removed. When its ended chat already has a card
+// here with a recorded case, opening the chat brings the empty row up as the next case, so it can be filled in.
+const emptyCaseAskedAt = new Map();
+async function openEmptyCase(chatId, threadId) {
+  const s = state[chatId];
+  const busy = () => state[chatId] !== s || !s.logged || s.isUnknown || s.lookupReadOnly || s.lookupInFlight || isCaseDirty(s) || addingCaseFor.has(chatId);
+  if (!s || !selectedAgent || previewMode || busy()) return false;
+  if (Date.now() - (emptyCaseAskedAt.get(threadId) || 0) < 10_000) return false;
+  emptyCaseAskedAt.set(threadId, Date.now());
+  const agentAtRequest = selectedAgent;
+  let records;
+  try {
+    const res = await fetch("/lark-chat-records", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ agentName: agentAtRequest, threadId }),
+    });
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error || "lookup failed");
+    records = data.records || [];
+  } catch (err) {
+    logDiagnostic("Couldn't check Lark for an empty record of this chat: " + err.message, "warn");
+    return false;
+  }
+  if (agentAtRequest !== selectedAgent || busy()) return false;
+  const filledIn = (c) => (c.inquiry || []).length && c.status;
+  // A case recorded here a moment ago can still look empty in Lark.
+  const recordedHere = new Set([s, ...(s.logs || [])].filter(filledIn).map((c) => c.caRecordId));
+  const row = records.find((r) => isEmptyRow(r) && !recordedHere.has(r.recordId) && !isDeletedRecord(r.recordId));
+  if (!row) return false;
+  s.logs = s.logs || [];
+  if (filledIn(s)) {
+    s.caseNo = s.caseNo || 1;
+    s.logs.push(snapshotCase(s));
+  }
+  const caseNo = Math.max(0, ...s.logs.map((c) => c.caseNo || 0)) + 1;
+  if (row.username !== s.username) s.matchedRow = undefined;
+  loadCaseInto(s, { ...caseFromLarkRow(row), caseNo });
+  s.username = row.username;
+  s.usernameDraft = "";
+  if (row.brand) s.brand = row.brand;
+  s.agentName = selectedAgent;
+  s.liveChatAccount = currentLiveChatAccount;
+  s.attentionIgnored = false;
+  s.chatOpen = false;
+  s.autoRecordError = "This record is still empty in Lark. Fill in Inquiry and Status and record it, or press Remove in the Needs attention list if it is not a case.";
+  saveState();
+  renderChats(activeChats);
+  renderNeedsAttentionPanel();
+  return true;
+}
 
 const DELETED_RECORDS_KEY = "rc-deleted-records";
 const DELETED_RECORDS_TTL_MS = 60 * 60_000;
@@ -9750,10 +9834,11 @@ async function restoreCardFromLark(threadId, { archived = false, customerName = 
   const s = state[threadId];
   if (s.caRecordId || (s.logs && s.logs.length) || s.lookupInFlight) return false;
 
-  const latest = records[records.length - 1];
+  // In an ended chat the empty row is the one to fill in, also when a recorded case was created after it.
+  const latest = (archived && records.filter(isEmptyRow).pop()) || records[records.length - 1];
   const oldestCreated = Math.min(...records.map(r => Number(r.createdAt)).filter(at => at > 0));
   if (Number.isFinite(oldestCreated)) s.retentionStartedAt = Math.min(s.retentionStartedAt || Date.now(), oldestCreated);
-  const earlier = records.slice(0, -1).filter((r) => (r.inquiry || []).length && r.status);
+  const earlier = records.filter((r) => r !== latest && (r.inquiry || []).length && r.status);
   s.logs = earlier.map((r, i) => ({ ...caseFromLarkRow(r), caseNo: i + 1, matchedRow: undefined, otherBrandMatches: [] }));
   Object.assign(s, caseFromLarkRow(latest));
   s.caseNo = earlier.length + 1;
@@ -9922,9 +10007,9 @@ function getStaleLarkRecords() {
       if (shownLocally.has(r.recordId)) return false;
       if (deletedRecordAgeMs(r.recordId) < DELETED_RECORD_HIDE_MS) return false;
       const local = localByRecord.get(r.recordId);
-      // A leftover row (a mistyped or repeated lookup) of a chat this agent already logged under another row.
+      // An empty row is listed until it is filled in or removed, also when the chat has another, recorded case.
       const chat = r.threadId ? state[r.threadId] || persisted[r.threadId] : null;
-      if (chat && (chat.isUnknown || (chat.logged && chat.caRecordId && chat.caRecordId !== r.recordId && (chat.inquiry || []).length && chat.status))) return false;
+      if (chat && chat.isUnknown) return false;
       if (!local) return true;
       if (noLogNeeded(local)) return false;
       if (local.attentionIgnored) return false;
@@ -9937,12 +10022,38 @@ function getStaleLarkRecords() {
     });
 }
 
-async function removeStaleRecord(recordId, btn) {
-  const rec = staleRecords.find((r) => r.recordId === recordId);
-  const label = rec ? `${rec.username} (${rec.brand})` : "this record";
-  if (!confirm(`Remove the empty Lark record for ${label}?
+// The card of a removed row must not write to it again: it goes back to the chat's recorded case, or to "not recorded".
+function forgetRemovedRow(recordId) {
+  const drop = (s) => {
+    const earlier = (s.logs || []).pop();
+    if (earlier) {
+      loadCaseInto(s, earlier);
+      s.logged = true;
+      s.autoRecordError = "";
+      markCaseRecorded(s);
+      return;
+    }
+    s.caRecordId = null;
+    s.autoRecordError = "";
+    s.attentionIgnored = true;
+    s.logged = true;
+  };
+  try {
+    const raw = JSON.parse(localStorage.getItem(STATE_STORAGE_KEY) || "{}");
+    const mine = Object.values(raw).filter((s) => s && s.caRecordId === recordId);
+    for (const s of mine) { drop(s); s._savedAt = Date.now(); }
+    if (mine.length) localStorage.setItem(STATE_STORAGE_KEY, JSON.stringify(raw));
+  } catch (_) { }
+  for (const s of Object.values(state)) if (s && s.caRecordId === recordId) drop(s);
+}
 
-Only do this if the case doesn't need logging. It's only removed if Inquiry and Status are still empty.`)) return;
+async function removeStaleRecord(recordId, btn, question = "") {
+  const rec = staleRecords.find((r) => r.recordId === recordId);
+  const local = rec || Object.values(state).find((s) => s && s.caRecordId === recordId);
+  const label = local ? `${local.username} (${local.brand})` : "this record";
+  if (!confirm(question || `Delete the empty Lark record for ${label}?
+
+Only do this if it is not a valid case to log. It cannot be undone.`)) return;
   if (btn) btn.disabled = true;
   try {
     const res = await fetch("/lark-stale-records", {
@@ -9953,6 +10064,7 @@ Only do this if the case doesn't need logging. It's only removed if Inquiry and 
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || "Remove failed");
     rememberDeletedRecord(recordId);
+    forgetRemovedRow(recordId);
     staleRecords = staleRecords.filter((r) => r.recordId !== recordId);
     setStatus(`Removed empty record for ${label}.`, "success");
   } catch (err) {
@@ -9960,6 +10072,7 @@ Only do this if the case doesn't need logging. It's only removed if Inquiry and 
     fetchStaleRecords();
   }
   if (btn) btn.disabled = false;
+  renderChats(activeChats);
   renderNeedsAttentionPanel();
 }
 
@@ -10014,7 +10127,9 @@ function renderNeedsAttentionPanel() {
       <div class="na-item-reason">${c.reason}</div>
       <div class="na-item-actions">
         ${c.chatUrl ? `<a class="na-item-link" href="${c.chatUrl}" target="_blank">Open ↗</a>` : ""}
-        <button type="button" class="na-item-ignore" data-action="ignoreAttention" data-chat="${c.chatId}" title="Stop showing this chat here">Ignore</button>
+        ${c.removable
+          ? `<button type="button" class="na-item-ignore" data-action="removeStale" data-record="${escapeHtml(c.recordId)}" title="Not a valid case: delete this empty row from Lark">Remove</button>`
+          : `<button type="button" class="na-item-ignore" data-action="ignoreAttention" data-chat="${c.chatId}" title="Stop showing this chat here">Ignore</button>`}
       </div>
     </div>
   `).join("") + stale.map((r) => `
@@ -10023,7 +10138,7 @@ function renderNeedsAttentionPanel() {
       <div class="na-item-reason">${r.chatEnded ? "Chat ended" : "Not finished"}${r.accountKey ? "" : " · account unknown"} — no Inquiry/Status in Lark (looked up ${formatAge(now - r.createdAt)})</div>
       <div class="na-item-actions">
         ${r.chatUrl ? `<a class="na-item-link" href="${escapeHtml(r.chatUrl)}" target="_blank">Open ↗</a>` : ""}
-        <button type="button" class="na-item-ignore" data-action="removeStale" data-record="${escapeHtml(r.recordId)}" title="Delete this empty row from Lark">Remove</button>
+        <button type="button" class="na-item-ignore" data-action="removeStale" data-record="${escapeHtml(r.recordId)}" title="Not a valid case: delete this empty row from Lark">Remove</button>
       </div>
     </div>
   `).join("") + unrecordedShown.map((c) => `

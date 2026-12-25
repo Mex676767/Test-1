@@ -976,6 +976,7 @@ body {
   border-radius: 7px; padding: 5px 11px; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap;
 }
 .case-edit-btn:hover:not(:disabled), .add-case-btn:hover:not(:disabled) { border-color: var(--blue); color: var(--blue); }
+.case-delete-btn:hover:not(:disabled) { border-color: var(--danger); color: var(--danger); }
 .save-case-btn { border-color: var(--gold); color: var(--gold); }
 .save-case-btn:hover:not(:disabled) { background: var(--gold); color: var(--surface); }
 .case-edit-btn:disabled, .add-case-btn:disabled, .save-case-btn:disabled { opacity: 0.5; cursor: not-allowed; }
