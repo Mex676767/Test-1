@@ -64,7 +64,7 @@ test('SDK connection preserves selected Blast and queue pins its existing iframe
     LiveChat:{createDetailsWidget:()=>new Promise(resolve=>{connect=resolve;})},
     logDiagnostic(){},renderChats(){},applyProfile(){},
   });
-  vm.runInContext(fn('syncMainTabs')+'\n'+fn('initLiveChatSdk'),context);
+  vm.runInContext(fn('showBonusAdmin')+'\n'+fn('syncMainTabs')+'\n'+fn('initLiveChatSdk'),context);
   vm.runInContext('initLiveChatSdk()',context);
   connect({getCustomerProfile:()=>null,on(){}});
   await Promise.resolve();

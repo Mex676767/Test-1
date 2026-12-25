@@ -22,7 +22,7 @@ function tabs({ previewMode, activeMainTab, qaView = false, selectedAgent = '' }
     URL,
     location: { origin: 'https://widget.test' },
   });
-  vm.runInContext(fn('syncMainTabs'), context);
+  vm.runInContext(fn('showBonusAdmin')+'\n'+fn('syncMainTabs'), context);
   vm.runInContext('syncMainTabs()', context);
   return { context, els, frame };
 }
