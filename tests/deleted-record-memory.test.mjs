@@ -55,9 +55,9 @@ function restoreHarness(records, deleted) {
     caseFromLarkRow: (r) => ({ caRecordId: r.recordId, logged: true, inquiry: r.inquiry, status: r.status }),
     saveState() {}, renderChats() {}, renderNeedsAttentionPanel() {}, showChatToast() {}, activeChats: [],
   });
-  vm.runInContext(fn('restoreCardFromLark'), context);
+  vm.runInContext(fn('isEmptyRow') + '\n' + fn('restoreCardFromLark'), context);
   for (const id of deleted) h.run(`rememberDeletedRecord('${id}')`);
-  return { st, logs, restore: () => vm.runInContext("restoreCardFromLark('THREAD')", context) };
+  return { st, logs, restore: (options = '{}') => vm.runInContext(`restoreCardFromLark('THREAD', ${options})`, context) };
 }
 const row = (recordId, username) => ({ recordId, username, brand: 'EZ', inquiry: ['WD/DP problem'], status: 'Unsolved', link: '' });
 
@@ -122,14 +122,14 @@ test('it stays hidden only for a real reason: completed here a moment ago, writt
   assert.equal(staleList({ stale: lark, local: { caRecordId: 'rec1', chatOpen: true } }), '');
 });
 
-test('Non-VVIP and Unknown chats, and leftovers of a chat already logged under another row, are not listed', () => {
+test('Non-VVIP and Unknown chats are not listed; an empty row is, also when its chat is logged under another row', () => {
   const closed = { caRecordId: 'rec1', chatOpen: false, username: 'u', brand: 'EZ' };
   assert.equal(staleList({ stale: lark, local: closed }), 'rec1');
   assert.equal(staleList({ stale: lark, local: { ...closed, isUnknown: true } }), '');
   assert.equal(staleList({ stale: lark, local: { ...closed, notVipResult: true, generalSupportIdentity: { username: 'u', brand: 'EZ' } } }), '');
   const threaded = [{ ...lark[0], threadId: 'T1' }];
   const logged = { logged: true, caRecordId: 'other', inquiry: ['WD/DP problem'], status: 'Unsolved' };
-  assert.equal(staleList({ stale: threaded, state: { T1: logged } }), '', 'a mistyped lookup left behind');
+  assert.equal(staleList({ stale: threaded, state: { T1: logged } }), 'rec1', 'listed until it is filled in or removed');
   assert.equal(staleList({ stale: threaded, state: { T2: logged } }), 'rec1', 'another chat');
   assert.equal(staleList({ stale: threaded, state: { T1: { ...logged, status: '' } } }), 'rec1', 'not really logged');
   assert.equal(staleList({ stale: threaded, state: { T1: { isUnknown: true } } }), '');
@@ -138,4 +138,112 @@ test('Non-VVIP and Unknown chats, and leftovers of a chat already logged under a
 test('a row deleted here is hidden only for the few seconds Lark takes to forget it', () => {
   assert.equal(staleList({ stale: lark, deletedAgoMs: 60_000 }), '', 'a minute ago: Lark may still list it');
   assert.equal(staleList({ stale: lark, deletedAgoMs: 10 * 60_000 }), 'rec1', 'ten minutes ago it is still there, so it is real');
+});
+
+const emptyRow = (recordId, extra = {}) => ({ recordId, username: 'u1', brand: 'EZ', inquiry: [], status: '', link: '', ...extra });
+
+test('opening an ended chat brings up the empty row, also when the recorded case was created after it', async () => {
+  for (const records of [[emptyRow('rec-empty'), row('rec-done', 'u1')], [row('rec-done', 'u1'), emptyRow('rec-empty')]]) {
+    const h = restoreHarness(records, []);
+    assert.equal(await h.restore('{ archived: true }'), true);
+    assert.equal(h.st.THREAD.caRecordId, 'rec-empty');
+    assert.deepEqual([...h.st.THREAD.logs].map((c) => [c.caseNo, c.caRecordId]), [[1, 'rec-done']]);
+    assert.equal(h.st.THREAD.caseNo, 2);
+  }
+  const done = restoreHarness([row('rec-a', 'u1'), emptyRow('rec-no-id', { customerGaveId: 'No' }), row('rec-b', 'u1')], []);
+  await done.restore('{ archived: true }');
+  assert.equal(done.st.THREAD.caRecordId, 'rec-b', 'a row that is not listed is not brought up');
+  const open = restoreHarness([emptyRow('rec-empty'), row('rec-done', 'u1')], []);
+  await open.restore();
+  assert.equal(open.st.THREAD.caRecordId, 'rec-done', 'a chat still open shows its newest case, as before');
+});
+
+function cardHarness({ records = [], card, confirmed = true, reply = { ok: true } }) {
+  const store = storageFake();
+  store.setItem('S', JSON.stringify({ T: card }));
+  const st = { T: JSON.parse(JSON.stringify(card)) };
+  const calls = { posts: [], status: [] };
+  const h = helpers();
+  Object.assign(h.context, {
+    Date, Map, Set, Math, Error, Boolean, String, state: st, STATE_STORAGE_KEY: 'S', localStorage: store, selectedAgent: 'Me', currentLiveChatAccount: 'lc1', previewMode: false,
+    addingCaseFor: new Set(), recordSubmitInFlight: new Map(), activeChats: [], staleRecords: [], confirm: () => confirmed, saveState() {}, renderChats() {}, renderNeedsAttentionPanel() {}, logDiagnostic() {}, fetchStaleRecords() {},
+    resetHalloweenInput() {}, claimedProgramsFromSavedCase: () => ({}), setStatus: (text, kind) => calls.status.push([kind, text]),
+    fetch: async (url, options) => { calls.posts.push([url, JSON.parse(options.body)]); return { json: async () => (url === '/lark-chat-records' ? { ok: true, records } : reply) }; },
+  });
+  const block = (name) => app.match(new RegExp('const ' + name + ' = \\[[\\s\\S]*?\\n\\];'))[0];
+  vm.runInContext([block('CASE_CONTENT_KEYS'), constLine('CASE_FEEDBACK_KEYS'), block('CASE_KEYS'), constLine('emptyCaseAskedAt'),
+    ...['epochToDateInput', 'caseFromLarkRow', 'caseContentJson', 'markCaseRecorded', 'isCaseDirty', 'snapshotCase', 'loadCaseInto', 'isEmptyRow', 'openEmptyCase', 'forgetRemovedRow', 'removeStaleRecord', 'ownsCaseRecord', 'canDeleteCase', 'deleteCaseFlow', 'caseAmountText', 'caseSummaryText', 'renderCasesBar'].map(fn)].join(NEWLINE), h.context);
+  return { st, calls, store, run: h.run };
+}
+const recordedCard = { username: 'u1', brand: 'EZ', caseNo: 1, caRecordId: 'rec-done', inquiry: ['PG Maintenance'], status: 'Solved', logged: true, chatOpen: false, claimedPrograms: {}, logs: [] };
+
+test('a chat whose card is already recorded here opens on its empty row as the next case; the recorded case is kept', async () => {
+  const h = cardHarness({ card: recordedCard, records: [emptyRow('rec-empty'), row('rec-done', 'u1')] });
+  assert.equal(await h.run("openEmptyCase('T', 'T')"), true);
+  const s = h.st.T;
+  assert.deepEqual([s.caRecordId, s.caseNo, s.logged, s.status, s.inquiry.length], ['rec-empty', 2, false, '', 0]);
+  assert.deepEqual([s.logs.length, s.logs[0].caRecordId, s.logs[0].caseNo, s.logs[0].status], [1, 'rec-done', 1, 'Solved']);
+  assert.match(s.autoRecordError, /still empty in Lark.*press Remove/);
+});
+
+test('nothing is brought up when every row is filled, when Lark still shows a case just recorded here as empty, or while the agent is editing', async () => {
+  const filled = cardHarness({ card: recordedCard, records: [row('rec-done', 'u1')] });
+  assert.equal(await filled.run("openEmptyCase('T', 'T')"), false);
+  const lag = cardHarness({ card: recordedCard, records: [emptyRow('rec-done')] });
+  assert.equal(await lag.run("openEmptyCase('T', 'T')"), false);
+  const unsaved = cardHarness({ card: { ...recordedCard, loggedSnapshot: '{}' }, records: [emptyRow('rec-empty')] });
+  assert.equal(await unsaved.run("openEmptyCase('T', 'T')"), false);
+  const unfilled = cardHarness({ card: { ...recordedCard, logged: false, inquiry: [], status: '' }, records: [emptyRow('rec-empty')] });
+  assert.equal(await unfilled.run("openEmptyCase('T', 'T')"), false);
+  assert.deepEqual([...unsaved.calls.posts, ...unfilled.calls.posts], []);
+  for (const h of [filled, lag, unsaved]) assert.equal(h.st.T.caRecordId, 'rec-done');
+});
+
+test('Remove asks first, deletes the row, and the card no longer points at it: back to the recorded case, or not recorded', async () => {
+  const emptyCard = { ...recordedCard, caseNo: 2, caRecordId: 'rec-empty', inquiry: [], status: '', logged: false, autoRecordError: 'missing', logs: [{ caseNo: 1, caRecordId: 'rec-done', inquiry: ['PG Maintenance'], status: 'Solved', logged: true }] };
+  const h = cardHarness({ card: emptyCard });
+  await h.run("removeStaleRecord('rec-empty', null)");
+  assert.deepEqual(h.calls.posts, [['/lark-stale-records', { agentName: 'Me', deleteRecordId: 'rec-empty' }]]);
+  for (const s of [h.st.T, JSON.parse(h.store.getItem('S')).T]) {
+    assert.deepEqual([s.caRecordId, s.caseNo, s.logged, s.status, s.logs.length, s.autoRecordError], ['rec-done', 1, true, 'Solved', 0, '']);
+  }
+  const only = cardHarness({ card: { ...emptyCard, logs: [] } });
+  await only.run("removeStaleRecord('rec-empty', null)");
+  assert.deepEqual([only.st.T.caRecordId, only.st.T.attentionIgnored], [null, true]);
+  const refused = cardHarness({ card: emptyCard, reply: { ok: false, error: 'already been filled in' } });
+  await refused.run("removeStaleRecord('rec-empty', null)");
+  assert.equal(refused.st.T.caRecordId, 'rec-empty');
+  assert.match(refused.calls.status[0][1], /Couldn't remove record: already been filled in/);
+  const cancelled = cardHarness({ card: emptyCard, confirmed: false });
+  await cancelled.run("removeStaleRecord('rec-empty', null)");
+  assert.deepEqual(cancelled.calls.posts, []);
+});
+
+test('a case opened by accident with "Log another" can be deleted: its row goes, the case before it comes back', async () => {
+  const before = { caseNo: 1, caRecordId: 'rec-done', inquiry: ['PG Maintenance'], status: 'Solved', logged: true, claimedPrograms: { topPnl: true } };
+  const extra = { ...recordedCard, caseNo: 2, caRecordId: 'rec-extra', inquiry: [], status: '', logged: false, chatOpen: true, logs: [before] };
+  const h = cardHarness({ card: extra });
+  assert.match(h.run("renderCasesBar('T')"), /data-action="deleteCase"/);
+  await h.run("deleteCaseFlow('T')");
+  assert.deepEqual(h.calls.posts, [['/lark-stale-records', { agentName: 'Me', deleteRecordId: 'rec-extra' }]]);
+  const s = h.st.T;
+  assert.deepEqual([s.caRecordId, s.caseNo, s.logged, s.status, s.claimedPrograms.topPnl, s.logs.length], ['rec-done', 1, true, 'Solved', true, 0]);
+  assert.equal(h.run("addingCaseFor.has('T')"), false);
+  const picked = cardHarness({ card: { ...extra, inquiry: ['PG Maintenance'], status: 'Solved' } });
+  await picked.run("deleteCaseFlow('T')");
+  assert.equal(picked.st.T.caRecordId, 'rec-done', 'also after the agent picked something, while it is not recorded');
+  const refused = cardHarness({ card: extra, reply: { ok: false, error: 'already been filled in' } });
+  await refused.run("deleteCaseFlow('T')");
+  assert.deepEqual([refused.st.T.caRecordId, refused.st.T.logs.length], ['rec-extra', 1], 'a refused delete changes nothing');
+});
+
+test('Delete is not offered for the only case, a recorded one, one with a claimed bonus, or another agent\'s', async () => {
+  const log = { caseNo: 1, caRecordId: 'rec-done', inquiry: ['PG Maintenance'], status: 'Solved', logged: true };
+  const extra = { ...recordedCard, caseNo: 2, caRecordId: 'rec-extra', inquiry: [], status: '', logged: false, logs: [log] };
+  for (const change of [{ logs: [] }, { logged: true, inquiry: ['PG Maintenance'], status: 'Solved' }, { claimedPrograms: { topPnl: true } }, { gracePeriodActivated: true }, { caOwner: 'Else' }, { lookupReadOnly: true }]) {
+    const h = cardHarness({ card: { ...extra, ...change } });
+    assert.doesNotMatch(h.run("renderCasesBar('T')"), /deleteCase/, JSON.stringify(change));
+    await h.run("deleteCaseFlow('T')");
+    assert.deepEqual(h.calls.posts, []);
+  }
 });

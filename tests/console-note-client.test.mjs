@@ -62,7 +62,7 @@ test('without a username or brand, or for an unknown player, the box is disabled
     assert.match(html, /data-action="saveNote"[^>]* disabled/);
   }
   const unknown = harness({ state: looked({ isUnknown: true }) }).renderNoteSection('c1');
-  assert.match(unknown, /Unknown player/);
+  assert.match(unknown, /Unknown \/ Non-VVIP player/);
   assert.match(unknown, /<textarea[^>]* disabled/);
 });
 

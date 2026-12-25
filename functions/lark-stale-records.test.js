@@ -95,3 +95,33 @@ test("Non-VVIP and Unknown chats are not listed, and stay out of resolvedIds; a 
   assert.deepEqual(body.resolvedIds, ["gone"], "hidden rows are not mistaken for recorded ones");
   assert.deepEqual(writes, [], "the rows stay in Lark");
 });
+
+test("Remove deletes only the agent's own empty row, whatever its age; a filled, given or other agent's row is refused", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  initLarkEnv({ LARK_APP_ID: "remove-app", LARK_APP_SECRET: "s", LARK_BASE_APP_TOKEN: "base", LARK_TABLE_CUSTOMER_APPROACHING: "ca" });
+  const agent = "96 Remover";
+  const row = (extra = {}) => ({ created_time: Date.now() - 3_600_000, fields: { Username: "p1", Brand: "BM", "Agent Name": agent, Inquiry: [], Status: null, ...extra } });
+  const rows = { empty: row(), filled: row({ Inquiry: ["PG Maintenance"], Status: "Solved" }), half: row({ Status: "Solved" }), given: row({ "Released amount": 50 }),
+    secret: row({ "Claim Secret": true }), theirs: row({ "Agent Name": "96 Somebody" }), training: row({ Username: "edwintest" }) };
+  const deleted = [];
+  const json = (data) => new Response(JSON.stringify(data));
+  globalThis.fetch = async (url, options = {}) => {
+    if (String(url).includes("tenant_access_token")) return json({ code: 0, tenant_access_token: "t", expire: 3600 });
+    const id = String(url).split("?")[0].split("/records/")[1];
+    if (options.method === "DELETE") { deleted.push(id); return json({ code: 0, data: {} }); }
+    if (!rows[id]) return json({ code: 1254043, msg: "RecordIdNotFound" });
+    return json({ code: 0, data: { record: { record_id: id, ...rows[id] } } });
+  };
+  const remove = async (id) => JSON.parse((await handler({ body: JSON.stringify({ agentName: agent, deleteRecordId: id }) })).body);
+  assert.equal((await remove("empty")).ok, true, "an hour old: the 90 days do not stop the agent");
+  assert.deepEqual(deleted, ["empty"]);
+  assert.match((await remove("filled")).error, /already been filled in/);
+  assert.match((await remove("half")).error, /already been filled in/);
+  assert.match((await remove("given")).error, /bonus was given/);
+  assert.match((await remove("secret")).error, /bonus was given/);
+  assert.match((await remove("theirs")).error, /different agent/);
+  assert.equal((await remove("training")).training, true);
+  assert.equal((await remove("gone")).ok, true, "already deleted is not an error");
+  assert.deepEqual(deleted, ["empty"]);
+});

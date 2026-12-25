@@ -1,7 +1,6 @@
 import { adapt } from "./_lib/adapt.js";
 import { chatExclusion } from "./_lib/exclusions.js";
 import { isTrainingWrite } from './_lib/training.js';
-import { RETENTION_MS } from './_lib/case-context.js';
 import { searchRecords, getRecord, deleteRecord, toDisplay, TABLE_CUSTOMER_APPROACHING, TABLE_PNL } from "./_lib/lark.js";
 import { tickKey } from "./unknown-tick.js";
 import { LIVECHAT_PATS, accountKeyForPat } from "./_lib/livechat.js";
@@ -12,6 +11,7 @@ const MIN_AGE_ENDED_MS = 3 * 60 * 1000;
 const PNL_CHECK_TTL_MS = 10 * 60 * 1000;
 const PNL_CHECKS_MAX = 20;
 const pnlChecks = new Map();
+const recordMissing = (error) => Number(error?.code) === 1254043 || /RecordIdNotFound/i.test(`${error?.larkMsg || ""} ${error?.message || ""}`);
 
 // True only when the P&L table was read and does not list this player. A failed read never hides a chat.
 async function notOnVipList(username, brand) {
@@ -101,16 +101,26 @@ export async function handler(event) {
       return { statusCode: 400, body: JSON.stringify({ ok: false, error: "agentName is required" }) };
     }
 
+    // Remove in the widget: the agent says it is not a case. Only an empty row of their own is deleted, whatever its age;
+    // the 90 days are for the daily cleanup.
     if (deleteRecordId) {
       if (isTrainingWrite({ deleteRecordId })) return { statusCode: 200, body: JSON.stringify({ ok: true, training: true }) };
-      const rec = await getRecord(TABLE_CUSTOMER_APPROACHING, deleteRecordId, { automaticFields: true });
+      let rec;
+      try { rec = await getRecord(TABLE_CUSTOMER_APPROACHING, deleteRecordId); }
+      catch (error) {
+        if (recordMissing(error)) return { statusCode: 200, body: JSON.stringify({ ok: true, alreadyGone: true }) };
+        throw error;
+      }
       const f = rec.fields || {};
-      if (!Number(rec.created_time) || Date.now() - Number(rec.created_time) < RETENTION_MS) return { statusCode: 409, body: JSON.stringify({ ok: false, error: 'Lookup records are retained for 90 days, including incomplete records.' }) };
+      if (isTrainingWrite({ username: toDisplay(f[CA.username]) })) return { statusCode: 200, body: JSON.stringify({ ok: true, training: true }) };
       if (toDisplay(f[CA.agentName]).trim() !== agent) {
         return { statusCode: 403, body: JSON.stringify({ ok: false, error: "This record belongs to a different agent." }) };
       }
       if (!isBlank(f[CA.inquiry]) || !isBlank(f[CA.status])) {
         return { statusCode: 409, body: JSON.stringify({ ok: false, error: "This record has already been filled in — not removed." }) };
+      }
+      if (Number(toDisplay(f[CA.amount])) || f[CA.claimSecret] === true) {
+        return { statusCode: 409, body: JSON.stringify({ ok: false, error: "A bonus was given on this record — fill it in instead." }) };
       }
       await deleteRecord(TABLE_CUSTOMER_APPROACHING, deleteRecordId);
       return { statusCode: 200, body: JSON.stringify({ ok: true }) };
