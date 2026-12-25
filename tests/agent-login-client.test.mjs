@@ -311,7 +311,7 @@ function loginWorld({ last = '', blockAfter = Infinity } = {}) {
   const clientOf = (url) => new URL(url).searchParams.get('client_id');
   const stateOf = (url) => new URL(url).searchParams.get('state');
   const reply = (index, type = 'SUCCESS', extra = {}) => listeners.slice().forEach((handler) => handler({ origin: 'https://app.test', data: { source: 'ca-livechat-oauth', state: stateOf(opened[index]), type, token: 'tok', expiresAt: 123, ...extra } }));
-  const connect = () => vm.runInContext('connectLiveChatLogin', context)(CLIENTS, REDIRECT, (text) => progress.push(text));
+  const connect = (proof = null) => vm.runInContext('connectLiveChatLogin', context)(CLIENTS, REDIRECT, (text) => progress.push(text), proof);
   return { opened, popups, store, progress, clientOf, reply, connect, listeners, pass };
 }
 
@@ -385,4 +385,22 @@ test('LiveChat login: a browser that blocks the next window gets a clear message
   assert.equal(retry.clientOf(retry.opened[0]), 'c2');
   retry.reply(0);
   await retryLogin;
+});
+
+test('LiveChat login: when LiveChat only shows its own error page, closing the windows always ends at the normal login', async () => {
+  const kind = (url) => { const q = new URL(url).searchParams; return [q.get('client_id'), q.get('response_type'), q.get('code_challenge_method')]; };
+  const proof = { verifier: 'v', challenge: 'c', refused: false, closedFor: [] };
+  // The browser blocks every window that does not come straight from a click, so each click opens one.
+  const seen = []; let last = '';
+  for (let click = 0; click < 4; click += 1) {
+    const w = loginWorld({ blockAfter: 1, ...(last ? { last } : {}) });
+    const login = w.connect(proof); login.catch(() => {});
+    seen.push(kind(w.opened[0]));
+    assert.match(w.progress[0], /If it shows an error, close that window/);
+    w.popups[0].closed = true; w.pass(80);
+    await assert.rejects(login);
+    last = w.store.get('rc-last-livechat-account');
+  }
+  assert.deepEqual(seen.slice(0, 2), [['c1', 'code', 'S256'], ['c2', 'code', 'S256']], 'each account is first asked for a login that renews itself');
+  assert.deepEqual(seen.slice(2).map((item) => item[1]), ['token', 'token'], 'then the normal way');
 });
