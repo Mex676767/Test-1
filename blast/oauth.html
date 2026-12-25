@@ -13,17 +13,23 @@
 <body><div><strong id="title">Connecting your LiveChat account…</strong><p id="message">This window will close automatically.</p></div>
 <script>
   const params = new URLSearchParams(location.hash.slice(1));
+  // A login that renews itself comes back as a one-time code, in the address instead of after the #.
+  const query = new URLSearchParams(location.search);
+  const code = query.get("code") || "";
   const token = params.get("access_token");
   const expiresIn = Number(params.get("expires_in") || 28800);
-  const state = params.get("state") || "";
+  const state = params.get("state") || query.get("state") || "";
   const payload = token
     ? { source: "ca-livechat-oauth", type: "SUCCESS", token, expiresAt: Date.now() + expiresIn * 1000, state }
-    : { source: "ca-livechat-oauth", type: "ERROR", error: params.get("error_description") || params.get("error") || "Authorization was not completed.", state };
+    : code ? { source: "ca-livechat-oauth", type: "CODE", code, state }
+    : { source: "ca-livechat-oauth", type: "ERROR", reason: params.get("error") || query.get("error") || "", error: params.get("error_description") || params.get("error") || query.get("error_description") || query.get("error") || "Authorization was not completed.", state };
   if (window.opener) {
     window.opener.postMessage(payload, "*");
-    document.getElementById("title").textContent = token ? "LiveChat connected" : "Could not connect LiveChat";
-    document.getElementById("message").textContent = token ? "You can return to the app." : payload.error;
+    document.getElementById("title").textContent = token ? "LiveChat connected" : code ? "Connecting your LiveChat account…" : "Could not connect LiveChat";
+    document.getElementById("message").textContent = token ? "You can return to the app." : code ? "This window will close automatically." : payload.error;
     if (token) setTimeout(() => window.close(), 500);
+    // The app closes this window when the login is ready.
+    else if (code) setTimeout(() => window.close(), 20000);
   } else {
     document.getElementById("title").textContent = "Open this from the Blast tab";
     document.getElementById("message").textContent = "The authorization result could not be returned to the app.";

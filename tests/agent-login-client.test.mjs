@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
+import { loginCode } from './login-code.mjs';
 
 const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
 const fn = (name) => app.match(new RegExp(`(?:async )?function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}`))[0];
@@ -74,7 +75,7 @@ function harness({ configured = '', stored = {}, serverReplies, department = '',
     pickAgentName: async (key, token, available) => { calls.picked.push([key, token, available]); },
     connectLiveChatLogin: async () => ({ accountKey: 'lc1', token: 'fresh', expiresAt: Date.now() + 3600_000 }),
   });
-  vm.runInContext(['const LIVECHAT_LOGIN_BACKUP = "x";', fn('liveChatAgentTokens'), fn('saveLiveChatLogin'), fn('forgetLiveChatLogin'), fn('dropLiveChatToken'), fn('postAgentLogin'), fn('requireAgentLogin')].join('\n'), context);
+  vm.runInContext(['const LIVECHAT_LOGIN_BACKUP = "x";', loginCode, fn('liveChatAgentTokens'), fn('saveLiveChatLogin'), fn('forgetLiveChatLogin'), fn('dropLiveChatToken'), fn('postAgentLogin'), fn('requireAgentLogin')].join('\n'), context);
   return { context, calls, handlers, session, run: () => vm.runInContext('requireAgentLogin()', context) };
 }
 const tick = () => new Promise((resolve) => setImmediate(resolve));
@@ -161,10 +162,11 @@ test('with the LiveChat login on, Settings never offers the name list, not even 
 });
 
 function signOutHarness({ confirmed = true } = {}) {
-  const calls = { forgotten: [], removed: [], logs: [], login: 0, rendered: 0 };
+  const calls = { ended: [], forgotten: [], removed: [], logs: [], login: 0, rendered: 0 };
   const context = vm.createContext({
     AGENT_KEY: 'rc-agent-name', selectedAgent: '96 Mexha', agentLocked: true, staleRecords: [1], activeChats: [],
     confirm: () => confirmed,
+    endLiveChatRenewal: (key) => { assert.ok(!calls.forgotten.includes(key), 'ended while its key is still there'); calls.ended.push(key); },
     forgetLiveChatLogin: (key) => calls.forgotten.push(key),
     localStorage: { removeItem: (k) => calls.removed.push(k) },
     document: { getElementById: () => ({ remove() { calls.settingsClosed = true; } }) },
@@ -179,6 +181,7 @@ function signOutHarness({ confirmed = true } = {}) {
 test('sign out forgets the login and the name, clears the lists, and brings the sign-in panel back', async () => {
   const h = signOutHarness();
   await h.run();
+  assert.deepEqual(h.calls.ended, ['lc1', 'lc2'], 'a login that renews itself is ended on the server too');
   assert.deepEqual(h.calls.forgotten, ['lc1', 'lc2']);
   assert.deepEqual(h.calls.removed, ['rc-agent-name']);
   assert.equal(h.read('selectedAgent'), '');
@@ -288,8 +291,13 @@ function loginWorld({ last = '', blockAfter = Infinity } = {}) {
   const progress = [];
   const store = new Map(last ? [['rc-last-livechat-account', last]] : []);
   let n = 0;
+  // A simulated clock: how busy the computer is does not matter, and no timer is left running.
+  let now = 0; let timers = [];
+  const timer = (every) => (run, ms) => { const item = { run, at: now + ms, every: every ? ms : 0 }; timers.push(item); return item; };
+  const stop = (item) => { timers = timers.filter((other) => other !== item); };
+  const pass = (ms) => { const end = now + ms; for (;;) { const next = timers.filter((item) => item.at <= end).sort((a, b) => a.at - b.at)[0]; if (!next) break; now = next.at; if (next.every) next.at += next.every; else stop(next); next.run(); } now = end; };
   const context = vm.createContext({
-    URL, URLSearchParams, Promise, Error, Number, Boolean, Array, setInterval, clearInterval, setTimeout,
+    URL, URLSearchParams, Promise, Error, Number, Boolean, Array, setInterval: timer(true), clearInterval: stop, setTimeout: timer(false),
     LOGIN_POPUP_POLL_MS: 5, LOGIN_POPUP_GRACE_MS: 15, location: { origin: 'https://app.test' },
     crypto: { randomUUID: () => `state-${++n}` },
     localStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) },
@@ -304,7 +312,7 @@ function loginWorld({ last = '', blockAfter = Infinity } = {}) {
   const stateOf = (url) => new URL(url).searchParams.get('state');
   const reply = (index, type = 'SUCCESS', extra = {}) => listeners.slice().forEach((handler) => handler({ origin: 'https://app.test', data: { source: 'ca-livechat-oauth', state: stateOf(opened[index]), type, token: 'tok', expiresAt: 123, ...extra } }));
   const connect = () => vm.runInContext('connectLiveChatLogin', context)(CLIENTS, REDIRECT, (text) => progress.push(text));
-  return { opened, popups, store, progress, clientOf, reply, connect, listeners };
+  return { opened, popups, store, progress, clientOf, reply, connect, listeners, pass };
 }
 
 test('LiveChat login: account 1 first by default; the account that signs in is remembered and tried first next time', async () => {
@@ -327,7 +335,7 @@ test('LiveChat login: account 1 shows its error page and the window is closed ->
   const w = loginWorld();
   const login = w.connect();
   w.popups[0].closed = true;
-  await wait(80);
+  w.pass(80);
   assert.equal(w.opened.length, 2);
   assert.equal(w.clientOf(w.opened[1]), 'c2');
   assert.match(w.progress.at(-1), /other LiveChat workspace/);
@@ -351,16 +359,17 @@ test('LiveChat login: both windows closed without a login says so; an answer arr
   const w = loginWorld();
   const failed = w.connect();
   w.popups[0].closed = true;
-  await wait(80);
+  w.pass(80);
   w.popups[1].closed = true;
+  w.pass(80);
   await assert.rejects(failed, /window was closed before the login finished/);
   const late = loginWorld();
   const login = late.connect();
   late.popups[0].closed = true;
-  await wait(8);
+  late.pass(8);
   late.reply(0);
   assert.equal((await login).accountKey, 'lc1');
-  await wait(40);
+  late.pass(40);
   assert.equal(late.opened.length, 1, 'no second window was opened');
 });
 
@@ -368,6 +377,7 @@ test('LiveChat login: a browser that blocks the next window gets a clear message
   const w = loginWorld({ blockAfter: 1 });
   const failed = w.connect();
   w.popups[0].closed = true;
+  w.pass(80);
   await assert.rejects(failed, /blocked the next LiveChat window\. Click Connect LiveChat to continue/);
   assert.equal(w.store.get('rc-last-livechat-account'), 'lc2');
   const retry = loginWorld({ last: 'lc2' });

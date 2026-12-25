@@ -190,3 +190,16 @@ Worker **rtn-auto-greet** (`greet-server/`), one Durable Object per LiveChat acc
 **Switch off:** `node scripts/register-greet-webhooks.mjs --remove` for each account; the widgets notice within about 15 minutes and greet by themselves again, still asking the server first. Then remove `GREET_SERVER_URL` and redeploy. Do not remove the setting first: the server would go on greeting next to the widgets.
 **Change GREET_SECRET:** the stored logins become unreadable (they come back as widgets reload their settings), so change it at a quiet time: the server (`npx wrangler secret put GREET_SECRET --name rtn-auto-greet`), then `node scripts/register-greet-webhooks.mjs --replace` for each account, then the setting on every widget server and a redeploy.
 **Limits:** a login lasts 8 h, so an agent must have connected LiveChat that day. A customer who first writes more than a minute after the chat opened is greeted up to about 15 s later. If a webhook is lost, the widget greets the chat after 20 to 50 s, if it is open.
+
+## 11b. LiveChat logins that renew themselves
+
+A LiveChat login lasts 8 hours. With this on, an agent connects once and stays connected while the browser window is open, also after the computer slept; greetings go on for 8 hours after the widget was last heard of. The refresh token stays on `rtn-auto-greet`, encrypted; the browser has a random key. A login not heard of for 3 days is ended at LiveChat and forgotten (when the next agent connects or renews).
+
+**Switch on (in this order):**
+1. Deploy the greeting server: `cd greet-server`, then `npx wrangler deploy`. Harmless on its own.
+2. Only if the LiveChat app is of the **server-side** type (its Authorization block shows a Client Secret): `npx wrangler secret put LIVECHAT_CLIENT_SECRET_LC1 --name rtn-auto-greet`, and the same with `LC2` for the second account.
+3. On every server the widget runs on that has `GREET_SERVER_URL`: set `LIVECHAT_LOGIN_RENEWAL` to `on`, then redeploy. An agent changes over the next time they connect LiveChat; nobody is signed out.
+
+**Check:** connect LiveChat in the widget, then `<address>/health` shows `renewedLogins` 1 or more. If it stays 0, the widget's Action log says why: "Automatic LiveChat renewal is not available (...)". `unauthorized_client` usually means step 2 is missing or the secret is wrong. Agents are signed in the normal way meanwhile.
+**Switch off:** remove `LIVECHAT_LOGIN_RENEWAL` and redeploy. Connected agents keep their login until its 8 hours are over.
+**Limits:** closing all incognito windows still means connecting again. LiveChat does not say how long a refresh token lasts. Changing `GREET_SECRET` makes agents connect again.

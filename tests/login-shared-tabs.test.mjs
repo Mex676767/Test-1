@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
+import { loginCode } from './login-code.mjs';
 
 const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
 const fn = (name) => app.match(new RegExp(`(?:async )?function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}`))[0];
@@ -17,7 +18,7 @@ function browser() {
   const openTab = () => {
     const session = storage();
     const context = vm.createContext({ sessionStorage: session, localStorage: shared, Number, JSON, Date: { now: () => clock.now } });
-    vm.runInContext([constLine('LIVECHAT_LOGIN_BACKUP'), constLine('LIVECHAT_TOKEN_EPOCH'), constLine('LIVECHAT_TOKEN_EPOCH_KEY'),
+    vm.runInContext([constLine('LIVECHAT_LOGIN_BACKUP'), loginCode, constLine('LIVECHAT_TOKEN_EPOCH'), constLine('LIVECHAT_TOKEN_EPOCH_KEY'),
       fn('saveLiveChatLogin'), fn('forgetLiveChatLogin'), fn('restoreLiveChatLogins'), fn('dropOldLiveChatTokens'), fn('liveChatAgentTokens')].join('\n'), context);
     vm.runInContext('dropOldLiveChatTokens(); restoreLiveChatLogins();', context);
     return { session, call: (code) => vm.runInContext(code, context), tokens: () => JSON.stringify(vm.runInContext('liveChatAgentTokens()', context)) };
@@ -84,15 +85,15 @@ test('a tab that already carried the epoch mark in its session (from before this
   session.setItem('ca-livechat-agent-token:lc1', 'still-good');
   session.setItem('ca-livechat-agent-token-expiry:lc1', String(b.clock.now + 3600_000));
   const context = vm.createContext({ sessionStorage: session, localStorage: b.shared, Number, JSON, Date: { now: () => b.clock.now } });
-  vm.runInContext([constLine('LIVECHAT_LOGIN_BACKUP'), constLine('LIVECHAT_TOKEN_EPOCH'), constLine('LIVECHAT_TOKEN_EPOCH_KEY'), fn('forgetLiveChatLogin'), fn('dropOldLiveChatTokens'), fn('liveChatAgentTokens')].join('\n') + '\ndropOldLiveChatTokens();', context);
+  vm.runInContext([constLine('LIVECHAT_LOGIN_BACKUP'), loginCode, constLine('LIVECHAT_TOKEN_EPOCH'), constLine('LIVECHAT_TOKEN_EPOCH_KEY'), fn('forgetLiveChatLogin'), fn('dropOldLiveChatTokens'), fn('liveChatAgentTokens')].join('\n') + '\ndropOldLiveChatTokens();', context);
   assert.equal(JSON.stringify(vm.runInContext('liveChatAgentTokens()', context)), JSON.stringify({ lc1: 'still-good' }));
 });
 
 test('blocked storage never throws; the sign-in connect step saves through the shared helper', () => {
   const blocked = { getItem() { throw new Error('blocked'); }, setItem() { throw new Error('blocked'); }, removeItem() { throw new Error('blocked'); } };
   const context = vm.createContext({ sessionStorage: blocked, localStorage: blocked, Number, JSON, Date });
-  vm.runInContext([constLine('LIVECHAT_LOGIN_BACKUP'), constLine('LIVECHAT_TOKEN_EPOCH'), constLine('LIVECHAT_TOKEN_EPOCH_KEY'),
+  vm.runInContext([constLine('LIVECHAT_LOGIN_BACKUP'), loginCode, constLine('LIVECHAT_TOKEN_EPOCH'), constLine('LIVECHAT_TOKEN_EPOCH_KEY'),
     fn('saveLiveChatLogin'), fn('forgetLiveChatLogin'), fn('restoreLiveChatLogins'), fn('dropOldLiveChatTokens')].join('\n') + "\ndropOldLiveChatTokens(); restoreLiveChatLogins(); saveLiveChatLogin('lc1', 't', 1); forgetLiveChatLogin('lc1');", context);
-  assert.match(app, /saveLiveChatLogin\(login\.accountKey, login\.token, login\.expiresAt\);/);
+  assert.match(app, /saveLiveChatLogin\(login\.accountKey, login\.token, login\.expiresAt, login\.renewKey\);/);
   assert.match(app, /function dropLiveChatToken\(accountKey\) \{\s*forgetLiveChatLogin\(accountKey\);/);
 });

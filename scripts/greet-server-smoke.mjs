@@ -14,11 +14,16 @@ const SECRET = "smoke-test-secret-0123456789-0123456789";
 const ME = "me@example.test";
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-const sent = []; const calls = []; const hooks = [];
+const sent = []; const calls = []; const hooks = []; const logins = [];
 const chatOf = (id) => ({ id, users: [{ id: "cust", type: "customer", name: "Ali", present: true, statistics: { chats_count: 1 } }, { id: ME, type: "agent", present: true }],
   thread: { id: `T-${id}`, active: true, created_at: new Date().toISOString(), events: [{ type: "message", author_id: "cust", text: "hi" }, ...sent.filter((s) => s.chat_id === id).map((s) => ({ ...s.event, author_id: ME }))] } });
 const fake = createServer(async (req, res) => {
   let raw = ""; for await (const part of req) raw += part;
+  if (req.url === "/accounts") {
+    logins.push({ method: req.method, ...Object.fromEntries(new URLSearchParams(raw)) });
+    res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify(req.method === "DELETE" ? {} : { access_token: `login-${logins.length}`, refresh_token: `refresh-${logins.length}`, expires_in: 600 }));
+    return;
+  }
   const body = JSON.parse(raw || "{}"); const action = req.url.split("/").pop();
   calls.push({ action, auth: req.headers.authorization });
   let out = {};
@@ -36,7 +41,7 @@ const FAKE = `http://127.0.0.1:${fake.address().port}/`;
 const state = mkdtempSync(join(tmpdir(), "greet-smoke-"));
 const useShell = process.platform === "win32";
 const child = spawn(useShell ? "npx.cmd" : "npx", ["--yes", `wrangler@${WRANGLER}`, "dev", "--config", "greet-server/wrangler.jsonc", "--port", String(PORT), "--ip", "127.0.0.1",
-  "--compatibility-date", "2024-09-23", "--persist-to", `"${state}"`, "--var", `GREET_SECRET:${SECRET}`, "--var", `LIVECHAT_API:${FAKE}`].map((arg) => (useShell ? arg : arg.replace(/^"|"$/g, ""))),
+  "--compatibility-date", "2024-09-23", "--persist-to", `"${state}"`, "--var", `GREET_SECRET:${SECRET}`, "--var", `LIVECHAT_API:${FAKE}`, "--var", `LIVECHAT_ACCOUNTS:${FAKE}accounts`].map((arg) => (useShell ? arg : arg.replace(/^"|"$/g, ""))),
   { stdio: ["ignore", "pipe", "pipe"], shell: useShell, env: { ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false", NO_COLOR: "1" } });
 let log = ""; let exited = null;
 child.stdout.on("data", (d) => { log += d; }); child.stderr.on("data", (d) => { log += d; }); child.on("exit", (code) => { exited = code ?? 1; });
@@ -71,6 +76,15 @@ try {
   await check(calls.filter((c) => c.action === "send_event").every((c) => c.auth === "Bearer agent-login"), "it must send as the agent");
   await check((await post("/claim/lc1", { login: "me", chatId: "A", threadId: "T-A", by: "w" }, auth)).done === true, "a greeted chat must be done");
   const took = sent.map((s) => ((s.at - start) / 1000).toFixed(1));
+  // A login that renews itself: signed in with a code, renewed with the key, ended.
+  const signIn = { op: "connect", code: "c", verifier: "v", clientId: "id", redirectUri: "https://app.test/" };
+  await check((await post("/login/lc1", signIn)).status === 401, "login without the secret must be refused");
+  await check((await post("/login/lc1", { op: "purge" }, auth)).status === 400, "only the three login steps may be called");
+  const login = await post("/login/lc1", signIn, auth);
+  const renewed = await post("/login/lc1", { op: "renew", key: login.key }, auth);
+  await check(login.token === "login-1" && /^[0-9a-f]{64}$/.test(login.key) && renewed.token === "login-2" && logins[1].refresh_token === "refresh-1" && !JSON.stringify([login, renewed]).includes("refresh"), `login renewal: ${JSON.stringify([login, renewed, logins])}`);
+  await post("/login/lc1", { op: "end", key: login.key }, auth);
+  await check(logins[2]?.method === "DELETE" && (await post("/login/lc1", { op: "renew", key: login.key }, auth)).ended === true, "signing out must end the login");
   // The setup script, against the same fake: registers three webhooks, a second run changes nothing, --remove finds them.
   const NEW_SECRET = "another-secret-0123456789-0123456789-012";
   let key = SECRET;
@@ -81,5 +95,5 @@ try {
   await check(swapped.code === 0 && hooks.length === 3 && hooks.every((h) => h.secret_key === newKey), `setup script --replace: ${swapped.out}`);
   await check(![SECRET, NEW_SECRET, "the-token"].some((text) => (first.out + second.out + swapped.out).includes(text)), "the setup script must not print the key or the token");
   await check((await setup("--remove")).out.match(/removed/g)?.length === 3, "setup script --remove");
-  await finish(0, `greeting server smoke ok: greeted 2 chats after ${took.join(" and ")} s in the real runtime; setup script ok`);
+  await finish(0, `greeting server smoke ok: greeted 2 chats after ${took.join(" and ")} s in the real runtime; login renewal ok; setup script ok`);
 } catch (error) { await finish(1, error.stack || error.message); }
