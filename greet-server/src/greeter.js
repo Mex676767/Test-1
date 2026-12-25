@@ -250,7 +250,7 @@ export class AccountGreeter {
         await this.finish(key, job);
         return this.log(login, `Skipped ${chatId}: ${job.tries ? "the greeting is in the chat" : "already greeted or replied to a moment ago"}.`, "info");
       }
-      if (!core.customerWrote(chat)) {
+      if (!core.customerStarted(chat)) {
         const wait = QUIET_LOOKS_MS[job.looks];
         return wait ? this.plan(key, { ...job, looks: job.looks + 1 }, wait) : this.finish(key, job, "quiet");
       }

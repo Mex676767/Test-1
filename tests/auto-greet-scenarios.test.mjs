@@ -286,11 +286,15 @@ scenario('new customer', async (w) => { await ready(w); w.open('A'); return { A:
 scenario('returning customer', async (w) => { await ready(w); w.open('A', { stats: { chats_count: 5 } }); return { A: ['BACK', FAST] }; });
 scenario('no automatic welcome message', async (w) => { await ready(w); w.open('A', { welcome: false }); return { A: ['NEW', FAST] }; });
 for (const delay of [0.3, 3, 14, 17, 40, 120]) {
-  scenario(`customer writes ${delay} s after the chat started`, async (w) => {
-    await ready(w); w.open('A', { first: '' }); await w.run(delay * 1000); w.mark = w.now(); w.say('A', 'cust-A', 'hi'); return { A: ['NEW', FAST + 1] };
+  scenario(`welcome message only, customer writes ${delay} s later: greeted from the start of the chat`, async (w) => {
+    await ready(w); w.open('A', { first: '' }); w.at(delay * 1000, () => w.say('A', 'cust-A', 'hi')); return { A: ['NEW', FAST] };
+  });
+  scenario(`no welcome message, customer writes ${delay} s after the chat started`, async (w) => {
+    await ready(w); w.open('A', { welcome: false, first: '' }); await w.run(delay * 1000); w.mark = w.now(); w.say('A', 'cust-A', 'hi'); return { A: ['NEW', FAST + 1] };
   }, { server: delay > 60 ? 16 : 0 }); // a customer silent for over a minute is looked at every 15 s by the server
 }
-scenario('customer never writes', async (w) => { await ready(w); w.open('A', { first: '' }); return { A: null }; });
+scenario('customer never writes: greeted once all the same', async (w) => { await ready(w); w.open('A', { first: '' }); return { A: ['NEW', FAST] }; });
+scenario('customer never writes and there is no welcome message', async (w) => { await ready(w); w.open('A', { welcome: false, first: '' }); return { A: null }; });
 scenario('customer sends several messages at once', async (w) => { await ready(w); w.open('A'); for (const ms of [200, 600, 1200, 1500]) w.at(ms, () => w.say('A', 'cust-A', 'more')); return { A: ['NEW', FAST] }; });
 scenario('ten chats at once', async (w) => { await ready(w); const want = {}; for (let i = 0; i < 10; i += 1) { w.open(`C${i}`); want[`C${i}`] = ['NEW', FAST]; } return want; });
 scenario('the same customer comes back in a new conversation', async (w) => {
