@@ -158,7 +158,7 @@ test('opening an ended chat brings up the empty row, also when the recorded case
   assert.equal(open.st.THREAD.caRecordId, 'rec-done', 'a chat still open shows its newest case, as before');
 });
 
-function cardHarness({ records = [], card, confirmed = true, reply = { ok: true } }) {
+function cardHarness({ records = [], card, reply = { ok: true } }) {
   const store = storageFake();
   store.setItem('S', JSON.stringify({ T: card }));
   const st = { T: JSON.parse(JSON.stringify(card)) };
@@ -166,13 +166,13 @@ function cardHarness({ records = [], card, confirmed = true, reply = { ok: true 
   const h = helpers();
   Object.assign(h.context, {
     Date, Map, Set, Math, Error, Boolean, String, state: st, STATE_STORAGE_KEY: 'S', localStorage: store, selectedAgent: 'Me', currentLiveChatAccount: 'lc1', previewMode: false,
-    addingCaseFor: new Set(), recordSubmitInFlight: new Map(), activeChats: [], staleRecords: [], confirm: () => confirmed, saveState() {}, renderChats() {}, renderNeedsAttentionPanel() {}, logDiagnostic() {}, fetchStaleRecords() {},
+    addingCaseFor: new Set(), recordSubmitInFlight: new Map(), activeChats: [], staleRecords: [], confirm: () => false, escapeHtml: String, saveState() {}, renderChats() {}, renderNeedsAttentionPanel() {}, logDiagnostic() {}, fetchStaleRecords() {},
     resetHalloweenInput() {}, claimedProgramsFromSavedCase: () => ({}), setStatus: (text, kind) => calls.status.push([kind, text]),
     fetch: async (url, options) => { calls.posts.push([url, JSON.parse(options.body)]); return { json: async () => (url === '/lark-chat-records' ? { ok: true, records } : reply) }; },
   });
   const block = (name) => app.match(new RegExp('const ' + name + ' = \\[[\\s\\S]*?\\n\\];'))[0];
-  vm.runInContext([block('CASE_CONTENT_KEYS'), constLine('CASE_FEEDBACK_KEYS'), block('CASE_KEYS'), constLine('emptyCaseAskedAt'),
-    ...['epochToDateInput', 'caseFromLarkRow', 'caseContentJson', 'markCaseRecorded', 'isCaseDirty', 'snapshotCase', 'loadCaseInto', 'isEmptyRow', 'openEmptyCase', 'forgetRemovedRow', 'removeStaleRecord', 'ownsCaseRecord', 'canDeleteCase', 'deleteCaseFlow', 'caseAmountText', 'caseSummaryText', 'renderCasesBar'].map(fn)].join(NEWLINE), h.context);
+  vm.runInContext([block('CASE_CONTENT_KEYS'), constLine('CASE_FEEDBACK_KEYS'), block('CASE_KEYS'), constLine('emptyCaseAskedAt'), 'let removalAsked = "";',
+    ...['epochToDateInput', 'caseFromLarkRow', 'caseContentJson', 'markCaseRecorded', 'isCaseDirty', 'snapshotCase', 'loadCaseInto', 'isEmptyRow', 'openEmptyCase', 'forgetRemovedRow', 'askRemoval', 'removalButtons', 'removeStaleRecord', 'ownsCaseRecord', 'canDeleteCase', 'deleteCaseFlow', 'caseAmountText', 'caseSummaryText', 'renderCasesBar'].map(fn)].join(NEWLINE), h.context);
   return { st, calls, store, run: h.run };
 }
 const recordedCard = { username: 'u1', brand: 'EZ', caseNo: 1, caRecordId: 'rec-done', inquiry: ['PG Maintenance'], status: 'Solved', logged: true, chatOpen: false, claimedPrograms: {}, logs: [] };
@@ -214,9 +214,15 @@ test('Remove asks first, deletes the row, and the card no longer points at it: b
   await refused.run("removeStaleRecord('rec-empty', null)");
   assert.equal(refused.st.T.caRecordId, 'rec-empty');
   assert.match(refused.calls.status[0][1], /Couldn't remove record: already been filled in/);
-  const cancelled = cardHarness({ card: emptyCard, confirmed: false });
-  await cancelled.run("removeStaleRecord('rec-empty', null)");
-  assert.deepEqual(cancelled.calls.posts, []);
+  const asked = cardHarness({ card: emptyCard });
+  assert.match(asked.run("renderCasesBar('T')"), /data-action="deleteCase"/);
+  asked.run("askRemoval('rec-empty')");
+  assert.match(asked.run("renderCasesBar('T')"), /Delete from Lark\?[\s\S]*confirmRemoval[\s\S]*data-record="rec-empty"[\s\S]*cancelRemoval/);
+  assert.doesNotMatch(asked.run("renderCasesBar('T')"), /data-action="deleteCase"/);
+  asked.run("askRemoval('')");
+  assert.match(asked.run("renderCasesBar('T')"), /data-action="deleteCase"/);
+  assert.deepEqual(asked.calls.posts, [], 'asking and cancelling delete nothing');
+  assert.doesNotMatch(app.match(/async function removeStaleRecord[\s\S]*?\n\}/)[0], /confirm\(/, 'the browser confirm window is not used: a silenced one made Remove do nothing');
 });
 
 test('a case opened by accident with "Log another" can be deleted: its row goes, the case before it comes back', async () => {

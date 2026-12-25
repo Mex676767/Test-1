@@ -4,7 +4,7 @@ import { clearExclusion } from "./_lib/exclusions.js";
 import { handler as unknownTick } from "./unknown-tick.js";
 import { adapt } from "./_lib/adapt.js";
 import {
-  searchRecords, createRecord, toDisplay, getFieldOptionMap, findOldestClaimableRow, expiryEpoch, malaysiaMidnight, runWithRequestStart, noteCounter,
+  searchRecords, createRecord, getRecord, toDisplay, getFieldOptionMap, findOldestClaimableRow, expiryEpoch, malaysiaMidnight, runWithRequestStart, noteCounter,
   TABLE_CUSTOMER_APPROACHING, TABLE_REDEEM_CODE, TABLE_PNL,
   TABLE_GRACE_PERIOD, TABLE_TOP_PNL_NIGHT, TABLE_LTV_DAY, TABLE_RISK_PLAYER,
   TABLE_SPECIAL_RELOAD, TABLE_VIP_BOOSTER,
@@ -126,6 +126,9 @@ export function blankCaseIn(rows, agent, username, brand, link) {
     .sort((a, b) => (a.createdAt - b.createdAt) || a.recordId.localeCompare(b.recordId));
   return matches.length ? matches[0].recordId : null;
 }
+// Look up pressed again on a case the widget has already recorded: that row is kept, and no empty row is made next to it.
+const isRecordedCase = (row, recordId, agent, username, brand) => row.recordId === recordId && row.agent === agent
+  && row.username.toLowerCase() === username && row.brand.toUpperCase() === brand.toUpperCase();
 const SHARED_CASE_ROWS_WAIT_MS = 6_000;
 
 // Lark refuses new rows when the table has reached its record limit (code text RecordExceedLimit).
@@ -156,7 +159,7 @@ async function lookupWithDeadline(event) {
 async function lookupHandler(event, hardEnd) {
   try {
     const lookupBody = JSON.parse(event.body || "{}");
-    const { username, brand, picName, previousRecordId, link, preview, chatAccess } = lookupBody;
+    const { username, brand, picName, previousRecordId, recordedRecordId, link, preview, chatAccess } = lookupBody;
     if (!username || !brand) {
       return { statusCode: 400, body: JSON.stringify({ ok: false, error: "username and brand are required" }) };
     }
@@ -267,12 +270,13 @@ async function lookupHandler(event, hardEnd) {
     const caseGraceMs = Number(event.env?.LOOKUP_CASE_GRACE_MS) || 6_000;
     const caseBudgetMs = () => Math.max(caseMinMs, Math.min(CASE_SEARCH_TIMEOUT_MS, startedAt + lookupBudgetMs - Date.now()));
     const wantCase = !preview && !!chatLink;
+    const readCase = wantCase || (!preview && !!recordedRecordId);
     const otherBrandsTaskP = optionalLookup("Other-brand check", async () => {
       // The same search also lists today's claims for the free-bonus daily limit and finds this chat's blank case row
       // (no extra Lark call for either).
       const caUsernameOnly = await search(TABLE_CUSTOMER_APPROACHING, [
         { field_name: F.username, operator: "is", value: [uname] },
-      ], undefined, { fieldNames: wantCase ? [F.brand, F.inquiry, F.status, F.username, F.agentName, "link"] : [F.brand, F.inquiry, F.status], automaticFields: true });
+      ], undefined, { fieldNames: readCase ? [F.brand, F.inquiry, F.status, F.username, F.agentName, "link"] : [F.brand, F.inquiry, F.status], automaticFields: true });
       return {
         rows: caUsernameOnly,
         otherBrands: [...new Set(
@@ -305,7 +309,7 @@ async function lookupHandler(event, hardEnd) {
       if (access.readOnly) return { recordId: null, created: false };
       let recordId = null;
       let searched = false;
-      if (wantCase) {
+      if (readCase) {
         // Normally the player's rows are already on their way; only a failed or very slow read falls back to its own search.
         let sharedTimer;
         const shared = await Promise.race([
@@ -313,8 +317,12 @@ async function lookupHandler(event, hardEnd) {
           new Promise((resolve) => { sharedTimer = setTimeout(() => resolve(null), SHARED_CASE_ROWS_WAIT_MS); }),
         ]).finally(() => clearTimeout(sharedTimer));
         if (shared && !shared.error && Array.isArray(shared.value?.rows)) {
-          recordId = blankCaseIn(shared.value.rows, agentVal, uname, brandVal, chatLink);
+          const recorded = recordedRecordId && shared.value.rows.map(summarizeRow).find((row) => isRecordedCase(row, recordedRecordId, agentVal, uname, brandVal));
+          recordId = recorded ? recorded.recordId : blankCaseIn(shared.value.rows, agentVal, uname, brandVal, chatLink);
           searched = true;
+        } else if (recordedRecordId) {
+          const row = summarizeRow(await getRecord(TABLE_CUSTOMER_APPROACHING, recordedRecordId));
+          if (isRecordedCase({ ...row, recordId: recordedRecordId }, recordedRecordId, agentVal, uname, brandVal)) return { recordId: recordedRecordId, created: false };
         }
       }
       if (wantCase && !searched) {
