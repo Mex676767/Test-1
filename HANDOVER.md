@@ -190,7 +190,7 @@ Worker **rtn-auto-greet** (`greet-server/`), one Durable Object per LiveChat acc
 **Check:** `<address>/health` shows, per account, how many agents are covered and how long ago LiveChat last reported something. Log lines "Sent by the server after 2.x s" in the Auto FRT panel.
 **Switch off:** `node scripts/register-greet-webhooks.mjs --remove` for each account; the widgets notice within about 15 minutes and greet by themselves again, still asking the server first. Then remove `GREET_SERVER_URL` and redeploy. Do not remove the setting first: the server would go on greeting next to the widgets.
 **Change GREET_SECRET:** the stored logins become unreadable (they come back as widgets reload their settings), so change it at a quiet time: the server (`npx wrangler secret put GREET_SECRET --name rtn-auto-greet`), then `node scripts/register-greet-webhooks.mjs --replace` for each account, then the setting on every widget server and a redeploy.
-**Limits:** a login lasts 8 h, so an agent must have connected LiveChat that day. A customer who first writes more than a minute after the chat opened is greeted up to about 15 s later. If a webhook is lost, the widget greets the chat after 20 to 50 s, if it is open.
+**Limits:** a login lasts 8 h, so an agent must have connected LiveChat that day. A chat that begins with LiveChat's welcome message is greeted from its start, also before the customer writes (first response time counts from the start of the chat, 25/12/2026). Without a welcome message the greeting waits for the customer, and one who first writes more than a minute after the chat opened is greeted up to about 15 s later. If a webhook is lost, the widget greets the chat after 20 to 50 s, if it is open.
 
 ## 11b. LiveChat logins that renew themselves
 

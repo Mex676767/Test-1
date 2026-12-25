@@ -263,6 +263,13 @@
     return events.some((event) => event?.type !== "system_message" && customerIds.has(lower(event?.author_id)));
   }
 
+  // First response time counts from the start of the chat, not from the customer's first message: a chat that begins with
+  // LiveChat's automatic welcome message was started by the customer and is greeted at once, also before they write.
+  function customerStarted(chat) {
+    const first = (Array.isArray(chat?.thread?.events) ? chat.thread.events : []).find((event) => event?.type !== "system_message");
+    return isWelcomeMessage(first) || customerWrote(chat);
+  }
+
   function normalizeSettings(raw) {
     const value = raw && typeof raw === "object" ? raw : {};
     return {
@@ -664,7 +671,7 @@
         let chat;
         try { chat = await api(token, "get_chat", { chat_id: chatId, thread_id: threadId }); } finally { await pause; }
         if (!keepClaim(threadId)) return "claimed-elsewhere";
-        if (!customerWrote(chat) && heard.delete(threadId)) chat = await api(token, "get_chat", { chat_id: chatId, thread_id: threadId });
+        if (!customerStarted(chat) && heard.delete(threadId)) chat = await api(token, "get_chat", { chat_id: chatId, thread_id: threadId });
         if (chat?.thread?.active === false) { settled.set(threadId, "closed"); return "closed"; }
         if (leftChat(chat, myIds)) return "left";
         if (openedByAgent(chat)) {
@@ -678,7 +685,7 @@
           log(`Skipped ${chatId}: you already replied in this chat.`, "info");
           return "answered";
         }
-        if (!customerWrote(chat)) {
+        if (!customerStarted(chat)) {
           // Not final: the customer's first message may simply not be in yet. tick() decides when to look again.
           // Right after the chat started that is every second: the message may have come in during this very read.
           if (!quiet.has(threadId)) quiet.set(threadId, now());
@@ -1289,7 +1296,7 @@
 
   // ---- boot ----
 
-  const exported = { classifyCustomer, pickMessage, pickCandidates, threadAnswered, normalizeSettings, greetIdFor, createAutoGreeter, createWorkerTimer, customerWrote, openedByAgent, isWelcomeMessage, arrivedAtFromChat, classifyArrival, transferReply, leftChat, hasMessage, SEND_STAGGER_MS, SEND_DELAY_MS, QUIET_RECHECK_MS, settingsCardHtml, bindSettingsCard, mountButton, openPanel, POLL_MS };
+  const exported = { classifyCustomer, pickMessage, pickCandidates, threadAnswered, normalizeSettings, greetIdFor, createAutoGreeter, createWorkerTimer, customerWrote, customerStarted, openedByAgent, isWelcomeMessage, arrivedAtFromChat, classifyArrival, transferReply, leftChat, hasMessage, SEND_STAGGER_MS, SEND_DELAY_MS, QUIET_RECHECK_MS, settingsCardHtml, bindSettingsCard, mountButton, openPanel, POLL_MS };
   root.AutoGreetCore = exported;
 
   if (root.__AUTO_GREET_NO_BOOT || typeof root.document === "undefined" || typeof root.fetch !== "function") return;

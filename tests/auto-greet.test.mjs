@@ -444,14 +444,14 @@ test('openedByAgent: decided by the first real entry of the conversation', () =>
   assert.equal(core.openedByAgent(null), false);
 });
 
-test('only the welcome message so far (customer has not written): it waits, then greets when the customer writes', async () => {
+test('only the welcome message so far (customer has not written): greeted at once, and not again when the customer writes', async () => {
   let wrote = false;
   const welcome = { type: 'message', author_id: ME, text: 'Welcome!', created_at: at(300), properties: { lc2: { welcome_message: true }, chats: { welcome_message_source: 'welcome_phrase' } } };
   const h = harness({ settings: { enabled: true, messageNew: 'Hi' }, chats: () => [summary({ lastMessageBy: wrote ? 'cust-1' : ME })],
     chatDetail: (body) => chatWith(wrote ? [welcome, { type: 'message', author_id: 'cust-1', text: 'hello' }] : [welcome])(body) });
-  assert.deepEqual([...await h.greeter.tick()], ['agent-opened']);
-  wrote = true;
   assert.deepEqual([...await h.greeter.tick()], ['greeted']);
+  wrote = true;
+  assert.deepEqual([...await h.greeter.tick()], []);
 });
 
 test('switched on, it connects with the organisation id, logs in as away with the agent token, and then stops asking every second', async () => {
