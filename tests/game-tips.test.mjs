@@ -105,9 +105,9 @@ test('every game type has at least 15 different tips in each language', () => {
   }
 });
 
-test('QA rules: every tip is one sentence, and no line has luck talk', () => {
+test('QA rules: every tip is one or two sentences (v3 tips, 25 Dec 2026), and no line has luck talk', () => {
   for (const lang of ['en', 'ms', 'zh']) {
-    for (const type of Object.keys(GT_TYPES)) for (const t of data.tips[lang][type]) assert.equal(gtSentences(t, lang).length, 1, `${lang} ${type}: ${t}`);
+    for (const type of Object.keys(GT_TYPES)) for (const t of data.tips[lang][type]) assert.ok(gtSentences(t, lang).length <= 2, `${lang} ${type}: ${t}`);
     for (const list of Object.values(data.parts[lang])) for (const s of [].concat(list)) assert.doesNotMatch(s, /\bluck|rezeki|好运|运气|转运/i, s);
   }
 });
