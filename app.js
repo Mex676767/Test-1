@@ -948,7 +948,7 @@ function accountsLastUsedFirst(clients) {
 async function liveChatCodeProof() {
   const text = (data) => btoa(String.fromCharCode(...data)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   const verifier = text(crypto.getRandomValues(new Uint8Array(48)));
-  return { verifier, challenge: text(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)))), refused: false };
+  return { verifier, challenge: text(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)))), refused: false, closedFor: [] };
 }
 async function useLiveChatCode(accountKey, code, verifier) {
   let data = null;
@@ -984,6 +984,8 @@ function connectLiveChatLogin(clients, redirectUri, onProgress, proof = null) {
         stopWatching();
         setTimeout(() => {
           if (done || state !== pendingState) return;
+          // LiveChat shows some refusals on its own page and never answers: this account is asked the normal way next time.
+          if (byCode) proof.closedFor.push(pendingClient.key);
           if (advance()) return;
           if (byCode) proof.refused = true;
           finish(reject, new Error("The LiveChat login window was closed before the login finished."));
@@ -995,11 +997,11 @@ function connectLiveChatLogin(clients, redirectUri, onProgress, proof = null) {
       pendingClient = ordered[index] || null;
       if (!pendingClient) return false;
       pendingState = crypto.randomUUID();
-      onProgress(index ? "Checking your other LiveChat workspace…" : "Complete the login in the new window…");
-      byCode = Boolean(proof && !proof.refused);
+      onProgress(`${index ? "Checking your other LiveChat workspace…" : "Complete the login in the new window…"} If it shows an error, close that window.`);
+      byCode = Boolean(proof && !proof.refused && !proof.closedFor.includes(pendingClient.key));
       const url = new URL("https://accounts.livechat.com/");
       url.search = new URLSearchParams({ response_type: byCode ? "code" : "token", client_id: pendingClient.clientId, redirect_uri: redirectUri, state: pendingState, prompt: "consent",
-        ...(byCode ? { code_challenge: proof.challenge, code_challenge_method: "s256" } : {}) }).toString();
+        ...(byCode ? { code_challenge: proof.challenge, code_challenge_method: "S256" } : {}) }).toString();
       popup = window.open(url, "livechat-agent-oauth", "popup=yes,width=560,height=720");
       if (popup) watch(pendingState);
       return Boolean(popup);
