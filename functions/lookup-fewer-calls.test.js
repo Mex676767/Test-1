@@ -132,3 +132,34 @@ test("a preview lookup reads only the three columns it needs and creates nothing
     assert.equal(calls.creates.length + calls.puts.length + calls.blankSearches, 0);
   });
 });
+
+const recordedRow = (id, change = {}) => { const row = blankRow(id); Object.assign(row.fields, { Inquiry: ["Deposit"], Status: "Solved" }, change); return row; };
+
+test("a recorded case looked up again keeps its row: no new row, also when an empty row or no chat link is around", async () => {
+  for (const [playerRows, extra] of [[[recordedRow("rec-done")], {}], [[blankRow("rec-empty"), recordedRow("rec-done")], {}], [[recordedRow("rec-done")], { link: "" }]]) {
+    await withLark({ playerRows }, async (calls) => {
+      const body = JSON.parse((await lookup({ recordedRecordId: "rec-done", ...extra })).body);
+      assert.equal(body.caRecordId, "rec-done");
+      assert.equal(calls.creates.length, 0);
+      assert.ok(calls.puts.every((put) => put.id === "rec-done" && !("Inquiry" in put.fields) && !("Status" in put.fields)), "what was recorded is not touched");
+    });
+  }
+});
+
+test("another player, brand or agent than the recorded case gets a new row, and so does a lookup that names no recorded case (Log another)", async () => {
+  for (const [playerRows, extra] of [[[], { recordedRecordId: "rec-done" }], [[recordedRow("rec-done", { Brand: "MY" })], { recordedRecordId: "rec-done" }],
+    [[recordedRow("rec-done", { "Agent Name": "Agent B" })], { recordedRecordId: "rec-done" }], [[recordedRow("rec-done")], {}]]) {
+    await withLark({ playerRows }, async (calls) => {
+      assert.equal(JSON.parse((await lookup(extra)).body).caRecordId, "rec-created");
+      assert.equal(calls.creates.length, 1);
+    });
+  }
+});
+
+test("when the player's rows cannot be read, the recorded row itself is checked instead of making a new one", async () => {
+  const failed = () => new Response(JSON.stringify({ code: 1254000, msg: "bad request" }), { status: 400 });
+  await withLark({ playerRead: failed, getFields: recordedRow("x").fields }, async (calls) => {
+    assert.equal(JSON.parse((await lookup({ recordedRecordId: "rec-done" })).body).caRecordId, "rec-done");
+    assert.equal(calls.creates.length, 0);
+  });
+});

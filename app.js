@@ -1484,11 +1484,11 @@ function waitBeforeLookupRetry(signal) {
   });
 }
 
-async function fetchBonusRow(username, brand, link, telegram, picName, previousRecordId, signal, forceVip = false) {
+async function fetchBonusRow(username, brand, link, telegram, picName, previousRecordId, signal, forceVip = false, recordedRecordId = null) {
   const chatAccess = previewMode ? undefined : { accountKey: currentLiveChatAccount, agentToken: liveChatAgentTokens()[currentLiveChatAccount] || "" };
   // forceVip false: this widget removes the row of a confirmed no-match (setUnknown). True: the row is kept ("Force lookup").
   // Widgets that have not been refreshed send nothing, and the server keeps their rows as before.
-  const body = JSON.stringify({ username, brand, link, telegram, picName, previousRecordId, preview: previewMode, chatAccess, forceVip: !!forceVip });
+  const body = JSON.stringify({ username, brand, link, telegram, picName, previousRecordId, preview: previewMode, chatAccess, forceVip: !!forceVip, ...(recordedRecordId ? { recordedRecordId } : {}) });
   const canSafelyRetry = previewMode || !!String(link || "").trim();
   for (let attempt = 0; attempt < 2; attempt++) {
     let res;
@@ -1850,6 +1850,24 @@ function releaseLookupLock(chatId) {
   } catch (_) { }
 }
 
+// A lookup made a new row in a chat whose card holds a recorded case (another username or brand was looked up): the
+// recorded case moves to "Cases in this chat", and the card is a new case that is not recorded yet.
+function parkRecordedCase(s) {
+  if (s.caRecordId && (s.inquiry || []).length && s.status) {
+    s.caseNo = s.caseNo || 1;
+    s.logs = [...(s.logs || []), snapshotCase(s)];
+    s.caseNo = Math.max(...s.logs.map((c) => c.caseNo || 0)) + 1;
+  }
+  s.inquiry = [];
+  s.status = "";
+  s.dob = "";
+  s.caseFeedback = ""; s.stillDeposited = ""; s.feedbackNote = ""; s.feedbackTouched = false;
+  s.claimTickets = {};
+  s.logged = false;
+  s.loggedSnapshot = "";
+  s.attentionIgnored = false;
+}
+
 async function runLookup(chatId, { username, brand, telegramNow = false, link = "", previousRecordId = null, forcing = false, resumed = false, btn = null }) {
   const s = state[chatId];
   if (!s || s.lookupInFlight) return;
@@ -1868,6 +1886,8 @@ async function runLookup(chatId, { username, brand, telegramNow = false, link = 
   s.lookupLoginRequired = false;
   s.lookupReadOnlyReason = "Checking your role in this chat…";
   s.lookupMessage = null;
+  // Sent so that looking up a recorded case again only refreshes its bonuses.
+  const recordedRecordId = s.logged && s.caRecordId && ownsCaseRecord(s) && (s.inquiry || []).length && s.status ? s.caRecordId : null;
   s.pendingLookup = { username, brand, link, telegram: !!telegramNow, previousRecordId, forcing: !!forcing, agent: selectedAgent, startedAt: Date.now(), resumed: !!resumed };
   takeLookupLock(chatId);
   const lockBeat = setInterval(() => takeLookupLock(chatId), LOOKUP_LOCK_BEAT_MS);
@@ -1887,7 +1907,11 @@ async function runLookup(chatId, { username, brand, telegramNow = false, link = 
     // A row removal still running for this chat must finish first, or it could delete the row this lookup is about to reuse.
     const tickPending = unknownTickQueue.get(chatId);
     if (tickPending) await Promise.race([tickPending, new Promise((resolve) => { setTimeout(resolve, 10000); controller.signal.addEventListener("abort", resolve); })]);
-    const { row, otherBrands, lookupWarnings, caRecordId, caseRowError, caseTableFull, notVip, readOnly, readOnlyReason, loginRequired, training } = await fetchBonusRow(username, brand, link, telegramNow, selectedAgent, previousRecordId, controller.signal, forceVip);
+    const { row, otherBrands, lookupWarnings, caRecordId, caseRowError, caseTableFull, notVip, readOnly, readOnlyReason, loginRequired, training } = await fetchBonusRow(username, brand, link, telegramNow, selectedAgent, previousRecordId, controller.signal, forceVip, recordedRecordId);
+    // Same recorded case (or its row could not be checked just now): what was recorded stays on the card as it is.
+    const keepRecorded = !!recordedRecordId && !readOnly && (caRecordId === recordedRecordId || !caRecordId || !!training);
+    const newCase = !previewMode && !readOnly && !keepRecorded && s.logged && caRecordId !== s.caRecordId;
+    if (newCase) parkRecordedCase(s);
     s.training = !!training;
     if (training) fillTrainingConfiguredBonuses(row);
     s.lookupReadOnly = !!readOnly;
@@ -1897,27 +1921,30 @@ async function runLookup(chatId, { username, brand, telegramNow = false, link = 
     needFullRender = true;
     s.caLinkSaved = !readOnly && !!link;
     s.matchedRow = row;
-    if (row?.pnlBirthday && !s.dob) s.dob = row.pnlBirthday;
+    if (row?.pnlBirthday && !s.dob && !keepRecorded) s.dob = row.pnlBirthday;
     s.otherBrandMatches = otherBrands;
-    if (!readOnly) s.caRecordId = caRecordId;
+    if (!readOnly && !keepRecorded) s.caRecordId = caRecordId;
     s.caseTableFull = !!caseTableFull;
     if (!readOnly) s.caOwner = selectedAgent;
-    s.claimedPrograms = {};
-    s.vs96FeedbackQuery1 = "";
-    s.vs96FeedbackQuery2 = "";
-    s.riskReloadAmount = ""; s.reloadDeposits = {}; s.doubleBonusAck = ""; s.birthdayCheck = null; resetHalloweenInput(s);
-    s.gracePeriodActivated = false;
-    s.graceDepositAmount = "";
-    s.releasedBonusAmount = "";
-    s.releasedAmountRaw = "";
-    s.claimSecret = false;
-    s.claimSecretManual = false;
+    if (!keepRecorded) {
+      s.claimedPrograms = {};
+      s.vs96FeedbackQuery1 = "";
+      s.vs96FeedbackQuery2 = "";
+      s.riskReloadAmount = ""; s.reloadDeposits = {}; s.doubleBonusAck = ""; s.birthdayCheck = null; resetHalloweenInput(s);
+      s.gracePeriodActivated = false;
+      s.graceDepositAmount = "";
+      s.releasedBonusAmount = "";
+      s.releasedAmountRaw = "";
+      s.claimSecret = false;
+      s.claimSecretManual = false;
+    }
+    if (newCase && s.chatOpen && isFocusedChat(chatId)) startChatStatusPolling(chatId);
     const sameForced = !!s.forcedVipFor && s.forcedVipFor.toLowerCase() === username.toLowerCase();
     if (isFocusedChat(chatId)) {
       if (caseTableFull) showChatToast("⚠ Looked up, but the Customer Approaching table is full: this chat cannot be recorded. Tell your admin.", "warn");
       else showChatToast(`✓ Looked up "${username}" — ${brand}`, "info");
     }
-    if (notVip && !forcing && !sameForced) {
+    if (notVip && !forcing && !sameForced && !keepRecorded) {
       s.notVipResult = true;
       s.forcedVipFor = "";
       // Non-VVIP chats are not stored in Customer Approaching: the auto-tick removes the fresh row and writes a KV exclusion.
@@ -3382,7 +3409,7 @@ function renderCasesBar(chatId) {
     <div class="case-row current">
       <span class="case-tag">Case ${s.caseNo || 1} · open</span>
       <span class="case-summary">${caseSummaryText(s)}</span>
-      ${canDeleteCase(s) ? `<button type="button" class="case-edit-btn case-delete-btn" data-action="deleteCase" data-chat="${chatId}" ${busy ? "disabled" : ""} title="Opened by accident: delete this case and go back to the one before">Delete</button>` : ""}
+      ${canDeleteCase(s) ? removalButtons(s.caRecordId, "case-edit-btn") || `<button type="button" class="case-edit-btn case-delete-btn" data-action="deleteCase" data-chat="${chatId}" ${busy ? "disabled" : ""} title="Opened by accident: delete this case and go back to the one before">Delete</button>` : ""}
     </div>` : "";
   return `
     <div class="cases-bar">
@@ -3471,7 +3498,7 @@ async function deleteCaseFlow(chatId) {
   if (previewMode || !canDeleteCase(s) || addingCaseFor.has(chatId) || s.lookupInFlight || recordSubmitInFlight.has(chatId)) return;
   addingCaseFor.add(chatId);
   try {
-    await removeStaleRecord(s.caRecordId, null, `Delete case ${s.caseNo || 1} of ${s.username}?\n\nIt is not recorded yet. Its empty row is deleted from Lark, and the other cases in this chat stay.`);
+    await removeStaleRecord(s.caRecordId, null);
   } finally {
     addingCaseFor.delete(chatId);
     renderChats(activeChats);
@@ -7483,7 +7510,7 @@ chatListEl.addEventListener("click", async (e) => {
 
   try {
 
-  if (s?.lookupReadOnly && ["claim", "unclaim", "submit", "saveCase", "addCase", "editCase", "deleteCase", "saveNote", "editPlayerName", "savePlayerName", "birthdayCheck", "birthdayRemovePicture", "reactivateGracePeriod", "toggleRiskInformed"].includes(btn.dataset.action)) {
+  if (s?.lookupReadOnly && ["claim", "unclaim", "submit", "saveCase", "addCase", "editCase", "deleteCase", "confirmRemoval", "saveNote", "editPlayerName", "savePlayerName", "birthdayCheck", "birthdayRemovePicture", "reactivateGracePeriod", "toggleRiskInformed"].includes(btn.dataset.action)) {
     setStatus("This chat is read-only. Look up again after the customer replies and you're handling the chat to make changes.", "info");
     return;
   }
@@ -8185,9 +8212,9 @@ chatListEl.addEventListener("click", async (e) => {
     await addCaseFlow(chatId);
   }
 
-  if (btn.dataset.action === "deleteCase") {
-    await deleteCaseFlow(chatId);
-  }
+  if (btn.dataset.action === "deleteCase" && canDeleteCase(s)) askRemoval(s.caRecordId);
+  if (btn.dataset.action === "cancelRemoval") askRemoval("");
+  if (btn.dataset.action === "confirmRemoval" && btn.dataset.record === s?.caRecordId) await deleteCaseFlow(chatId);
 
   if (btn.dataset.action === "editCase") {
     await editCaseFlow(chatId, Number(btn.dataset.case));
@@ -10047,13 +10074,25 @@ function forgetRemovedRow(recordId) {
   for (const s of Object.values(state)) if (s && s.caRecordId === recordId) drop(s);
 }
 
-async function removeStaleRecord(recordId, btn, question = "") {
+// Asked inside the widget: a browser can silence its own confirm window, and then a click would do nothing at all.
+let removalAsked = "";
+function askRemoval(recordId) {
+  removalAsked = recordId;
+  renderChats(activeChats);
+  renderNeedsAttentionPanel();
+}
+function removalButtons(recordId, className) {
+  if (removalAsked !== recordId) return "";
+  return `<span class="removal-ask">Delete from Lark?</span>
+    <button type="button" class="${className} removal-yes" data-action="confirmRemoval" data-record="${escapeHtml(recordId)}">Yes, delete</button>
+    <button type="button" class="${className}" data-action="cancelRemoval">No</button>`;
+}
+
+async function removeStaleRecord(recordId, btn) {
+  if (removalAsked === recordId) removalAsked = "";
   const rec = staleRecords.find((r) => r.recordId === recordId);
   const local = rec || Object.values(state).find((s) => s && s.caRecordId === recordId);
   const label = local ? `${local.username} (${local.brand})` : "this record";
-  if (!confirm(question || `Delete the empty Lark record for ${label}?
-
-Only do this if it is not a valid case to log. It cannot be undone.`)) return;
   if (btn) btn.disabled = true;
   try {
     const res = await fetch("/lark-stale-records", {
@@ -10128,7 +10167,7 @@ function renderNeedsAttentionPanel() {
       <div class="na-item-actions">
         ${c.chatUrl ? `<a class="na-item-link" href="${c.chatUrl}" target="_blank">Open ↗</a>` : ""}
         ${c.removable
-          ? `<button type="button" class="na-item-ignore" data-action="removeStale" data-record="${escapeHtml(c.recordId)}" title="Not a valid case: delete this empty row from Lark">Remove</button>`
+          ? removalButtons(c.recordId, "na-item-ignore") || `<button type="button" class="na-item-ignore" data-action="removeStale" data-record="${escapeHtml(c.recordId)}" title="Not a valid case: delete this empty row from Lark">Remove</button>`
           : `<button type="button" class="na-item-ignore" data-action="ignoreAttention" data-chat="${c.chatId}" title="Stop showing this chat here">Ignore</button>`}
       </div>
     </div>
@@ -10138,7 +10177,7 @@ function renderNeedsAttentionPanel() {
       <div class="na-item-reason">${r.chatEnded ? "Chat ended" : "Not finished"}${r.accountKey ? "" : " · account unknown"} — no Inquiry/Status in Lark (looked up ${formatAge(now - r.createdAt)})</div>
       <div class="na-item-actions">
         ${r.chatUrl ? `<a class="na-item-link" href="${escapeHtml(r.chatUrl)}" target="_blank">Open ↗</a>` : ""}
-        <button type="button" class="na-item-ignore" data-action="removeStale" data-record="${escapeHtml(r.recordId)}" title="Not a valid case: delete this empty row from Lark">Remove</button>
+        ${removalButtons(r.recordId, "na-item-ignore") || `<button type="button" class="na-item-ignore" data-action="removeStale" data-record="${escapeHtml(r.recordId)}" title="Not a valid case: delete this empty row from Lark">Remove</button>`}
       </div>
     </div>
   `).join("") + unrecordedShown.map((c) => `
@@ -10165,7 +10204,10 @@ function renderNeedsAttentionPanel() {
 
 document.getElementById("needsAttentionList").addEventListener("click", (e) => {
   const staleBtn = e.target.closest("button[data-action='removeStale']");
-  if (staleBtn) { removeStaleRecord(staleBtn.dataset.record, staleBtn); return; }
+  if (staleBtn) { askRemoval(staleBtn.dataset.record); return; }
+  const removalBtn = e.target.closest("button[data-action='confirmRemoval']");
+  if (removalBtn) { removeStaleRecord(removalBtn.dataset.record, removalBtn); return; }
+  if (e.target.closest("button[data-action='cancelRemoval']")) { askRemoval(""); return; }
   if (e.target.closest("button[data-action='ignoreAllUnrecorded']")) { ignoreAllUnrecorded(); return; }
   const unrecordedBtn = e.target.closest("button[data-action='ignoreUnrecorded']");
   if (unrecordedBtn) { resolveUnrecorded(unrecordedBtn.dataset.thread, "Ignored"); return; }

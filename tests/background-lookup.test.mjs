@@ -26,7 +26,8 @@ function widget({ persisted = {}, agent = 'Agent A', focus = null, storage, cloc
     showChatToast: (text, kind) => calls.toast.push({ text, kind }),
     logDiagnostic: (text, kind) => calls.diag.push({ text, kind }),
     renderChats: () => { calls.render++; }, scheduleNeedsAttentionRefresh: () => {}, saveState: () => { const copy = JSON.parse(JSON.stringify(state)); for (const s of Object.values(copy)) { delete s.lookupInFlight; delete s.unclaimInFlight; } widgetSaved.set(instance, copy); },
-    setUnknown: (chatId, value) => { state[chatId].isUnknown = value; },
+    setUnknown: (chatId, value) => { state[chatId].isUnknown = value; }, startChatStatusPolling: () => {}, ownsCaseRecord: (s) => !s.caOwner || s.caOwner === agent,
+    snapshotCase: (s) => JSON.parse(JSON.stringify({ caseNo: s.caseNo, caRecordId: s.caRecordId, inquiry: s.inquiry, status: s.status, logged: s.logged })),
     chatListEl: { querySelectorAll: () => [] }, renderPlayerInfo: () => '', renderTickets: () => '', renderAutoFields: () => '', resetHalloweenInput: () => {},
     escapeHtml: (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]),
     fetchBonusRow: (...args) => { calls.fetch.push(args); return fetchBonusRow ? fetchBonusRow(...args) : Promise.resolve(okResult()); },
@@ -277,4 +278,34 @@ test('the Look up button, boot and agent selection are wired to the new code; Ca
   assert.match(app, /btn\.dataset\.action === "cancelLookup"[\s\S]*?lookupControllers\.get\(chatId\)[\s\S]*?controller\.abort\(\)/, 'per-chat Cancel still aborts that chat\'s controller');
   assert.match(app, /Object\.values\(state\)\.some\(s => s\?\.lookupInFlight \|\| s\?\.unclaimInFlight\)/, 'the update reload still waits for a running lookup');
   assert.ok(!/s\.lookupInFlight = true;[\s\S]{0,200}showChatToast\(`✓ Looked up/.test(app.slice(app.indexOf('function applyProfile'))), 'no leftover inline lookup body in the click handler');
+});
+
+const recorded = (extra = {}) => chat({ username: 'alice', logged: true, caRecordId: 'rec-done', inquiry: ['TOP P&L'], status: 'Given', releasedAmountRaw: 'RM50', claimedPrograms: { topPnl: true }, dob: '', logs: [], ...extra });
+
+test('Look up again on a recorded case only refreshes the bonuses: same Lark row, nothing recorded is cleared', async () => {
+  for (const result of [{ caRecordId: 'rec-done' }, { caRecordId: null, caseRowError: 'Case row not saved' }, { caRecordId: 'rec-done', notVip: true }]) {
+    const w = widget({ persisted: { A: recorded() }, focus: 'A', storage: makeStorage(), clock: { now: 1 }, fetchBonusRow: () => Promise.resolve(okResult({ row: { tier: '4', pnlBirthday: '1990-01-01' }, ...result })) });
+    await start(w, 'A');
+    const s = w.state.A;
+    assert.equal(w.calls.fetch[0].at(-1), 'rec-done', 'the server is told which row is recorded');
+    assert.deepEqual([s.caRecordId, s.logged, s.status, s.releasedAmountRaw, s.claimedPrograms.topPnl, s.dob, s.logs.length], ['rec-done', true, 'Given', 'RM50', true, '', 0]);
+    assert.equal(s.matchedRow.tier, '4');
+    assert.ok(!s.isUnknown, 'a recorded case is never removed by a later lookup');
+  }
+});
+
+test('looking up another player on a recorded card starts a new case that says it is not recorded; the recorded one stays in the list', async () => {
+  const w = widget({ persisted: { A: recorded() }, focus: 'A', storage: makeStorage(), clock: { now: 1 }, fetchBonusRow: () => Promise.resolve(okResult({ caRecordId: 'rec-new' })) });
+  await start(w, 'A', { username: 'bob' });
+  const s = w.state.A;
+  assert.deepEqual([s.caRecordId, s.logged, s.status, s.inquiry.length, s.caseNo], ['rec-new', false, '', 0, 2]);
+  assert.deepEqual([s.logs.length, s.logs[0].caRecordId, s.logs[0].caseNo, s.logs[0].status], [1, 'rec-done', 1, 'Given']);
+  assert.equal(Object.keys(s.claimedPrograms).length, 0);
+});
+
+test('a case that is not recorded yet is looked up as before', async () => {
+  const w = widget({ persisted: { A: recorded({ logged: false, inquiry: [], status: '' }) }, focus: 'A', storage: makeStorage(), clock: { now: 1 } });
+  await start(w, 'A');
+  assert.equal(w.calls.fetch[0].at(-1), null);
+  assert.deepEqual([w.state.A.caRecordId, (w.state.A.logs || []).length], ['rec1', 0]);
 });
