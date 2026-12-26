@@ -44,7 +44,7 @@ test('once the name comes from the login, Settings shows it read-only and the Sa
 
 function harness({ configured = '', stored = {}, serverReplies, department = '', qa = false }) {
   const session = new Map(Object.entries(stored));
-  const calls = { posted: [], panels: [], bound: [], picked: [], dropped: [], detected: [], cs: [], qa: [], qaChecked: [] };
+  const calls = { posted: [], panels: [], bound: [], picked: [], dropped: [], detected: [], cs: [], qa: [], qaChecked: [], waits: [], logs: [] };
   const handlers = {};
   const context = vm.createContext({
     JSON, Date, Promise, Boolean, URL, location: { origin: 'https://app.test' }, CONFIGURED_LIVECHAT_ACCOUNT: configured,
@@ -52,6 +52,8 @@ function harness({ configured = '', stored = {}, serverReplies, department = '',
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     escapeHtml: (s) => String(s ?? ''),
     updateAgentBadge() {},
+    // The quiet tries wait without the test waiting.
+    setTimeout: (callback, ms) => { calls.waits.push(ms); setImmediate(callback); }, logDiagnostic: (text) => calls.logs.push(text),
     fetch: async (url, options) => {
       if (url === '/livechat-oauth-config') {
         return { json: async () => ({ clients: [{ key: 'lc1', clientId: 'c1' }, { key: 'lc2', clientId: 'c2' }], redirectUri: 'https://app.test/blast/oauth.html' }) };
@@ -121,11 +123,57 @@ test('an expired login is dropped, the agent is asked to connect again, and the 
   assert.deepEqual(h.calls.bound, [['96 Edwin', 'lc1']]);
 });
 
+const settled = async (done) => { for (let i = 0; i < 200 && !done(); i++) await tick(); };
+const busyReply = { ok: false, temporary: true, error: 'LiveChat could not check your login just now. Try again in a moment.' };
+
+test('a hiccup during the login check is tried again quietly: the agent never sees a sign-in screen', async () => {
+  for (const hiccup of [new Error('offline'), busyReply, { ok: false, error: 'Lark is busy' }]) {
+    const h = harness({ stored: { 'ca-livechat-agent-token:lc1': 'tok', 'ca-livechat-agent-token-expiry:lc1': future }, serverReplies: [hiccup, { ok: true, bound: true, name: 'X' }] });
+    await h.run();
+    assert.deepEqual(h.calls.bound, [['X', 'lc1']]);
+    assert.equal(h.calls.panels.length, 0);
+    assert.deepEqual(h.calls.waits, [3000]);
+    assert.equal(h.session.get('ca-livechat-agent-token:lc1'), 'tok');
+    assert.equal(h.calls.logs.length, 1, 'the reason is in Diagnostics');
+  }
+});
+
+test('the quiet tries stop: three, with longer waits each time, and none once 45 s have passed', async () => {
+  const h = harness({ stored: { 'ca-livechat-agent-token:lc1': 'tok', 'ca-livechat-agent-token-expiry:lc1': future }, serverReplies: Array(4).fill(busyReply) });
+  h.run();
+  await settled(() => h.calls.panels.length);
+  assert.deepEqual(h.calls.waits, [3000, 8000, 20000]);
+  assert.equal(h.calls.posted.length, 4);
+  const start = Date.now(); let asked = 0;
+  const slow = harness({ stored: { 'ca-livechat-agent-token:lc1': 'tok', 'ca-livechat-agent-token-expiry:lc1': String(start + 3600_000) }, serverReplies: [busyReply] });
+  slow.context.Date = { now: () => (asked ? start + 46_000 : start) };
+  slow.context.detectDepartment = async () => { asked += 1; return ''; };
+  slow.run();
+  await settled(() => slow.calls.panels.length);
+  assert.deepEqual(slow.calls.waits, [], 'a server that hangs does not keep the agent waiting for minutes');
+});
+
+test('a refused login and a login table that is not set up are not hiccups: the panel comes at once', async () => {
+  for (const reply of [{ ok: false, loginExpired: true, error: 'expired' }, { ok: false, notConfigured: true, error: 'not set up' }]) {
+    const h = harness({ stored: { 'ca-livechat-agent-token:lc1': 'tok', 'ca-livechat-agent-token-expiry:lc1': future }, serverReplies: [reply] });
+    h.run();
+    await settled(() => h.calls.panels.length);
+    assert.deepEqual(h.calls.waits, []);
+    assert.equal(h.calls.posted.length, 1);
+  }
+});
+
 test('an unreachable server offers Try again without throwing the stored login away', async () => {
-  const h = harness({ stored: { 'ca-livechat-agent-token:lc1': 'tok', 'ca-livechat-agent-token-expiry:lc1': future }, serverReplies: [new Error('offline'), { ok: true, bound: true, name: 'X' }] });
+  const h = harness({ stored: { 'ca-livechat-agent-token:lc1': 'tok', 'ca-livechat-agent-token-expiry:lc1': future }, serverReplies: [...Array(5).fill(new Error('offline')), { ok: true, bound: true, name: 'X' }] });
   const done = h.run();
-  await tick(); await tick();
+  await settled(() => h.calls.panels.length);
   assert.match(h.calls.panels.at(-1), /Try again/);
+  assert.match(h.calls.panels.at(-1), /Couldn't check your login/);
+  assert.match(h.calls.panels.at(-1), /still saved/);
+  assert.doesNotMatch(h.calls.panels.at(-1), /Sign in with/, 'it does not look like a sign-out');
+  await h.handlers['#agentLoginConnect']();
+  await settled(() => h.calls.panels.length > 1);
+  assert.equal(h.calls.posted.length, 5, 'one try per click');
   assert.equal(h.session.get('ca-livechat-agent-token:lc1'), 'tok');
   await h.handlers['#agentLoginConnect']();
   await done;

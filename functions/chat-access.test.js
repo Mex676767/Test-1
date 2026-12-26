@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { lookupChatAccess } from "./_lib/chat-access.js";
 import { initEnv } from "./_lib/livechat.js";
+import { handler as identityHandler } from "./livechat-agent-identity.js";
 
 const link = "https://my.livechatinc.com/chats/CHAT/THREAD";
 const access = { accountKey: "lc1", agentToken: "test-token" };
@@ -37,6 +38,41 @@ test("missing and expired logins request reconnection; a fresh login restores a 
   assert.equal(invalid.readOnly, true);
   expired = false;
   assert.equal((await lookupChatAccess({}, access, link)).readOnly, false);
+});
+
+// The login itself is fine; only the question "which email is this?" goes wrong.
+function emailWorld(t, email) {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  initEnv({ LIVECHAT_PAT: "test-pat" });
+  globalThis.fetch = async (url) => {
+    url = String(url);
+    if (url.endsWith("/v2/info")) return reply({ account_id: "uuid-email-lookup" });
+    if (url.includes("/v2/accounts/")) return email(url);
+    return reply(normalChat());
+  };
+}
+
+test("a LiveChat too busy to give the agent's email is not a login problem: read-only, but no reconnect", async (t) => {
+  const askIdentity = async () => JSON.parse((await identityHandler({ body: JSON.stringify(access), env: {} })).body);
+  for (const answer of [() => reply({ error: "slow down" }, 429), () => reply({}, 503), () => { throw new Error("offline"); },
+    (url) => url.endsWith("/me") ? reply({ error: "slow down" }, 429) : reply({ error: "missing scope" }, 403)]) {
+    emailWorld(t, answer);
+    const out = await lookupChatAccess({}, access, link);
+    assert.deepEqual([out.readOnly, out.loginRequired, out.code], [true, false, "verification_unavailable"]);
+    const who = await askIdentity();
+    assert.deepEqual([who.ok, who.email, who.emailBusy], [true, "", true]);
+  }
+  emailWorld(t, () => reply({ error: "missing scope" }, 403));
+  const out = await lookupChatAccess({}, access, link);
+  assert.deepEqual([out.loginRequired, out.code], [true, "identity_unavailable"], "a login that may not read the email does need a new sign-in");
+  assert.equal((await askIdentity()).emailBusy, undefined);
+});
+
+test("an answer from LiveChat that cannot be read does not count as an expired login", async (t) => {
+  world(t, { identity: () => new Response("<html>", { status: 200 }) });
+  const out = await lookupChatAccess({}, access, link);
+  assert.deepEqual([out.loginRequired, out.code], [false, "verification_unavailable"]);
 });
 
 test("a delayed identity check no longer turns a normal active chat read-only after six seconds", async (t) => {

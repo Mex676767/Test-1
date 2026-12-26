@@ -43,6 +43,8 @@ export async function lookupChatAccess(env, access, link) {
     if (chat.thread.id !== threadId) return blocked("thread_mismatch", "LiveChat returned a different conversation. Refresh this chat, then look up again.");
     if (!Array.isArray(chat.thread.events)) return blocked("events_unavailable", "LiveChat did not provide this conversation's messages. Look up again to retry the chat check.");
     if (!who.identities.some((id) => id.includes("@")) && !chat.users.some((user) => user.type === "agent" && who.identities.includes(String(user.id || "").trim().toLowerCase()))) {
+      // Only a login that really cannot tell who the agent is needs a new sign-in, not a busy LiveChat.
+      if (who.emailBusy) return unknown;
       return blocked("identity_unavailable", "LiveChat could not identify your agent account. Reconnect LiveChat, then look up again.", true);
     }
     return chatAccessFor(chat, who.identities);
