@@ -30,16 +30,51 @@ test('the lookup sends the signed-in account token and preserves the read-only s
   assert.equal(result.loginRequired, true);
 });
 
+const lookupReconnect = 'let lookupReconnectTask = null;\n' + fn('checkLiveChatLogin') + '\n' + fn('reconnectLookupLogin');
+const says = (body) => async () => ({ json: async () => body });
+
+test('Reconnect LiveChat never throws away a login that LiveChat still accepts, or could not check', async () => {
+  for (const [answer, message] of [
+    [says({ ok: true, login: 'uuid', email: 'me@x.com' }), /LiveChat connected/],
+    [says({ ok: true, login: 'uuid', email: '', emailBusy: true }), /still signed in/],
+    [says({ ok: false, temporary: true, error: 'busy' }), /still signed in/],
+    [async () => { throw new Error('offline'); }, /still signed in/],
+  ]) {
+    const s = { lookupReadOnly: true, lookupLoginRequired: true };
+    const never = () => { throw new Error('the login must be left alone'); };
+    const asked = [];
+    const c = vm.createContext({ state: { c1: s }, previewMode: false, currentLiveChatAccount: 'lc1', activeChats: [], fetch: async (url, options) => { asked.push([url, JSON.parse(options.body)]); return answer(); },
+      renewLiveChatLogin: never, forgetLiveChatLogin: never, requireAgentLogin: never, liveChatAgentTokens: () => ({ lc1: 'good' }), saveState() {}, renderChats() {} });
+    vm.runInContext(lookupReconnect, c);
+    await c.reconnectLookupLogin('c1');
+    assert.deepEqual(asked, [['/livechat-agent-identity', { accountKey: 'lc1', agentToken: 'good' }]]);
+    assert.equal(s.lookupReadOnly, true, 'the chat still has to be checked by another lookup');
+    assert.equal(s.lookupLoginRequired, false);
+    assert.match(s.lookupReadOnlyReason, message);
+  }
+});
+
+test('a login that LiveChat refuses, or that cannot tell who the agent is, still goes to a new sign-in', async () => {
+  for (const body of [{ ok: false, loginExpired: true }, { ok: true, login: 'uuid', email: '' }]) {
+    const forgotten = [], connected = [];
+    const c = vm.createContext({ state: { c1: { lookupReadOnly: true, lookupLoginRequired: true } }, previewMode: false, currentLiveChatAccount: 'lc1', activeChats: [], fetch: says(body),
+      renewLiveChatLogin: async () => false, forgetLiveChatLogin: (key) => forgotten.push(key), requireAgentLogin: async (key) => { connected.push(key); }, liveChatAgentTokens: () => ({ lc1: 'old' }), saveState() {}, renderChats() {} });
+    vm.runInContext(lookupReconnect, c);
+    await c.reconnectLookupLogin('c1');
+    assert.deepEqual([forgotten, connected], [['lc1'], ['lc1']]);
+  }
+});
+
 test('reconnection uses the same workspace, shares one login attempt, and requires another role check before enabling edits', async () => {
   let finish;
   const pending = new Promise(resolve => { finish = resolve; });
   const forgotten = [], connected = [], renewed = [];
   const s = { lookupReadOnly: true, lookupLoginRequired: true };
-  const c = vm.createContext({ state: { c1: s }, previewMode: false, currentLiveChatAccount: 'lc2', activeChats: [],
+  const c = vm.createContext({ state: { c1: s }, previewMode: false, currentLiveChatAccount: 'lc2', activeChats: [], fetch: says({ ok: false, loginExpired: true }),
     renewLiveChatLogin: async (key, options) => { renewed.push([key, options.refused]); return false; },
     forgetLiveChatLogin: key => forgotten.push(key), requireAgentLogin: key => { connected.push(key); return pending; },
     liveChatAgentTokens: () => ({ lc2: 'new-token' }), saveState() {}, renderChats() {} });
-  vm.runInContext('let lookupReconnectTask = null;\n' + fn('reconnectLookupLogin'), c);
+  vm.runInContext(lookupReconnect, c);
   const first = c.reconnectLookupLogin('c1');
   const second = c.reconnectLookupLogin('c1');
   await new Promise(setImmediate);
@@ -57,10 +92,10 @@ test('supervision, preview and a chat replaced during reconnect cannot be unlock
   const pending = new Promise(resolve => { finish = resolve; });
   const s = { lookupReadOnly: true, lookupLoginRequired: true };
   let logins = 0;
-  const c = vm.createContext({ state: { c1: s }, previewMode: true, currentLiveChatAccount: 'lc1',
+  const c = vm.createContext({ state: { c1: s }, previewMode: true, currentLiveChatAccount: 'lc1', fetch: says({ ok: false, loginExpired: true }),
     renewLiveChatLogin: async () => false, forgetLiveChatLogin() {}, requireAgentLogin: () => { logins++; return pending; }, liveChatAgentTokens: () => ({ lc1: 'new' }),
     saveState: () => { throw new Error('Unexpected state change'); } });
-  vm.runInContext('let lookupReconnectTask = null;\n' + fn('reconnectLookupLogin'), c);
+  vm.runInContext(lookupReconnect, c);
   await c.reconnectLookupLogin('c1');
   assert.equal(logins, 0);
   c.previewMode = false; s.lookupLoginRequired = false;

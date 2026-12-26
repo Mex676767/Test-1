@@ -1179,6 +1179,10 @@ window.addEventListener("message", (event) => {
   if (event.origin === location.origin && event.data && event.data.source === "ca-qa-ready") postQaChat();
 });
 
+// The login check at the start: a hiccup (LiveChat or Lark busy, the internet gone for a moment) is tried again quietly
+// before the agent sees anything. The waits get longer, so a busy LiveChat is left alone.
+const AGENT_LOGIN_RETRY_MS = [3_000, 8_000, 20_000];
+const AGENT_LOGIN_QUIET_MS = 45_000;
 async function requireAgentLogin(accountKey = "") {
   agentSigningIn = true;
   updateAgentBadge();
@@ -1200,14 +1204,17 @@ async function requireAgentLogin(accountKey = "") {
   const stillIn = liveChatAgentTokens();
   await Promise.all(clients.filter((client) => !stillIn[client.key]).map((client) => renewLiveChatLogin(client.key)));
   const renewed = new Set();
+  let quietTries = 0;
+  let quietSince = Date.now();
   signIn: for (;;) {
+    let hiccup = false;
     const tokens = liveChatAgentTokens();
     const usable = clients.map((client) => client.key).filter((key) => tokens[key]);
     for (const key of usable) {
       if (await detectDepartment(key, tokens[key]) === "cs") { applyCustomerServiceAgent(key); return; }
       const qaCheck = detectQaRole(key, tokens[key]);
       let data;
-      try { data = await postAgentLogin(key, tokens[key]); } catch (_) { failure = "Couldn't reach the server — check your connection."; continue; }
+      try { data = await postAgentLogin(key, tokens[key]); } catch (_) { failure = "Couldn't reach the server — check your connection."; hiccup = true; continue; }
       if (await qaCheck) {
         if (data.ok && data.bound) applyBoundAgent(data.name, key);
         else if (data.ok) await pickAgentName(key, tokens[key], Array.isArray(data.available) ? data.available : [], { skippable: true });
@@ -1224,25 +1231,36 @@ async function requireAgentLogin(accountKey = "") {
       if (data.ok && data.bound) { applyBoundAgent(data.name, key); return; }
       if (data.ok) { await pickAgentName(key, tokens[key], Array.isArray(data.available) ? data.available : []); return; }
       failure = data.error || "Agent login failed.";
+      if (!data.notConfigured) hiccup = true;
+    }
+    if (hiccup && quietTries < AGENT_LOGIN_RETRY_MS.length && Date.now() - quietSince < AGENT_LOGIN_QUIET_MS) {
+      logDiagnostic(`Couldn't check your LiveChat login (${failure}). Trying again.`, "warn");
+      await new Promise((resolve) => setTimeout(resolve, AGENT_LOGIN_RETRY_MS[quietTries]));
+      quietTries += 1;
+      continue;
     }
     await new Promise((resolve) => {
       const stored = liveChatAgentTokens();
       const retry = Boolean(failure && clients.some((client) => stored[client.key]));
       const overlay = agentLoginPanel(`
-        <div class="settings-head">Sign in with LiveChat</div>
-        <p class="settings-hint">Sign in with your own LiveChat account. Your agent name is set from it.</p>
+        <div class="settings-head">${retry ? "Couldn't check your login" : "Sign in with LiveChat"}</div>
+        <p class="settings-hint">${retry ? "Your LiveChat login is still saved, so you don't need to sign in again. Wait a moment, then press Try again." : "Sign in with your own LiveChat account. Your agent name is set from it."}</p>
         <div class="login-actions"><button type="button" class="submit-btn" id="agentLoginConnect">${retry ? "Try again" : "Connect LiveChat"}</button></div>
         <div class="login-status error" id="agentLoginStatus">${escapeHtml(failure)}</div>`);
       const button = overlay.querySelector("#agentLoginConnect");
       const status = overlay.querySelector("#agentLoginStatus");
       button.addEventListener("click", async () => {
         failure = "";
-        if (retry) { resolve(); return; }
         button.disabled = true;
         status.className = "login-status";
+        // One try per click, so the answer comes quickly.
+        if (retry) { status.textContent = "Checking your login…"; quietTries = AGENT_LOGIN_RETRY_MS.length; resolve(); return; }
         try {
           const login = await connectLiveChatLogin(clients, redirectUri, (text) => { status.textContent = text; }, proof);
           saveLiveChatLogin(login.accountKey, login.token, login.expiresAt, login.renewKey);
+          status.textContent = "Checking your login…";
+          quietTries = 0;
+          quietSince = Date.now();
           resolve();
         } catch (error) {
           failure = error.message;
@@ -1539,6 +1557,19 @@ async function fetchBonusRow(username, brand, link, telegram, picName, previousR
   throw new Error("Lookup failed. Please try again.");
 }
 
+// What LiveChat says about the stored login: "good", "bad" (the agent has to sign in again) or "busy" (it could not say).
+async function checkLiveChatLogin(accountKey) {
+  const token = liveChatAgentTokens()[accountKey];
+  if (!token) return "bad";
+  let data = null;
+  try {
+    const response = await fetch("/livechat-agent-identity", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accountKey, agentToken: token }),
+      ...(typeof AbortSignal !== "undefined" && AbortSignal.timeout ? { signal: AbortSignal.timeout(15_000) } : {}) });
+    data = await response.json();
+  } catch (_) { return "busy"; }
+  if (data?.ok) return data.email ? "good" : data.emailBusy ? "busy" : "bad";
+  return data?.loginExpired ? "bad" : "busy";
+}
 let lookupReconnectTask = null;
 async function reconnectLookupLogin(chatId) {
   const s = state[chatId];
@@ -1546,14 +1577,20 @@ async function reconnectLookupLogin(chatId) {
   if (!lookupReconnectTask) {
     const accountKey = currentLiveChatAccount;
     lookupReconnectTask = (async () => {
+      // A login is only thrown away when LiveChat really refuses it.
+      const login = await checkLiveChatLogin(accountKey);
+      if (login !== "bad") return login;
       if (!(await renewLiveChatLogin(accountKey, { refused: true }))) forgetLiveChatLogin(accountKey);
       await requireAgentLogin(accountKey);
+      return "good";
     })().finally(() => { lookupReconnectTask = null; });
   }
-  await lookupReconnectTask;
+  const login = await lookupReconnectTask;
   if (state[chatId] !== s || !liveChatAgentTokens()[currentLiveChatAccount]) return;
   s.lookupLoginRequired = false;
-  s.lookupReadOnlyReason = "LiveChat connected. Look up again to check this chat and enable changes if you're handling it.";
+  s.lookupReadOnlyReason = login === "busy"
+    ? "LiveChat is busy, so this chat could not be checked. You are still signed in: wait a moment, then look up again."
+    : "LiveChat connected. Look up again to check this chat and enable changes if you're handling it.";
   saveState();
   renderChats(activeChats);
 }
