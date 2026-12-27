@@ -72,29 +72,31 @@ export function summarizeRow(r) {
   };
 }
 
-export async function readOwnership(recordId) {
+export async function readOwnership(recordId, withFields = false) {
   const rec = await getRecord(TABLE_CUSTOMER_APPROACHING, recordId);
   const f = (rec && rec.fields) || {};
   return {
     owner: toDisplay(f[CA.agentName]).trim(),
     blank: isBlank(f[CA.inquiry]) && isBlank(f[CA.status]),
+    ...(withFields ? { fields: f } : {}),
   };
 }
 
-export async function readOwnershipMerged(recordId, username, agentName) {
+// `extra`: more columns to read along, answered as `fields`, so a caller that needs them makes no read of its own.
+export async function readOwnershipMerged(recordId, username, agentName, extra = []) {
   const name = String(username || "").trim().toLowerCase();
   const me = String(agentName || "").trim();
   let reason = !name ? "noUsername" : !me ? "noAgent" : "";
   if (!reason) {
     try {
       const rows = await searchRecords(TABLE_CUSTOMER_APPROACHING, [{ field_name: CA.username, operator: "is", value: [name] }], undefined,
-        { fieldNames: [CA.agentName, CA.inquiry, CA.status], pageSize: 500, timeoutMs: 15_000 });
+        { fieldNames: [CA.agentName, CA.inquiry, CA.status, ...extra], pageSize: 500, timeoutMs: 15_000 });
       const row = rows.find((r) => r.record_id === recordId);
       if (!row) reason = "missing";
       else {
         const f = row.fields || {};
         const owner = toDisplay(f[CA.agentName]).trim();
-        if (owner && owner === me) return { owner, blank: isBlank(f[CA.inquiry]) && isBlank(f[CA.status]), via: "search" };
+        if (owner && owner === me) return { owner, blank: isBlank(f[CA.inquiry]) && isBlank(f[CA.status]), ...(extra.length ? { fields: f } : {}), via: "search" };
         reason = owner ? "otherOwner" : "blankOwner";
       }
     } catch (_) { reason = "searchError"; }
@@ -102,7 +104,7 @@ export async function readOwnershipMerged(recordId, username, agentName) {
   larkClientStats.ownershipFallbacks++;
   larkClientStats.ownershipFallbackReasons[reason] = (larkClientStats.ownershipFallbackReasons[reason] || 0) + 1;
   noteCounter(`ownershipFallback:${reason}`);
-  return { ...(await readOwnership(recordId)), via: "get" };
+  return { ...(await readOwnership(recordId, extra.length > 0)), via: "get" };
 }
 
 export function ownedBy(owner, agent) {

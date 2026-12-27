@@ -24,6 +24,9 @@ export function parseFollowUpComment(body) {
   return match ? { agent: clean(match[1]), chatId: match[2], threadId: match[3] } : null;
 }
 
+// What the agent wrote for the customer's follow-up. For Lark only: it never goes into KV.
+export const followUpRemark = (body) => clean(/^Follow-up done: customer updated\nRemark: ([\s\S]*?)(?:\nAgent: [^\n]+)?\nTime: [^\n]+\nChat: \S+$/.exec(clean(body).replace(/\r\n/g, '\n'))?.[1]);
+
 // Nothing is written for the training player, whoever the ticket was raised by.
 export function isTrainingTicket(ticket) {
   const fields = ticket?.fields && typeof ticket.fields === 'object' ? Object.values(ticket.fields) : [];

@@ -5,6 +5,7 @@ import { actingAs, flag, isOnBehalfRefusal, needTicketEmail, refusalResponse } f
 import { rememberTicketEmail } from "./_lib/ticket-email.js";
 import { deleteTicketImages, fileMatchesType, isStoredImage, storeTicketImages, useImageBucket } from "./_lib/ticket-images.js";
 import { json, ticketError, ticketRequest, ticketSettings } from "./_lib/tickets.js";
+import { beside, isMaintenance, queryLabel, trackTicket } from "./_lib/maintenance-tracking.js";
 
 // Only a real LiveChat chat or archive link is written onto a ticket.
 const CHAT_LINK = /^https:\/\/my\.livechatinc\.com\/(?:chats\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+|archives\/[A-Za-z0-9_-]+)\/?$/;
@@ -33,7 +34,7 @@ export async function handler(event) {
     } else {
       body = JSON.parse(event.body || "{}");
     }
-    if (isTrainingWrite(body) || isTrainingWrite(body.caseContext) || isTrainingRecord(body.caseContext?.caRecordId)) return json(200, { ok: false, training: true, error: 'Training player: no ticket was created.' });
+    if (isTrainingWrite(body) || isTrainingWrite(body.caseContext) || isTrainingWrite(body.tracking) || isTrainingRecord(body.caseContext?.caRecordId)) return json(200, { ok: false, training: true, error: 'Training player: no ticket was created.' });
     if (!body.fields || typeof body.fields !== "object" || Array.isArray(body.fields)) {
       return json(400, { ok: false, error: "Ticket fields are required" });
     }
@@ -108,20 +109,28 @@ export async function handler(event) {
         const save = rememberTicketEmail(acting.agentLogin.accountKey, acting.agentLogin.login, onBehalfEmail, event.env);
         if (event.waitUntil) event.waitUntil(save); else await save;
       }
+      // What the case says about this ticket, for the maintenance tracking table (see maintenance-tracking.js).
+      const tracking = body.tracking && typeof body.tracking === 'object' ? body.tracking : {};
+      const queryType = String(tracking.queryType || '').slice(0, 100) || queryLabel(body.fields.query_type);
+      if (isMaintenance(tracking.inquiry)) {
+        await beside(event, 'Maintenance tracking', () => trackTicket(event.env, {
+          ref: data.ref, username: tracking.username || body.fields.member_id, brand: tracking.brand, tier: tracking.tier, queryType, chatLink,
+        }));
+      }
       let warning = '';
       if (context?.caRecordId && !context.readOnly) {
         const ticketLine = `${data.ref} | ${data.id}`;
-        let recoverySaved = false;
-        try {
-            if (!event.env.UNKNOWN_TICKS) throw Error('Pending link storage unavailable');
+        // The receipt and the case row are written at the same time.
+        const receipt = (async () => {
+            if (!event.env.UNKNOWN_TICKS) return false;
             const createdAt = Date.now();
             await event.env.UNKNOWN_TICKS.put(`qa-ticket-link:${context.accountKey}:${context.caRecordId}:${data.id}`, JSON.stringify({
               recordId: context.caRecordId, accountKey: context.accountKey, agentName: context.agentName,
-              username: context.username, chatLink: context.chatLink, ticketLine, createdAt,
+              username: context.username, chatLink: context.chatLink, ticketLine, queryType, createdAt,
             }), { expirationTtl: RETENTION_SECONDS, metadata: { createdAt } });
-            recoverySaved = true;
-        } catch (_) { }
-        const warnings = await saveCaseContext(context, { ticketLine });
+            return true;
+        })().catch(() => false);
+        const [recoverySaved, warnings] = await Promise.all([receipt, saveCaseContext(context, { ticketLine })]);
         if (warnings.length) {
           warning = `Ticket ${data.ref} created but not linked to the case. Don't create it again.`;
           if (!recoverySaved) warning += ' Pending link could not be saved; manual reconciliation is required.';

@@ -15,6 +15,7 @@
   let asking = ""; // which confirmation is open: "off" or "switch:<feature>"
   let busy = false;
   let brandNames = [];
+  let logRows = [], logNext = "";
 
   const say = (id, text, kind = "") => { el(id).textContent = text; el(id).className = `bonus-admin-status ${kind}`; };
   function login() {
@@ -44,6 +45,8 @@
     try {
       take(await ask("list"));
       void loadBrands();
+      void loadLog();
+      void checkTracking();
     } catch (err) {
       if (!err.loginRequired) showSignedIn("");
       say("pgSignInStatus", err.message, "error");
@@ -63,6 +66,7 @@
     try { sessionStorage.setItem(KNOWN, JSON.stringify(known)); } catch (_) { }
     showSignedIn(data.you);
     draw();
+    if (data.logged) { addLog([data.logged]); drawLog(); }
     // On the admin page this section sits in a frame: the banner at the top of that page follows at once.
     try { if (window.parent !== window) window.parent.PgLive?.show(data.banner); } catch (_) { }
   }
@@ -159,7 +163,7 @@
   el("pgCancelEdit").addEventListener("click", () => fillForm(null));
   el("pgBrandMode").addEventListener("change", () => drawBrands(editing?.brands || []));
   el("pgReload").addEventListener("click", async () => {
-    try { take(await ask("list")); say("pgStatus", ""); if (!brandNames.length) await loadBrands(); } catch (err) { say("pgStatus", err.message, "error"); }
+    try { take(await ask("list")); say("pgStatus", ""); void loadLog(); void checkTracking(); if (!brandNames.length) await loadBrands(); } catch (err) { say("pgStatus", err.message, "error"); }
   });
   document.addEventListener("click", async (event) => {
     const data = event.target.closest?.("button")?.dataset;
@@ -174,6 +178,38 @@
       await change("pgSwitchStatus", "switch", { feature: data.pgSwitchYes, on }, `${FEATURE_NAMES[data.pgSwitchYes]} is ${on ? "ON" : "OFF"}.`);
     }
   });
+
+  /* ---- toggle log ---- */
+  // The server's list can be a minute behind a change, so lines this page already has are kept.
+  function addLog(lines) {
+    const all = new Map([...logRows, ...lines].map((line) => [line.id, line]));
+    logRows = [...all.values()].sort((a, b) => (a.id < b.id ? -1 : 1));
+  }
+  function drawLog(problem = "") {
+    el("pgLog").innerHTML = `${problem ? `<p class="bonus-admin-status error">${esc(problem)}</p>` : ""}${logRows.length ? `<table class="tc-table"><thead><tr><th>Time</th><th>Change</th><th>By</th><th>Details</th></tr></thead><tbody>${logRows.map((line) => `<tr><td>${dateTime(line.at)}</td><td>${esc(line.what)}</td><td>${esc(line.who)}</td><td>${esc(line.detail)}${line.unsaved ? " (this line could not be kept in the log)" : ""}</td></tr>`).join("")}</tbody></table>` : problem ? "" : '<p class="bonus-admin-help">No changes yet.</p>'}`;
+    el("pgLogMore").hidden = !logNext;
+  }
+  async function loadLog(cursor = "") {
+    try {
+      const page = await ask("log", { cursor });
+      if (cursor || !logRows.length) logNext = page.next;
+      addLog(page.log);
+      drawLog();
+    } catch (err) { drawLog(`The log could not be loaded. ${err.message}`); }
+  }
+  el("pgLogMore").addEventListener("click", () => loadLog(logNext));
+
+  // Whether tickets and follow-ups can be recorded in Lark; agents would not notice a missing column.
+  async function checkTracking() {
+    try {
+      const { tracking, cases } = await ask("tracking");
+      const problems = [
+        !tracking.set ? "LARK_TABLE_MAINTENANCE_TRACKING is not set, so nothing is recorded there" : tracking.unreadable ? "the maintenance tracking table could not be opened" : tracking.missing.length ? `the maintenance tracking table has no usable column ${tracking.missing.join(", ")}` : "",
+        cases.unreadable ? "the Customer Approaching table could not be opened" : cases.missing.length ? `Customer Approaching has no usable column ${cases.missing.join(", ")}` : "",
+      ].filter(Boolean);
+      say("pgTracking", problems.length ? `Lark: ${problems.join("; ")}.` : "Lark: the maintenance tracking table and Follow Up Detail are ready.", problems.length ? "error" : "success");
+    } catch (err) { say("pgTracking", `Lark could not be checked. ${err.message}`, "error"); }
+  }
 
   /* ---- history ---- */
   el("pgTo").value = dayOf(Date.now());

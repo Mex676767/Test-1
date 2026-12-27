@@ -3,7 +3,8 @@ import { actingAs, flag, isOnBehalfRefusal, needTicketEmail, refusalResponse } f
 import { rememberTicketEmail } from "./_lib/ticket-email.js";
 import { deleteTicketImages, fileMatchesType, isStoredImage, storeTicketImages, useImageBucket } from "./_lib/ticket-images.js";
 import { json, ticketError, ticketGet, ticketRequest, ticketSettings, withOnBehalf } from "./_lib/tickets.js";
-import { isTrainingTicket, parseFollowUpComment, putFollowUp } from "./_lib/followups.js";
+import { followUpRemark, isTrainingTicket, parseFollowUpComment, putFollowUp } from "./_lib/followups.js";
+import { beside, recordFollowUpDetail } from "./_lib/maintenance-tracking.js";
 import { isTrainingWrite } from "./_lib/training.js";
 
 const MAX_COMMENT = 5000;
@@ -11,19 +12,23 @@ const MAX_FILES = 4;
 const TYPES = new Set(["image/png", "image/jpeg", "image/webp", "application/pdf"]);
 
 // The comment is already on the ticket: nothing here may fail it. The ticket is read once for its id and the training check.
-async function recordFollowUp(env, { ref, followUp, account, email }) {
+async function recordFollowUp(event, { ref, followUp, remark, account, email }) {
+  const env = event.env, at = Date.now();
   let ticket = null;
   try {
     const data = await ticketGet(env, withOnBehalf(`/tickets/${encodeURIComponent(ref)}`, email), { ttlMs: 4_000 });
     ticket = data.ticket || data.record || data;
   } catch (_) { }
   if (isTrainingTicket(ticket)) return;
+  // Already beside the agent's request, so no waitUntil of its own.
+  const lark = beside(null, "Follow Up Detail", () => recordFollowUpDetail(env, { ref, ticket, agent: followUp.agent, remark, at }));
   const record = { ...followUp, account, ticketRef: ref, ticketId: ticket?.id ?? "" };
   try { await putFollowUp(env.UNKNOWN_TICKS, record); }
   catch (_) {
     try { await putFollowUp(env.UNKNOWN_TICKS, record); }
     catch (error) { console.warn("Follow-up record not saved", String(error?.message || error).slice(0, 160)); }
   }
+  await lark;
 }
 
 export async function handler(event) {
@@ -94,7 +99,7 @@ export async function handler(event) {
         if (event.waitUntil) event.waitUntil(save); else await save;
       }
       if (followUp) {
-        const save = recordFollowUp(event.env, { ref, followUp, account: input.author?.accountKey, email });
+        const save = recordFollowUp(event, { ref, followUp, remark: followUpRemark(input.body), account: input.author?.accountKey, email });
         if (event.waitUntil) event.waitUntil(save); else await save;
       }
       return json(201, { ok: true, parentId: data.parentId ?? null, comment: data.comment || null, images: imageKeys.length, ...(email ? { actedAs: email } : {}) });

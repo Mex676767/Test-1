@@ -6,7 +6,7 @@
   <title>Bonus Setup</title>
   <link rel="stylesheet" href="style.css" />
   <link rel="stylesheet" href="bonus-admin.css?v=20261227-1" />
-  <link rel="stylesheet" href="pg-features.css?v=20261227-2" />
+  <link rel="stylesheet" href="pg-features.css?v=20261227-4" />
 </head>
 <body class="bonus-admin-page">
   <main class="bonus-admin-shell">
@@ -60,6 +60,11 @@
         <div class="tc-actions pg-form-actions"><button id="pgSave" class="submit-btn" type="submit">Turn ON</button><button id="pgCancelEdit" class="secondary-btn" type="button" hidden>Cancel edit</button></div>
       </form>
       <p id="pgStatus" class="bonus-admin-status" role="status"></p>
+      <p id="pgTracking" class="bonus-admin-status" role="status"></p>
+      <h3>Toggle log</h3>
+      <p class="bonus-admin-help">Every ON, OFF, edit and Go live switch change of the last 90 days, newest first.</p>
+      <div id="pgLog" class="pg-history"></div>
+      <button id="pgLogMore" class="secondary-btn" type="button" hidden>Show older</button>
       <h3>History</h3>
       <div class="tc-form">
         <label>First day<input id="pgFrom" class="input" type="date" /></label>
@@ -235,8 +240,8 @@ Active, Amount Eligible                           → Checkbox fields</pre>
   <script src="exclusion-count-admin.js?v=20261221-1"></script>
   <script src="transcript-download-admin.js?v=20261221-2"></script>
   <script src="missed-chat-admin.js?v=20261224-4"></script>
-  <script src="pg-features.js?v=20261227-3"></script>
-  <script src="pg-admin.js?v=20261227-3"></script>
+  <script src="pg-features.js?v=20261227-4"></script>
+  <script src="pg-admin.js?v=20261227-4"></script>
 
 </body>
 </html>
