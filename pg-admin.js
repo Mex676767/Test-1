@@ -1,18 +1,16 @@
-// Admin page: PG Maintenance, the three go-live switches, and the "Test new features" area.
+// Admin page: PG Maintenance and the "Test new features" area.
 // Uses the page's LiveChat sign-in (savedLiveChatToken, connectLiveChat, GROUP_LICENSES in bonus-admin.js). The server
 // checks that sign-in on every request; hiding the sections here is only for show.
 (() => {
   const el = (id) => document.getElementById(id);
   const { esc, dateTime, duration } = PgFeatures;
-  const FEATURE_NAMES = { banner: "Banner", tierGlow: "Tier V glow", quickTicket: "Quick PG ticket" };
-  const FEATURE_HELP = { banner: "Red banner at the top of the widget while PG maintenance is ON.", tierGlow: "Gold glow on the tier badge of Tier V players.", quickTicket: "“Open PG ticket” button and popup on the Retention tab." };
   let current = { rev: 0, switches: {}, active: null };
   // The signed state the server last gave us; kept for this tab, so a reload right after a change does not show the old one.
   const KNOWN = "pg-admin-known";
   let known = null;
   try { known = JSON.parse(sessionStorage.getItem(KNOWN) || "null"); } catch (_) { }
   let editing = null; // the record in the form, or null for a new one
-  let asking = ""; // which confirmation is open: "off" or "switch:<feature>"
+  let asking = ""; // "off" while the Turn OFF confirmation is open
   let busy = false;
   let brandNames = [];
   let logRows = [], logNext = "";
@@ -95,14 +93,6 @@
         <div class="bonus-config-actions"><button type="button" class="secondary-btn" data-pg-edit>Edit</button><button type="button" class="secondary-btn" data-pg-off>Turn OFF</button></div>
         ${asking === "off" ? '<div class="pg-confirm"><span>Turn OFF PG maintenance? Agents then see “PG is back to normal” for 10 minutes.</span><button type="button" class="secondary-btn" data-pg-no>Keep ON</button><button type="button" class="secondary-btn" data-pg-off-yes>Yes, turn OFF</button></div>' : ""}
       </div>` : '<p class="bonus-admin-help">PG maintenance is OFF.</p>';
-    el("pgSwitches").innerHTML = Object.entries(FEATURE_NAMES).map(([key, name]) => {
-      const entry = current.switches[key] || {};
-      const next = entry.on ? "OFF" : "ON";
-      return `<div class="bonus-config-row"><div><div class="bonus-config-title">${name} <span class="${entry.on ? "pg-live" : ""}">${entry.on ? "ON" : "OFF"}</span></div>
-        <div class="bonus-config-meta">${FEATURE_HELP[key]}<br>${entry.at ? `Last changed by ${esc(entry.by)}, ${dateTime(entry.at)}` : "Never changed"}</div></div>
-        <div class="bonus-config-actions"><button type="button" class="secondary-btn" data-pg-switch="${key}">Turn ${next}</button></div>
-        ${asking === `switch:${key}` ? `<div class="pg-confirm"><span>Turn ${name} ${next} for all agents?</span><button type="button" class="secondary-btn" data-pg-no>Cancel</button><button type="button" class="secondary-btn" data-pg-switch-yes="${key}">Yes, turn ${next}</button></div>` : ""}</div>`;
-    }).join("");
   }
 
   const dayOf = (ms) => new Date(ms + 8 * 3_600_000).toISOString().slice(0, 10);
@@ -170,13 +160,8 @@
     if (!data) return;
     if (data.pgNo !== undefined) { asking = ""; draw(); }
     if (data.pgOff !== undefined) { asking = "off"; draw(); }
-    if (data.pgSwitch) { asking = `switch:${data.pgSwitch}`; draw(); }
     if (data.pgEdit !== undefined) { fillForm(current.active); el("pgFormTitle").scrollIntoView({ block: "center" }); }
     if (data.pgOffYes !== undefined && await change("pgStatus", "off", { id: current.active?.id }, "PG maintenance is OFF.")) fillForm(null);
-    if (data.pgSwitchYes) {
-      const on = !current.switches[data.pgSwitchYes]?.on;
-      await change("pgSwitchStatus", "switch", { feature: data.pgSwitchYes, on }, `${FEATURE_NAMES[data.pgSwitchYes]} is ${on ? "ON" : "OFF"}.`);
-    }
   });
 
   /* ---- toggle log ---- */

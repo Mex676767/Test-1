@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Bonus Setup</title>
   <link rel="stylesheet" href="style.css" />
-  <link rel="stylesheet" href="bonus-admin.css?v=20261227-1" />
+  <link rel="stylesheet" href="bonus-admin.css?v=20261227-5" />
   <link rel="stylesheet" href="pg-features.css?v=20261227-4" />
 </head>
 <body class="bonus-admin-page">
@@ -45,7 +45,7 @@
 
     <section class="bonus-admin-card pg-signed-in" id="pgCard" hidden>
       <div class="bonus-admin-section-head"><h2>PG Maintenance</h2><button id="pgReload" class="secondary-btn" type="button">Refresh</button></div>
-      <p class="bonus-admin-help">Turn this ON only for a major maintenance, when all payment gateways are down. Times are Malaysia time (GMT+8). Agents see a change within about 2 minutes, once the Banner switch below is ON.</p>
+      <p class="bonus-admin-help">Turn this ON only for a major maintenance, when all payment gateways are down. Times are Malaysia time (GMT+8). Every agent sees a change within about 2 minutes.</p>
       <div id="pgActive"></div>
       <h3 id="pgFormTitle">Turn ON PG maintenance</h3>
       <form id="pgForm" class="bonus-config-grid" autocomplete="off">
@@ -62,7 +62,7 @@
       <p id="pgStatus" class="bonus-admin-status" role="status"></p>
       <p id="pgTracking" class="bonus-admin-status" role="status"></p>
       <h3>Toggle log</h3>
-      <p class="bonus-admin-help">Every ON, OFF, edit and Go live switch change of the last 90 days, newest first.</p>
+      <p class="bonus-admin-help">Every ON, OFF and edit of the last 90 days, newest first.</p>
       <div id="pgLog" class="pg-history"></div>
       <button id="pgLogMore" class="secondary-btn" type="button" hidden>Show older</button>
       <h3>History</h3>
@@ -72,13 +72,6 @@
         <button id="pgHistoryRun" class="secondary-btn" type="button">Show history</button>
       </div>
       <div id="pgHistory" class="pg-history"></div>
-    </section>
-
-    <section class="bonus-admin-card pg-signed-in" id="pgSwitchCard" hidden>
-      <div class="bonus-admin-section-head"><h2>Go live</h2></div>
-      <p class="bonus-admin-help">Each switch shows or hides one feature for every agent. All are OFF until you turn them ON.</p>
-      <div id="pgSwitches"></div>
-      <p id="pgSwitchStatus" class="bonus-admin-status" role="status"></p>
     </section>
 
     <section class="bonus-admin-card">
@@ -241,7 +234,7 @@ Active, Amount Eligible                           → Checkbox fields</pre>
   <script src="transcript-download-admin.js?v=20261221-2"></script>
   <script src="missed-chat-admin.js?v=20261224-4"></script>
   <script src="pg-features.js?v=20261227-4"></script>
-  <script src="pg-admin.js?v=20261227-4"></script>
+  <script src="pg-admin.js?v=20261227-5"></script>
 
 </body>
 </html>

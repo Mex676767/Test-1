@@ -79,7 +79,7 @@
 .bonus-group-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 .bonus-group-table th, .bonus-group-table td { padding: 5px 8px; border-bottom: 1px solid var(--border); text-align: left; }
 .bonus-group-table .mono { font-family: "IBM Plex Mono", monospace; color: var(--text-muted); }
-/* PG maintenance, test area, switches */
+/* PG maintenance, test area */
 .bonus-admin-card[hidden], #pgLogins[hidden], .pg-brands[hidden], .pg-form-actions [hidden], #pgForm[hidden], #pgFormTitle[hidden] { display: none; }
 .bonus-admin-card .bonus-admin-help strong { color: var(--text); }
 .pg-test-layout { display: grid; grid-template-columns: minmax(200px, 1fr) 360px; gap: 18px; margin-top: 12px; }
@@ -95,4 +95,4 @@
 .pg-on { color: var(--danger); font-weight: 700; } .pg-live { color: var(--teal); font-weight: 700; }
 .pg-history { margin-top: 12px; overflow-x: auto; }
 @media (max-width: 760px) { .pg-test-layout { grid-template-columns: 1fr; } #pgTestFrame { max-width: 360px; } }
-#pgActive .bonus-config-row, #pgSwitches .bonus-config-row { margin-bottom: 8px; }
+#pgActive .bonus-config-row { margin-bottom: 8px; }
