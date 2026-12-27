@@ -200,8 +200,8 @@ test('the button: for the inquiry, or for a maintenance on this brand, and not o
 /* ---- the ticket form ---- */
 
 const OPTIONS = {
-  queries: [{ value: 'wd_delay', label: 'WD DELAY' }, { value: 'OTHERS', label: 'OTHERS' }],
-  gateways: [{ value: 'ONEPAY', label: 'ONEPAY' }, { value: 'WINPAY', label: 'WINPAY' }, { value: 'no_pg', label: "NOT BELONG TO ANY PG'S" }, { value: 'cancel_withdrawal', label: 'CANCEL WITHDRAWAL' }],
+  queries: [{ value: 'wd_delay', label: 'WD DELAY' }, { value: 'OTHERS', label: 'OTHERS' }, { value: 'others_for_pym', label: 'OTHERS (FOR PYM)' }, { value: 'others_for_cs_cbd', label: 'OTHERS (FOR CS/CBD)' }],
+  gateways: [{ value: 'ONEPAY', label: 'ONEPAY' }, { value: 'WINPAY', label: 'WINPAY' }, { value: 'cancel_withdrawal', label: 'CANCEL WITHDRAWAL' }],
   statuses: [{ value: 'Open', label: 'Open' }, { value: 'SOLVED', label: 'CS TEAM SOLVED' }],
   levels: [{ value: 'VVIP', label: 'VVIP' }, { value: '4_8', label: '4-8' }],
   brands: [{ value: 'EZ96', label: 'EZ96' }, { value: 'VS96', label: 'VS96' }],
@@ -229,7 +229,7 @@ function complete(model, kind) {
 }
 
 test('each of the three buttons sends its own query type and payment gateway, with the department, market and level filled in', async () => {
-  const expected = { delay: ['wd_delay', 'ONEPAY'], cancel: ['wd_delay', 'cancel_withdrawal'], others: ['OTHERS', 'ONEPAY'] };
+  const expected = { delay: ['wd_delay', 'ONEPAY'], cancel: ['others_for_pym', 'cancel_withdrawal'], others: ['OTHERS', 'ONEPAY'] };
   for (const [kind, [query, gateway]] of Object.entries(expected)) {
     const { model, sent } = form();
     complete(model, kind);
@@ -246,31 +246,42 @@ test('Cancel Withdrawal does not ask for a payment gateway; Others asks for the 
   assert.deepEqual(plain(model.missing()), ['transactionId', 'amount', 'queries']);
 });
 
-test("the payment gateway starts as NOT BELONG TO ANY PG'S for WD Delay and Others, and can be changed", async () => {
-  const { model, sent } = form();
-  for (const [kind, gateway] of [['delay', 'no_pg'], ['others', 'no_pg'], ['cancel', 'cancel_withdrawal'], ['delay', 'no_pg']]) {
+test('the payment gateway starts empty and may stay empty; Cancel Withdrawal keeps its own', async () => {
+  for (const kind of ['delay', 'others']) {
+    const { model, sent } = form();
     model.choose(kind);
-    assert.equal(model.get('paymentGateway'), gateway, kind);
-    assert.ok(model.isAuto('paymentGateway'), kind);
+    assert.deepEqual([model.get('paymentGateway'), model.isAuto('paymentGateway'), model.problem('paymentGateway')], ['', false, ''], kind);
+    model.set('transactionId', 'WD-1');
+    model.set('amount', '50');
+    if (kind === 'others') model.set('queries', 'OTHERS');
+    assert.equal((await model.submit()).ok, true, kind);
+    assert.ok(!('payment_gateway' in sent[0]), 'an empty one is not sent');
+    model.choose('cancel');
+    assert.equal(model.get('paymentGateway'), 'cancel_withdrawal');
   }
-  model.set('transactionId', 'WD-1');
-  model.set('amount', '50');
-  await model.submit();
-  assert.equal(sent[0].payment_gateway, 'no_pg');
-  const changed = form().model;
-  changed.choose('delay');
-  changed.set('paymentGateway', 'WINPAY');
-  changed.choose('others');
-  assert.equal(changed.get('paymentGateway'), 'WINPAY');
-  assert.ok(!changed.isAuto('paymentGateway'));
-  const gone = form({ options: { ...OPTIONS, gateways: OPTIONS.gateways.filter((item) => item.value !== 'no_pg') } }).model;
-  gone.choose('delay');
-  assert.equal(gone.get('paymentGateway'), '');
-  assert.match(gone.problem('paymentGateway'), /not found.*pick the payment gateway/);
+  const strict = form({ required: ['paymentGateway'] }).model;
+  complete(strict, 'delay');
+  strict.set('paymentGateway', '');
+  assert.deepEqual(plain(strict.missing()), ['paymentGateway'], 'only when the ticket system itself insists on it');
 });
 
-test('a missing Transaction ID, payment gateway or amount blocks Create', async () => {
-  for (const key of ['transactionId', 'paymentGateway', 'amount']) {
+test('the status follows the ticket system: its default is filled in, and an empty one is left to it', async () => {
+  assert.equal(form().model.get('status'), 'Open');
+  for (const extra of [{ statusDefault: '' }, { statusDefault: 'Renamed' }, { statusDefault: 'Renamed', required: ['status'] }]) {
+    const { model, sent } = form(extra);
+    complete(model, 'delay');
+    assert.deepEqual([model.get('status'), model.problem('status'), plain(model.missing())], ['', '', []]);
+    await model.submit();
+    assert.ok(!('status' in sent[0]));
+  }
+  const strict = form({ statusDefault: '', required: ['status'] }).model;
+  complete(strict, 'delay');
+  assert.match(strict.problem('status'), /pick the status/);
+  assert.deepEqual(plain(strict.missing()), ['status']);
+});
+
+test('a missing Transaction ID or amount blocks Create', async () => {
+  for (const key of ['transactionId', 'amount']) {
     const { model, sent } = form();
     complete(model, 'delay');
     model.set(key, ' ');
@@ -305,14 +316,12 @@ test('the Tier V remark is only there for Tier V', () => {
 });
 
 test('an option or default that is not in the live lists stays empty with a message, and nothing is guessed', () => {
-  const none = form({ statusDefault: '' }).model;
-  none.choose('delay');
-  assert.equal(none.get('status'), '');
-  assert.match(none.problem('status'), /pick the status/);
-  assert.ok(none.missing().includes('status'));
   const gone = form({ options: { ...OPTIONS, levels: [{ value: 'vvip_old', label: 'VVIP old' }], departments: [{ id: 8, code: 'CS', name: 'CS' }], gateways: [], queries: [] } }).model;
   gone.choose('cancel');
   for (const key of ['vipLevel', 'departmentId', 'paymentGateway', 'queries']) { assert.equal(gone.get(key), '', key); assert.match(gone.problem(key), /not found/, key); }
+  assert.match(gone.problem('queries'), /^OTHERS \(FOR PYM\) was not found/);
+  gone.choose('delay');
+  assert.match(gone.problem('queries'), /^WD DELAY was not found/);
   gone.set('departmentId', '8');
   assert.equal(gone.problem('departmentId'), '');
 });
