@@ -203,6 +203,9 @@ function ticketReadAuthor(s) {
   if (!agentToken || !currentLiveChatAccount) return undefined;
   return { accountKey: currentLiveChatAccount, agentToken, ticketEmail: s?.escalation?.ticketEmail || storedTicketEmail(currentLiveChatAccount) };
 }
+// The departments and markets as the ticket system lists them, without the built-in fallbacks: the quick ticket only
+// fills in an option that is really there.
+let ticketConfigLive = { departments: [], markets: [] };
 async function fetchTicketConfig({ fresh = false } = {}) {
   if (!ESCALATION_TICKET_ENABLED) return;
   try {
@@ -213,6 +216,7 @@ async function fetchTicketConfig({ fresh = false } = {}) {
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || "Ticket integration is unavailable");
     ticketFields = data.fields || [];
+    ticketConfigLive = { departments: data.departments || [], markets: data.markets || [] };
     ticketDepartments = mergeTicketChoices(data.departments || [], TICKET_DEPARTMENT_FALLBACKS);
     ticketMarkets = mergeTicketChoices(data.markets || [], TICKET_MARKET_FALLBACKS);
     for (const s of Object.values(state)) {
@@ -2170,6 +2174,8 @@ document.getElementById("archivedFollowUp")?.addEventListener("click", (event) =
 
 function applyProfile(profile) {
   reportQaChat(profile); globalThis.AutoGreet?.nudge?.();
+  // After the lines below have put the chat on screen (or taken it away).
+  if (globalThis.PgLive) queueMicrotask(() => PgLive.chatOpened());
   archiveOpening = "";
   setArchivedView(profile);
   if (!profile || !profile.chat || !profile.chat.id) {
@@ -2486,7 +2492,7 @@ async function resolveBrandFromGroupId(chatId, groupID) {
     s.brand = matchedBrand;
     if (!s.escalation.brand) s.escalation.brand = deriveFullBrandCode(data.groupName);
     logDiagnostic(`Auto-detected brand "${s.brand}" from group "${data.groupName}"${data.groups && data.groups.length > 1 ? ` (chat's groups: ${data.groups.join(", ")})` : ""}.`);
-    if (activeChats[0]?.chatId === chatId) renderChats(activeChats);
+    if (activeChats[0]?.chatId === chatId) { renderChats(activeChats); globalThis.PgLive?.paint(); }
     checkLastUsername(chatId);
   } catch (err) {
     logDiagnostic(`Brand auto-detect request failed: ${err.message}`, "warn");
@@ -3321,7 +3327,8 @@ function renderPlayerInfo(chatId) {
     }
     const tier = String(s.matchedRow.tier || "—").trim();
     const tierDisplay = tier === "—" || /^tier\b/i.test(tier) ? tier : `Tier ${tier}`;
-    parts.push(field("Tier", isConfirmedNonVvip(s) ? '<span class="tier-pill tier-non-vvip">Non-VVIP</span>' : tier === "—" ? '<span class="pi-muted">—</span>' : `<span class="tier-pill">${escapeHtml(tierDisplay)}</span>`, " pi-tier"));
+    const glow = globalThis.PgLive?.glow(chatId, s) || { className: "", style: "" };
+    parts.push(field("Tier", isConfirmedNonVvip(s) ? '<span class="tier-pill tier-non-vvip">Non-VVIP</span>' : tier === "—" ? '<span class="pi-muted">—</span>' : `<span class="tier-pill${glow.className}"${glow.style}>${escapeHtml(tierDisplay)}</span>`, " pi-tier"));
     if (s.forcedVipFor && !s.matchedRow.tier) {
       parts.push(field("Note", "Not on the VIP list yet — force looked up", " pi-wide"));
     }
@@ -4281,6 +4288,7 @@ function refreshInquiryChips(card, chatId) {
   card.querySelector(".inquiry-chips").innerHTML = renderInquiryChips(chatId);
   const searchInput = card.querySelector(".inquiry-search");
   if (searchInput) searchInput.placeholder = state[chatId].inquiry.length ? "" : "Search inquiry…";
+  globalThis.PgLive?.showButton(card, chatId);
 }
 
 function renderInquiryDropdown(chatId, query) {
@@ -4513,6 +4521,7 @@ function renderExpandedCard(chat) {
         <div class="inquiry-box"><div class="inquiry-chips">${renderInquiryChips(chat.chatId)}</div><input type="text" class="inquiry-search" placeholder="${s.inquiry.length ? "" : "Search inquiry…"}" autocomplete="off" /><span class="inquiry-caret">▾</span></div>
         <div class="inquiry-dropdown ${s.inquiryDropdownOpen ? "" : "hidden"}">${renderInquiryDropdown(chat.chatId, "")}</div>
       </div>
+      <div class="quick-ticket-slot">${globalThis.PgLive?.button(chat.chatId) || ""}</div>
       <label class="field-label">Status</label>
       <div class="status-picker">
         <div class="status-box"><div class="status-chip-slot">${renderStatusChip(chat.chatId)}</div><input type="text" class="status-search" placeholder="${s.status ? "" : "Select status…"}" autocomplete="off" /><span class="inquiry-caret">▾</span></div>
@@ -7129,6 +7138,156 @@ function renderEscalationSection(chatId) {
   `;
 }
 
+// What links a new ticket to its chat and case. The chat's link goes on every ticket raised from a chat (looked up or
+// not), so Follow up can find the customer.
+function ticketChatContext(chatId, accountKey = currentLiveChatAccount) {
+  const s = state[chatId];
+  return {
+    caseContext: s.caRecordId && !s.lookupReadOnly ? { caRecordId: s.caRecordId, username: s.username, brand: s.brand, agentName: selectedAgent, accountKey, chatLink: s.chatUrl, training: !!s.training } : undefined,
+    chatLink: s.chatUrl || activeChats.find((c) => c.chatId === chatId)?.link || "",
+  };
+}
+
+// The one place a ticket from a form is sent: the New ticket form and the quick PG ticket.
+async function postNewTicket({ fields, files, author, caseContext, chatLink }) {
+  const ticket = JSON.stringify({ fields, author, caseContext, chatLink });
+  let body = ticket;
+  let headers = { "Content-Type": "application/json" };
+  if (files.length) {
+    body = new FormData();
+    body.append("ticket", ticket);
+    const attachmentField = ticketAttachmentField();
+    const partName = attachmentField?.key || attachmentField?.label || "Attachment";
+    for (const file of files) body.append(partName, file, file.name);
+    headers = undefined;
+  }
+  const res = await fetch("/ticket-create", { method: "POST", headers, body });
+  return res.json();
+}
+
+// ---- PG maintenance banner, Tier V glow, quick PG ticket (pg-features.js) ----
+// All three are OFF until an admin turns them ON (admin page); while OFF nothing below draws anything.
+let quickTicketPopup = null;
+let quickTicketOpening = false;
+globalThis.PgLive = globalThis.PgFeatures && document.getElementById("pgBanner") ? (() => {
+  const header = document.querySelector(".topbar");
+  const glow = PgFeatures.createGlow();
+  const openChat = () => state[activeChats[0]?.chatId];
+  const card = () => chatListEl.querySelector(`.chat-card[data-chat-id="${activeChats[0]?.chatId}"]`);
+  const live = {
+    glow: (chatId, s) => glow(`${chatId}|${String(s.username || "").toLowerCase()}`, isConfirmedNonVvip(s) ? "" : s.matchedRow?.tier, banner.features().tierGlow),
+    button(chatId) {
+      const s = state[chatId];
+      const wanted = PgFeatures.wantsQuickTicket({ on: ESCALATION_TICKET_ENABLED && banner.features().quickTicket, inquiries: s?.inquiry, maintenance: banner.isOnFor(s?.brand) });
+      return wanted ? PgFeatures.quickTicketButton(chatId) : "";
+    },
+    showButton(where, chatId) {
+      const slot = where?.querySelector(".quick-ticket-slot");
+      const html = live.button(chatId);
+      if (slot && slot.innerHTML !== html) slot.innerHTML = html;
+    },
+    chatOpened() {
+      quickTicketPopup?.chatChanged(activeChats[0]?.chatId || "");
+      return banner.chatOpened();
+    },
+    paint: () => banner.paint(),
+  };
+  const banner = PgFeatures.createBanner({
+    host: document.getElementById("pgBanner"),
+    load: async () => {
+      const res = await fetch("/pg-maintenance", { cache: "no-store", signal: AbortSignal.timeout(10_000) });
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error || "The maintenance status could not be read.");
+      return data;
+    },
+    getBrand: () => openChat()?.brand || "",
+    isTyping: PgFeatures.watchTyping(document),
+    wrapPaint: PgFeatures.keepFieldInPlace(document, header),
+    store: (() => { try { return sessionStorage; } catch (_) { return null; } })(),
+    onChange: () => {
+      const chatId = activeChats[0]?.chatId;
+      const shown = card();
+      if (!chatId || !shown) return;
+      live.showButton(shown, chatId);
+      const info = shown.querySelector(".player-info-slot");
+      if (info && !info.contains(document.activeElement)) info.innerHTML = renderPlayerInfo(chatId);
+    },
+  });
+  setInterval(banner.tick, 5_000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) void banner.tick(); });
+  setTimeout(banner.refresh, 0);
+  return live;
+})() : null;
+
+// Everything about the player is taken now: opening another chat while the popup is open does not change this ticket.
+async function openPgTicket(chatId, button) {
+  if (quickTicketPopup || quickTicketOpening) return;
+  const s = state[chatId];
+  if (!s) return;
+  quickTicketOpening = true;
+  const account = currentLiveChatAccount;
+  const player = { memberId: s.username || s.escalation.memberUserId, brand: s.escalation.brand || s.brand, tier: isConfirmedNonVvip(s) ? "" : s.matchedRow?.tier };
+  const context = ticketChatContext(chatId, account);
+  const ticketEmail = s.escalation.ticketEmail || storedTicketEmail(account);
+  const training = !!s.training;
+  const amount = s.escalation.amount;
+  let popup;
+  try {
+    if (button) { button.disabled = true; button.textContent = "Opening…"; }
+    if (!ticketFields.length || !ticketConfigLive.departments.length) await fetchTicketConfig({ fresh: true });
+    if (!ticketFields.length) { setStatus(`The ticket form could not be loaded (${ticketConfigError || "no fields"}).`, "error"); return; }
+    let defaultMarket = "";
+    try { defaultMarket = (await loadDefaultMarket(s)).code; } catch (_) { }
+    const field = (stateKey) => ticketFieldFor(TICKET_FIELD_SPECS.find((spec) => spec.stateKey === stateKey));
+    // Live options only, with the names the New ticket form shows.
+    const options = (stateKey) => (field(stateKey)?.options || []).filter((option) => option?.isActive !== false)
+      .map((option) => (typeof option === "string" ? { value: option, label: option } : { value: option.value, label: ticketChoiceDisplayLabel(field(stateKey).key, option.value, option.label || option.value) }));
+    const author = (email) => {
+      const agentToken = liveChatAgentTokens()[account];
+      return agentToken && account ? { accountKey: account, agentToken, ticketEmail: email || ticketEmail } : undefined;
+    };
+    popup = PgFeatures.openQuickTicket({
+      chatId, player, amount, defaultMarket,
+      note: previewMode ? "Admin preview: no ticket is created here. Use Test new features on this page." : "",
+      options: { queries: options("queries"), gateways: options("paymentGateway"), statuses: options("status"), levels: options("vipLevel"), brands: options("brand"), departments: ticketConfigLive.departments, markets: ticketConfigLive.markets },
+      statusDefault: field("status")?.defaultValue || "",
+      shrink: compressPicture,
+      findDuplicate: async (transactionId) => {
+        if (previewMode || training) return [];
+        const res = await fetch("/ticket-list", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ q: transactionId, fresh: true, author: author() }) });
+        const data = await res.json();
+        if (!data.ok) throw new Error(data.error || "Ticket search failed");
+        const key = field("transactionId")?.key;
+        const same = (value) => String(value ?? "").trim().toLowerCase() === transactionId.toLowerCase();
+        return (data.tickets || []).filter((ticket) => same(ticket.fields?.[key])).map((ticket) => ticket.ref);
+      },
+      create: async ({ values, files, ticketEmail: entered }) => {
+        if (previewMode) return { ok: false, error: "Admin preview: no ticket was created." };
+        if (training) return { ok: false, error: "Training player: no ticket was created. In a real chat this button creates the ticket." };
+        const { fields, error } = PgFeatures.buildTicketFields({ specs: TICKET_FIELD_SPECS, fieldFor: ticketFieldFor, values, departments: ticketConfigLive.departments, markets: ticketConfigLive.markets });
+        if (error) return { ok: false, error };
+        if (ticketCreateInFlight.has(chatId)) return { ok: false, error: "Another ticket for this chat is being created. Try again in a moment." };
+        ticketCreateInFlight.add(chatId);
+        try {
+          const data = await postNewTicket({ fields, files, author: author(entered), ...context });
+          if (!data.ok) return data;
+          noteTicketAccountUsed(data);
+          if (entered) storeTicketEmail(account, entered);
+          ticketSearchResultsByChat.delete(chatId);
+          setStatus(data.warning || `Ticket ${data.ref} created for ${player.memberId}.`, data.warning ? "error" : "success");
+          return data;
+        } finally { ticketCreateInFlight.delete(chatId); }
+      },
+      onClose: () => { quickTicketPopup = null; },
+    });
+    quickTicketPopup = popup;
+    popup.chatChanged(activeChats[0]?.chatId || "");
+  } finally {
+    quickTicketOpening = false;
+    if (button?.isConnected) { button.disabled = false; button.textContent = "Open PG ticket"; }
+  }
+}
+
 // The training player also sees every custom bonus from the admin page, with sample values.
 function fillTrainingConfiguredBonuses(row) {
   if (!row) return;
@@ -8291,38 +8450,11 @@ chatListEl.addEventListener("click", async (e) => {
       card.querySelector(".escalation-slot").innerHTML = renderEscalationSection(chatId);
       return;
     }
-    const fields = {};
-    for (const spec of TICKET_FIELD_SPECS) {
-      const field = ticketFieldFor(spec);
-      const value = e[spec.stateKey];
-      if (!field || value === "" || value === null || value === undefined) continue;
-      if (field.type === "NUMBER" || field.type === "CURRENCY") {
-        const numericValue = Number(value);
-        if (!Number.isFinite(numericValue)) {
-          s.escalationError = `${field.label} must be a number.`;
-          card.querySelector(".escalation-slot").innerHTML = renderEscalationSection(chatId);
-          return;
-        }
-        fields[field.key] = numericValue;
-      } else {
-        fields[field.key] = value;
-      }
-    }
-    const selectedDepartment = ticketDepartments.find((item) => String(item.id) === String(e.departmentId));
-    if (!selectedDepartment) {
-      s.escalationError = "Choose a valid destination department.";
+    const { fields, error: fieldError } = PgFeatures.buildTicketFields({ specs: TICKET_FIELD_SPECS, fieldFor: ticketFieldFor, values: e, departments: ticketDepartments, markets: ticketMarkets });
+    if (fieldError) {
+      s.escalationError = fieldError;
       card.querySelector(".escalation-slot").innerHTML = renderEscalationSection(chatId);
       return;
-    }
-    fields.toDepartment = selectedDepartment.code || selectedDepartment.name;
-    if (e.marketId) {
-      const selectedMarket = ticketMarkets.find((item) => String(item.id) === String(e.marketId));
-      if (!selectedMarket) {
-        s.escalationError = "Choose a valid market.";
-        card.querySelector(".escalation-slot").innerHTML = renderEscalationSection(chatId);
-        return;
-      }
-      fields.market = selectedMarket.code || selectedMarket.label;
     }
     btn.disabled = true;
     btn.textContent = "Creating…";
@@ -8330,26 +8462,7 @@ chatListEl.addEventListener("click", async (e) => {
     ticketCreateInFlight.add(chatId);
     try {
       const files = ticketAttachmentsByChat.get(chatId) || [];
-      const agentToken = liveChatAgentTokens()[currentLiveChatAccount];
-      const author = agentToken && currentLiveChatAccount ? { accountKey: currentLiveChatAccount, agentToken, ticketEmail: s.escalation.ticketEmail || storedTicketEmail(currentLiveChatAccount) } : undefined;
-      const caseContext = s.caRecordId && !s.lookupReadOnly ? { caRecordId: s.caRecordId, username: s.username, brand: s.brand, agentName: selectedAgent, accountKey: currentLiveChatAccount, chatLink: s.chatUrl, training: !!s.training } : undefined;
-      // The chat's link goes on every ticket raised from a chat (looked up or not), so Follow up can find the customer.
-      const chatLink = s.chatUrl || activeChats.find((c) => c.chatId === chatId)?.link || "";
-      let requestBody;
-      let headers;
-      if (files.length) {
-        const form = new FormData();
-        form.append("ticket", JSON.stringify({ fields, author, caseContext, chatLink }));
-        const attachmentField = ticketAttachmentField();
-        const partName = attachmentField?.key || attachmentField?.label || "Attachment";
-        for (const file of files) form.append(partName, file, file.name);
-        requestBody = form;
-      } else {
-        headers = { "Content-Type": "application/json" };
-        requestBody = JSON.stringify({ fields, author, caseContext, chatLink });
-      }
-      const res = await fetch("/ticket-create", { method: "POST", headers, body: requestBody });
-      const data = await res.json();
+      const data = await postNewTicket({ fields, files, author: ticketAuthor(s), ...ticketChatContext(chatId) });
       if (!data.ok) { failure = data; if (data.needTicketEmail) s.ticketEmailNeeded = true; throw new Error(data.error || "Submit failed"); }
       s.ticketRef = data.ref;
       s.ticketNotice = data.warning || "";
@@ -8373,6 +8486,11 @@ chatListEl.addEventListener("click", async (e) => {
     }
     saveState();
     card.querySelector(".escalation-slot").innerHTML = renderEscalationSection(chatId);
+  }
+
+  if (btn.dataset.action === "openQuickTicket") {
+    await openPgTicket(chatId, btn);
+    return;
   }
 
   if (btn.dataset.action === "recheckTicketAccount") {

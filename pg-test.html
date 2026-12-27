@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Test new features</title>
+  <link rel="stylesheet" href="style.css?v=20261225-7" />
+  <link rel="stylesheet" href="pg-features.css?v=20261227-1" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-row"><div class="brand"><span class="brand-mark">◆</span><span class="brand-name">Console</span></div></div>
+    <span class="agent-badge">Test agent</span>
+    <div id="pgBanner" class="pg-banner" role="status" hidden></div>
+  </header>
+  <nav class="main-tabs" aria-label="App sections">
+    <button type="button" class="main-tab active" data-tab="Retention">Retention</button>
+    <button type="button" class="main-tab" data-tab="Blast">Blast</button>
+    <button type="button" class="main-tab" data-tab="Tickets">Tickets</button>
+    <button type="button" class="main-tab" data-tab="Knowledge">Knowledge</button>
+    <button type="button" class="main-tab" data-tab="QA">QA</button>
+  </nav>
+  <div class="claim-ticket-preview pg-test-mode" style="margin: 8px 12px 0">TEST MODE, nothing is saved or sent</div>
+  <main id="card" class="chat-list"></main>
+  <script src="pg-features.js?v=20261227-1"></script>
+  <script src="pg-test.js?v=20261227-1"></script>
+</body>
+</html>

@@ -19,6 +19,11 @@
     "/exclusion-count-admin.js",
     "/transcript-download-admin.js",
     "/missed-chat-admin.js",
-    "/admin-controls.js"
+    "/admin-controls.js",
+    "/pg-features.js",
+    "/pg-features.css",
+    "/pg-admin.js",
+    "/pg-test.html",
+    "/pg-test.js"
   ]
 }

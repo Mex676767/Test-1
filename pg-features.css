@@ -1,0 +1,57 @@
+/* PG maintenance banner, Tier V glow and the quick PG ticket: used by the widget and by the admin page's test area. */
+
+.pg-banner { margin: 0 -12px -11px; font-size: 12px; line-height: 1.45; }
+.pg-banner[hidden] { display: none; }
+/* Only while a banner shows: the header stays in place when the agent scrolls. */
+.topbar:has(.pg-banner:not([hidden])) { position: sticky; top: 0; z-index: 90; flex-shrink: 0; border-bottom: 0; }
+html.pg-banner-on body { height: auto; }
+html.pg-banner-on #knowledgeView iframe { min-height: max(320px, calc(100vh - 230px)); }
+
+.pg-red { position: relative; display: block; width: 100%; padding: 9px 12px 10px; border: 0; background: #b3131b; color: #fff; font: inherit; text-align: left; }
+.pg-item { padding-right: 26px; overflow-wrap: anywhere; }
+.pg-item strong { display: block; font-size: 13px; font-weight: 700; }
+.pg-facts i { font-style: normal; opacity: .75; }
+.pg-facts span { display: inline-block; }
+.pg-late { font-weight: 700; text-decoration: underline; text-underline-offset: 2px; }
+.pg-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 10px; margin-top: 6px; }
+.pg-red .pg-foot > span:first-child { font-weight: 600; }
+.pg-stale { white-space: nowrap; font-weight: 400; }
+.pg-fold { position: absolute; top: 5px; right: 6px; width: 28px; height: 28px; border: 0; border-radius: 6px; background: transparent; color: #fff; font: inherit; cursor: pointer; }
+.pg-fold:hover { background: rgba(255, 255, 255, .18); }
+.pg-folded { display: flex; align-items: center; gap: 8px; padding: 4px 12px; cursor: pointer; }
+.pg-folded strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; }
+.pg-banner button:focus-visible { outline: 2px solid #fff; outline-offset: -3px; }
+.pg-green { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 10px; padding: 7px 12px; background: #0b6b45; color: #fff; overflow-wrap: anywhere; }
+
+/* The glow is drawn with shadow only, so the badge keeps its size and nothing around it moves. */
+.tier-pill.tier-v-glow { border-color: #e0a800; background: #ffd34d; color: #2b1d00; box-shadow: 0 0 0 2px rgba(255, 200, 40, .55), 0 0 7px 2px rgba(255, 190, 20, .7); }
+.tier-pill.tier-v-pulse { animation: tier-v-pulse 1s ease-in-out 4; }
+@keyframes tier-v-pulse { 50% { box-shadow: 0 0 0 4px rgba(255, 200, 40, .8), 0 0 13px 5px rgba(255, 190, 20, .85); } }
+@media (prefers-reduced-motion: reduce) { .tier-pill.tier-v-pulse { animation: none; } }
+
+.quick-ticket-slot:empty { display: none; }
+.quick-ticket-slot { margin: 8px 0 2px; }
+.quick-ticket-open { width: 100%; }
+.quick-ticket-other { margin-top: 12px; padding: 8px 10px; border: 1px solid var(--gold); border-radius: 8px; background: var(--gold-soft); color: var(--text); font-size: 12px; line-height: 1.45; }
+.quick-ticket-other[hidden], .quick-ticket-files[hidden], .quick-ticket .claim-ticket-email[hidden], .quick-ticket .auto-tag[hidden] { display: none; }
+.quick-ticket-kinds { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 14px 0 12px; }
+.quick-ticket-kinds button { min-height: 42px; padding: 5px 4px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-2); color: var(--text); font: inherit; font-size: 12px; font-weight: 600; line-height: 1.25; cursor: pointer; }
+.quick-ticket-kinds button:hover { border-color: var(--blue); }
+.quick-ticket-kinds button[aria-pressed="true"] { border-color: var(--blue); background: color-mix(in srgb, var(--blue) 18%, var(--surface)); }
+.quick-ticket-kinds button:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+.quick-ticket-start { margin: 0; color: var(--text-muted); font-size: 12px; }
+.quick-ticket-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.quick-ticket-field { min-width: 0; }
+.quick-ticket-field[data-row="transactionId"], .quick-ticket-field[data-row="paymentGateway"], .quick-ticket-field[data-row="queries"], .quick-ticket-field[data-row="departmentId"], .quick-ticket-field[data-row="remarks"] { grid-column: 1 / -1; }
+.quick-ticket-field .field-label { margin-top: 0; white-space: nowrap; }
+.quick-ticket-field .auto-tag { margin-left: 2px; padding: 0 5px; }
+.quick-ticket-field .input { width: 100%; margin: 0; }
+.quick-ticket-field.bad .input { border-color: var(--danger); box-shadow: 0 0 0 1px var(--danger); }
+.quick-ticket-problem { margin-top: 3px; color: var(--danger); font-size: 11px; line-height: 1.4; }
+.quick-ticket-problem:empty { display: none; }
+.quick-ticket-files { margin-top: 12px; }
+.quick-ticket .claim-ticket-actions { position: sticky; bottom: -16px; margin: 12px -18px -16px; padding: 12px 18px 16px; border-top: 1px solid var(--border); background: var(--surface); }
+.quick-ticket .claim-ticket-actions .submit-btn { margin: 0; }
+.quick-ticket-done { display: grid; justify-items: center; gap: 10px; padding: 22px 0 8px; }
+.quick-ticket-done p { margin: 0; color: var(--teal); font-weight: 600; }
+.quick-ticket-done strong { font-size: 20px; color: var(--text); }
