@@ -201,7 +201,7 @@ test('the button: for the inquiry, or for a maintenance on this brand, and not o
 
 const OPTIONS = {
   queries: [{ value: 'wd_delay', label: 'WD DELAY' }, { value: 'OTHERS', label: 'OTHERS' }],
-  gateways: [{ value: 'ONEPAY', label: 'ONEPAY' }, { value: 'WINPAY', label: 'WINPAY' }, { value: 'cancel_withdrawal', label: 'CANCEL WITHDRAWAL' }],
+  gateways: [{ value: 'ONEPAY', label: 'ONEPAY' }, { value: 'WINPAY', label: 'WINPAY' }, { value: 'no_pg', label: "NOT BELONG TO ANY PG'S" }, { value: 'cancel_withdrawal', label: 'CANCEL WITHDRAWAL' }],
   statuses: [{ value: 'Open', label: 'Open' }, { value: 'SOLVED', label: 'CS TEAM SOLVED' }],
   levels: [{ value: 'VVIP', label: 'VVIP' }, { value: '4_8', label: '4-8' }],
   brands: [{ value: 'EZ96', label: 'EZ96' }, { value: 'VS96', label: 'VS96' }],
@@ -243,7 +243,30 @@ test('Cancel Withdrawal does not ask for a payment gateway; Others asks for the 
   model.choose('cancel');
   assert.deepEqual(plain(model.missing()), ['transactionId', 'amount']);
   model.choose('others');
-  assert.deepEqual(plain(model.missing()), ['transactionId', 'paymentGateway', 'amount', 'queries']);
+  assert.deepEqual(plain(model.missing()), ['transactionId', 'amount', 'queries']);
+});
+
+test("the payment gateway starts as NOT BELONG TO ANY PG'S for WD Delay and Others, and can be changed", async () => {
+  const { model, sent } = form();
+  for (const [kind, gateway] of [['delay', 'no_pg'], ['others', 'no_pg'], ['cancel', 'cancel_withdrawal'], ['delay', 'no_pg']]) {
+    model.choose(kind);
+    assert.equal(model.get('paymentGateway'), gateway, kind);
+    assert.ok(model.isAuto('paymentGateway'), kind);
+  }
+  model.set('transactionId', 'WD-1');
+  model.set('amount', '50');
+  await model.submit();
+  assert.equal(sent[0].payment_gateway, 'no_pg');
+  const changed = form().model;
+  changed.choose('delay');
+  changed.set('paymentGateway', 'WINPAY');
+  changed.choose('others');
+  assert.equal(changed.get('paymentGateway'), 'WINPAY');
+  assert.ok(!changed.isAuto('paymentGateway'));
+  const gone = form({ options: { ...OPTIONS, gateways: OPTIONS.gateways.filter((item) => item.value !== 'no_pg') } }).model;
+  gone.choose('delay');
+  assert.equal(gone.get('paymentGateway'), '');
+  assert.match(gone.problem('paymentGateway'), /not found.*pick the payment gateway/);
 });
 
 test('a missing Transaction ID, payment gateway or amount blocks Create', async () => {

@@ -215,6 +215,8 @@
     ["queries", "Query type"], ["memberUserId", "Member ID"], ["brand", "Brand"], ["departmentId", "Department"],
     ["marketId", "Market"], ["vipLevel", "Level"], ["remarks", "Remarks"],
   ];
+  // Filled in for WD Delay and Others; the agent can still pick the real payment gateway.
+  const DEFAULT_GATEWAY = "NOT BELONG TO ANY PG'S";
   const NUMBERLIKE = /^\d+(?:\.\d+)?$/;
   const plainAmount = (value) => String(value ?? "").replace(/[,\s]/g, "");
   const activeOptions = (options) => (options || []).filter((option) => option && option.isActive !== false && option.value !== undefined && option.value !== null)
@@ -252,7 +254,8 @@
     }
     const cancel = pick(lists.paymentGateway, "cancel_withdrawal");
     own["cancel:paymentGateway"] = { value: cancel?.value || "", auto: !!cancel, problem: cancel ? "" : "CANCEL WITHDRAWAL was not found in the list. Please pick the payment gateway." };
-    own["pick:paymentGateway"] = { value: "", auto: false, problem: "" };
+    const usual = pick(lists.paymentGateway, DEFAULT_GATEWAY);
+    own["pick:paymentGateway"] = { value: usual?.value || "", auto: !!usual, problem: usual ? "" : `${DEFAULT_GATEWAY} was not found in the list. Please pick the payment gateway.` };
     const slot = (key) => (key === "queries" ? own[`${kind}:queries`] : key === "paymentGateway" ? own[kind === "cancel" ? "cancel:paymentGateway" : "pick:paymentGateway"] : null);
 
     let kind = "", busy = false, done = false, agreedTo = null;
