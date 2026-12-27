@@ -364,11 +364,33 @@ test('the New ticket form and the quick ticket send through the same function, t
   assert.deepEqual(JSON.parse(posts[2][1].body).tracking, { inquiry: ['PG Maintenance'], queryType: 'query_type:wd_delay' }, 'the query type goes along as the form shows it');
 });
 
-test('the button is the first thing in the chat, in the widget and in the test preview', () => {
-  const card = fn('renderExpandedCard'), preview = read('pg-test.js');
-  assert.ok(card.indexOf('quick-ticket-slot') > 0 && card.indexOf('quick-ticket-slot') < card.indexOf('ca-customer-section'));
-  assert.ok(preview.indexOf('<div class="quick-ticket-slot">') < preview.indexOf('ca-customer-section'));
-  assert.equal(card.split('quick-ticket-slot').length, 2, 'only once');
+test('the button is right under the customer lookup, in the widget and in the test preview', () => {
+  for (const card of [fn('renderExpandedCard'), read('pg-test.js').slice(read('pg-test.js').indexOf('card.innerHTML = `<div class="chat-card">'))]) {
+    const at = card.indexOf('<div class="quick-ticket-slot">');
+    assert.ok(card.indexOf('username-row') < at && at < card.indexOf('player-info-slot'));
+    assert.equal(card.split('<div class="quick-ticket-slot">').length, 2, 'only once');
+  }
+});
+
+test('the button needs a finished lookup of the player in the username box', () => {
+  const sandbox = vm.createContext({});
+  vm.runInContext(`${fn('caseNeverLookedUp')}\n${fn('playerLookedUp')}`, sandbox);
+  const looked = (s) => sandbox.playerLookedUp(s);
+  assert.equal(looked({ username: 'player1', lookedUpFor: 'player1' }), true, 'also when nothing was found');
+  assert.equal(looked({ username: 'Player1 ', lookedUpFor: 'player1', usernameDraft: 'PLAYER1' }), true);
+  assert.equal(looked({ username: 'player1', lookedUpFor: 'player1', usernameDraft: 'player2' }), false, 'another name typed in');
+  assert.equal(looked({ username: 'player2', lookedUpFor: 'player1', matchedRow: {}, caRecordId: 'rec' }), false);
+  assert.equal(looked({ username: 'player1', lookedUpFor: '', matchedRow: {}, caRecordId: 'rec' }), false, 'the last lookup failed');
+  assert.equal(looked({ username: 'player1', lookedUpFor: 'player1', lookupInFlight: true }), false);
+  assert.equal(looked({ username: 'player1' }), false);
+  assert.equal(looked({ username: 'player1', caRecordId: 'rec' }), true, 'a chat saved before this version');
+  assert.equal(looked({ username: 'player2', usernameDraft: 'player2', caRecordId: 'rec' }), false, 'such a chat, with another name typed in');
+  assert.equal(looked({ username: 'player2', lookedUpFor: 'player1', usernameDraft: 'player1' }), true, 'the first name typed back in');
+  assert.equal(looked({}), false);
+  assert.equal(looked(undefined), false);
+  const run = fn('runLookup');
+  assert.ok(run.indexOf('s.lookedUpFor = ""') < run.indexOf('await fetchBonusRow') && run.indexOf('await fetchBonusRow') < run.indexOf('s.lookedUpFor = username'));
+  assert.match(app, /wanted && playerLookedUp\(s\)/);
 });
 
 test('admin page: the Go live switches are gone, and every element its script uses is there', () => {

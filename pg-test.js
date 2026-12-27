@@ -48,9 +48,9 @@
     const { memberId, name, tier } = player();
     const look = glow(memberId, tier, true);
     card.innerHTML = `<div class="chat-card">
-      <div class="quick-ticket-slot">${buttonHtml()}</div>
       <section class="ca-section ca-customer-section"><div class="ca-section-head"><div><strong>Customer</strong></div></div>
         <label class="field-label">Username or user ID</label><div class="username-row"><input class="input mono" value="${esc(memberId)}" readonly /></div>
+        <div class="quick-ticket-slot">${buttonHtml()}</div>
         <div class="player-info-slot"><div class="player-info"><div class="pi-field"><span class="pi-label">Last username</span><span class="pi-value">${esc(memberId)}</span></div><div class="pi-field pi-name"><span class="pi-label">Name</span><span class="pi-value">${esc(name)}</span></div>
         <div class="pi-field pi-tier"><span class="pi-label">Tier</span><span class="pi-value">${tier ? `<span class="tier-pill${look.className}"${look.style}>${esc(tier)}</span>` : '<span class="pi-muted">—</span>'}</span></div></div></div></section>
       <section class="ca-section ca-case-section"><div class="ca-section-head"><div><strong>Case details</strong></div></div>
