@@ -1,0 +1,353 @@
+// PG maintenance banner, Tier V glow and the quick PG ticket: the parts agents see. Fakes only, no page and no server.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+
+const read = (name) => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+const context = vm.createContext({});
+vm.runInContext(read('pg-features.js'), context);
+const Pg = context.PgFeatures;
+const app = read('app.js');
+const fn = (name) => { const match = app.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}`, 'm')); assert.ok(match, name); return match[0]; };
+const plain = (value) => JSON.parse(JSON.stringify(value));
+
+const NOW = Date.UTC(2026, 11, 27, 6, 0); // 14:00 in Malaysia
+const HOUR = 3_600_000;
+const record = (extra = {}) => ({ id: 'm1', affects: 'Both', brands: [], startedAt: NOW - HOUR, expectedEndAt: null, note: '', updatedAt: 1, ...extra });
+const ALL_ON = { banner: true, tierGlow: true, quickTicket: true };
+
+function bannerWorld(first = {}) {
+  const w = { now: NOW, brand: 'EZ', typing: false, changes: 0, loads: 0, answer: { features: ALL_ON, active: record(), ended: null, ...first }, saved: new Map() };
+  let click;
+  w.host = { innerHTML: '', hidden: true, addEventListener: (type, run) => { click = run; } };
+  w.open = () => Pg.createBanner({
+    host: w.host, now: () => w.now, getBrand: () => w.brand, isTyping: () => w.typing, onChange: () => { w.changes += 1; },
+    store: { getItem: (key) => w.saved.get(key) ?? null, setItem: (key, value) => w.saved.set(key, value) },
+    load: async () => { w.loads += 1; if (!w.answer) throw new Error('down'); return { now: w.now, ...w.answer }; },
+  });
+  w.banner = w.open();
+  w.press = (what) => click({ target: { closest: () => ({ dataset: { pg: what } }) } });
+  return w;
+}
+
+test('red banner: one general notice with affects, start, expected end and no payment gateway name', () => {
+  const html = Pg.bannerHtml({ active: record({ pg: 'ONEPAY', pgLabel: 'ONEPAY' }), brand: 'EZ', now: NOW });
+  assert.match(html, /<strong>PG MAINTENANCE<\/strong>/);
+  assert.match(html, /Affects: Both.*Since: 27\/12\/2026 13:00.*Expected end: Not confirmed/);
+  assert.match(html, /Log the inquiry as PG Maintenance if the chat is about this/);
+  assert.doesNotMatch(html, /ONEPAY/);
+  assert.match(Pg.bannerHtml({ active: record({ expectedEndAt: NOW + HOUR }), brand: 'EZ', now: NOW }), /Expected end: 27\/12\/2026 15:00/);
+});
+
+test('nothing active: no HTML at all and the banner takes no space', async () => {
+  assert.equal(Pg.bannerHtml({ now: NOW }), '');
+  const w = bannerWorld({ active: null });
+  await w.banner.refresh();
+  assert.equal(w.host.hidden, true);
+  assert.equal(w.host.innerHTML, '');
+});
+
+test('brands: hidden for another brand, shown with the brand names while the brand is unknown or no chat is open', () => {
+  const active = record({ brands: ['EZ', 'VS'] });
+  assert.match(Pg.bannerHtml({ active, brand: 'ez', now: NOW }), /PG MAINTENANCE/);
+  assert.equal(Pg.bannerHtml({ active, brand: 'RM', now: NOW }), '');
+  assert.match(Pg.bannerHtml({ active, brand: '', now: NOW }), /Brands: EZ, VS/);
+  assert.equal(Pg.bannerHtml({ ended: { brands: ['VS'], endedAt: NOW }, brand: 'EZ', now: NOW }), '');
+});
+
+test('green message for ten minutes after it ends, then nothing, also without a new answer from the server', async () => {
+  const w = bannerWorld({ active: null, ended: { id: 'm1', brands: [], endedAt: NOW } });
+  await w.banner.refresh();
+  assert.match(w.host.innerHTML, /PG is back to normal/);
+  w.now += 10 * 60_000 - 1;
+  w.banner.paint();
+  assert.equal(w.host.hidden, false);
+  w.now += 1;
+  w.banner.paint();
+  assert.equal(w.host.hidden, true);
+});
+
+test('an expected end that has passed stays red and says so', () => {
+  const html = Pg.bannerHtml({ active: record({ expectedEndAt: NOW - 1 }), now: NOW });
+  assert.match(html, /pg-red/);
+  assert.match(html, /Expected end has passed/);
+});
+
+test('a failed refresh keeps the last banner and says when it was last checked', async () => {
+  const w = bannerWorld();
+  await w.banner.refresh();
+  w.answer = null;
+  w.now += 60_000;
+  await w.banner.tick();
+  assert.equal(w.loads, 2);
+  assert.match(w.host.innerHTML, /PG MAINTENANCE/);
+  assert.match(w.host.innerHTML, /Last checked 14:00/);
+});
+
+test('HTML in the note and the brand names is shown as plain text', () => {
+  const html = Pg.bannerHtml({ active: record({ note: '<img src=x onerror=alert(1)>', brands: ['<b>EZ'] }), now: NOW });
+  assert.doesNotMatch(html, /<img|<b>EZ/);
+  assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/);
+});
+
+test('folding stays for the same notice, also after a reload; an edited or new one opens again', async () => {
+  const w = bannerWorld();
+  await w.banner.refresh();
+  w.press('fold');
+  assert.match(w.host.innerHTML, /pg-folded/);
+  const reloaded = w.open();
+  await reloaded.refresh();
+  assert.match(w.host.innerHTML, /pg-folded/);
+  w.answer.active = record({ updatedAt: 2 });
+  await reloaded.refresh();
+  assert.doesNotMatch(w.host.innerHTML, /pg-folded/);
+  w.press('fold');
+  w.press('unfold');
+  assert.doesNotMatch(w.host.innerHTML, /pg-folded/);
+});
+
+test('while the agent types, a change waits; it is applied afterwards', async () => {
+  const w = bannerWorld({ active: null });
+  await w.banner.refresh();
+  w.answer.active = record();
+  w.typing = true;
+  await w.banner.refresh();
+  assert.equal(w.host.hidden, true);
+  w.typing = false;
+  await w.banner.tick();
+  assert.equal(w.host.hidden, false);
+});
+
+test('the server is asked once a minute, and when a chat opens at most every ten seconds', async () => {
+  const w = bannerWorld();
+  await w.banner.refresh();
+  for (let i = 0; i < 11; i += 1) { w.now += 5_000; await w.banner.tick(); }
+  assert.equal(w.loads, 1);
+  w.now += 5_000;
+  await w.banner.tick();
+  assert.equal(w.loads, 2);
+  await w.banner.chatOpened();
+  assert.equal(w.loads, 2);
+  w.now += 10_000;
+  await w.banner.chatOpened();
+  assert.equal(w.loads, 3);
+});
+
+test('all switches OFF: no banner, no glow, no button', async () => {
+  const w = bannerWorld({ features: { banner: false, tierGlow: false, quickTicket: false } });
+  await w.banner.refresh();
+  assert.equal(w.host.innerHTML, '');
+  assert.equal(w.host.hidden, true);
+  assert.equal(w.banner.isOnFor('EZ'), false);
+  assert.deepEqual(plain(Pg.createGlow()('chat', 'Tier V', w.banner.features().tierGlow)), { className: '', style: '' });
+  assert.equal(Pg.wantsQuickTicket({ on: w.banner.features().quickTicket, inquiries: ['PG Maintenance'], maintenance: true }), false);
+  const html = read('index.html');
+  assert.match(html, /<div id="pgBanner"[^>]* hidden><\/div>/);
+  assert.ok(html.indexOf('id="pgBanner"') < html.indexOf('class="main-tabs"'), 'above the tabs, so it shows on all of them');
+});
+
+test('glow: Tier V only, a soft pulse first and then steady; another chat starts fresh', () => {
+  let now = 0;
+  const glow = Pg.createGlow(() => now);
+  assert.match(glow('a', 'Tier V', true).className, /tier-v-pulse/);
+  now = 1500;
+  assert.match(glow('a', 'V', true).style, /-1500ms/, 'a redraw carries on instead of starting again');
+  now = 5000;
+  assert.equal(glow('a', 'Tier V', true).className, ' tier-v-glow');
+  for (const tier of ['Tier 3', 'Tier IV', 'Tier VI', 'VIP', '', undefined, null]) assert.equal(glow('b', tier, true).className, '', String(tier));
+  assert.match(glow('c', 'Tier V', true).className, /tier-v-pulse/);
+  assert.match(read('pg-features.css'), /prefers-reduced-motion/);
+});
+
+test('the button: for the inquiry, or for a maintenance on this brand, and not otherwise', async () => {
+  const wants = (extra) => Pg.wantsQuickTicket({ on: true, ...extra });
+  assert.equal(wants({ inquiries: ['PG Maintenance'] }), true);
+  assert.equal(wants({ inquiries: ['Feedback'] }), false);
+  assert.equal(wants({}), false);
+  const w = bannerWorld({ active: record({ brands: ['EZ'] }) });
+  await w.banner.refresh();
+  assert.equal(wants({ maintenance: w.banner.isOnFor('EZ') }), true);
+  assert.equal(wants({ maintenance: w.banner.isOnFor('VS') }), false);
+  assert.equal(wants({ maintenance: w.banner.isOnFor('') }), false, 'brand not known yet');
+});
+
+/* ---- the ticket form ---- */
+
+const OPTIONS = {
+  queries: [{ value: 'wd_delay', label: 'WD DELAY' }, { value: 'OTHERS', label: 'OTHERS' }],
+  gateways: [{ value: 'ONEPAY', label: 'ONEPAY' }, { value: 'WINPAY', label: 'WINPAY' }, { value: 'cancel_withdrawal', label: 'CANCEL WITHDRAWAL' }],
+  statuses: [{ value: 'Open', label: 'Open' }, { value: 'SOLVED', label: 'CS TEAM SOLVED' }],
+  levels: [{ value: 'VVIP', label: 'VVIP' }, { value: '4_8', label: '4-8' }],
+  brands: [{ value: 'EZ96', label: 'EZ96' }, { value: 'VS96', label: 'VS96' }],
+  departments: [{ id: 7, code: 'PYM_MYR', name: 'PAYMENT MYR/PHP/PKR' }, { id: 8, code: 'CS', name: 'CS' }],
+  markets: [{ id: 1, code: 'MYR', label: 'Malaysia' }],
+};
+const FIELD = { memberUserId: 'member_id', brand: 'member_platform', queries: 'query_type', status: 'status', transactionId: 'transaction_id', paymentGateway: 'payment_gateway', amount: 'amount', remarks: 'remarks', vipLevel: 'member_level' };
+const SPECS = Object.keys(FIELD).map((stateKey) => ({ stateKey }));
+const build = (values) => plain(Pg.buildTicketFields({ specs: SPECS, fieldFor: ({ stateKey }) => ({ key: FIELD[stateKey], label: stateKey, type: stateKey === 'amount' ? 'NUMBER' : 'TEXT' }), values, departments: OPTIONS.departments, markets: OPTIONS.markets }));
+
+function form(extra = {}, { duplicates = [] } = {}) {
+  const sent = [];
+  const model = Pg.quickTicketModel({
+    player: { memberId: 'fakeplayer', brand: 'EZ96', tier: 'Tier V' }, options: OPTIONS, statusDefault: 'Open', defaultMarket: 'MYR',
+    findDuplicate: async () => duplicates, create: async ({ values }) => { sent.push(build(values).fields); return { ok: true, ref: `TK-${sent.length}` }; }, ...extra,
+  });
+  return { model, sent };
+}
+function complete(model, kind) {
+  model.choose(kind);
+  model.set('transactionId', 'WD-1');
+  model.set('amount', '1,250.50');
+  if (kind === 'others') model.set('queries', 'OTHERS');
+  if (kind !== 'cancel') model.set('paymentGateway', 'ONEPAY');
+}
+
+test('each of the three buttons sends its own query type and payment gateway, with the department, market and level filled in', async () => {
+  const expected = { delay: ['wd_delay', 'ONEPAY'], cancel: ['wd_delay', 'cancel_withdrawal'], others: ['OTHERS', 'ONEPAY'] };
+  for (const [kind, [query, gateway]] of Object.entries(expected)) {
+    const { model, sent } = form();
+    complete(model, kind);
+    assert.equal((await model.submit()).ok, true, kind);
+    assert.deepEqual(sent, [{ member_id: 'fakeplayer', member_platform: 'EZ96', query_type: query, status: 'Open', transaction_id: 'WD-1', payment_gateway: gateway, amount: 1250.5, remarks: Pg.TIER_V_REMARK, member_level: 'VVIP', toDepartment: 'PYM_MYR', market: 'MYR' }]);
+  }
+});
+
+test('Cancel Withdrawal does not ask for a payment gateway; Others asks for the query type', () => {
+  const { model } = form();
+  model.choose('cancel');
+  assert.deepEqual(plain(model.missing()), ['transactionId', 'amount']);
+  model.choose('others');
+  assert.deepEqual(plain(model.missing()), ['transactionId', 'paymentGateway', 'amount', 'queries']);
+});
+
+test('a missing Transaction ID, payment gateway or amount blocks Create', async () => {
+  for (const key of ['transactionId', 'paymentGateway', 'amount']) {
+    const { model, sent } = form();
+    complete(model, 'delay');
+    model.set(key, ' ');
+    assert.deepEqual(plain(model.missing()), [key]);
+    assert.equal((await model.submit()).ignored, true);
+    assert.equal(sent.length, 0);
+  }
+  const { model } = form();
+  complete(model, 'delay');
+  for (const amount of ['0', '-5', 'ten']) { model.set('amount', amount); assert.deepEqual(plain(model.missing()), ['amount']); }
+});
+
+test('filled-in values can be changed, lose their Auto label, and the changed value is what is sent', async () => {
+  const { model, sent } = form();
+  complete(model, 'delay');
+  assert.ok(model.isAuto('departmentId') && model.isAuto('vipLevel'));
+  model.set('departmentId', '8');
+  model.set('vipLevel', '4_8');
+  model.set('remarks', 'my own words');
+  assert.ok(!model.isAuto('departmentId') && !model.isAuto('vipLevel'));
+  model.choose('cancel');
+  model.choose('delay');
+  assert.equal(model.get('transactionId'), 'WD-1', 'typed data stays between the buttons');
+  assert.equal(model.get('paymentGateway'), 'ONEPAY');
+  await model.submit();
+  assert.deepEqual([sent[0].toDepartment, sent[0].member_level, sent[0].remarks], ['CS', '4_8', 'my own words']);
+});
+
+test('the Tier V remark is only there for Tier V', () => {
+  assert.equal(form().model.get('remarks'), 'Please prioritise this withdrawal as this is a Tier V player');
+  for (const tier of ['Tier 3', '', undefined]) assert.equal(form({ player: { memberId: 'x', brand: 'EZ96', tier } }).model.get('remarks'), '');
+});
+
+test('an option or default that is not in the live lists stays empty with a message, and nothing is guessed', () => {
+  const none = form({ statusDefault: '' }).model;
+  none.choose('delay');
+  assert.equal(none.get('status'), '');
+  assert.match(none.problem('status'), /pick the status/);
+  assert.ok(none.missing().includes('status'));
+  const gone = form({ options: { ...OPTIONS, levels: [{ value: 'vvip_old', label: 'VVIP old' }], departments: [{ id: 8, code: 'CS', name: 'CS' }], gateways: [], queries: [] } }).model;
+  gone.choose('cancel');
+  for (const key of ['vipLevel', 'departmentId', 'paymentGateway', 'queries']) { assert.equal(gone.get(key), '', key); assert.match(gone.problem(key), /not found/, key); }
+  gone.set('departmentId', '8');
+  assert.equal(gone.problem('departmentId'), '');
+});
+
+test('a double click makes one ticket', async () => {
+  const { model, sent } = form();
+  complete(model, 'delay');
+  const [first, second] = await Promise.all([model.submit(), model.submit()]);
+  assert.equal(first.ok, true);
+  assert.equal(second.ignored, true);
+  assert.equal((await model.submit()).ignored, true, 'nor after it was created');
+  assert.equal(sent.length, 1);
+});
+
+test('the same Transaction ID is asked about once; a second press creates it, another ID is checked again', async () => {
+  const { model, sent } = form({}, { duplicates: ['TK-9'] });
+  complete(model, 'delay');
+  assert.deepEqual(plain(await model.submit()), { ask: true, refs: ['TK-9'], unchecked: false });
+  model.set('transactionId', 'WD-2');
+  assert.equal((await model.submit()).ask, true);
+  assert.equal(sent.length, 0);
+  assert.equal((await model.submit()).ok, true);
+  assert.equal(sent.length, 1);
+  const failing = form({ findDuplicate: async () => { throw new Error('search down'); } }).model;
+  complete(failing, 'delay');
+  assert.equal((await failing.submit()).unchecked, true);
+});
+
+test('when creating fails, everything typed stays and it can be tried again', async () => {
+  let tries = 0;
+  const { model } = form({ create: async () => { tries += 1; if (tries === 1) throw new Error('no connection'); return { ok: true, ref: 'TK-1' }; } });
+  complete(model, 'delay');
+  assert.deepEqual(plain(await model.submit()), { ok: false, error: 'no connection' });
+  assert.equal(model.get('transactionId'), 'WD-1');
+  assert.equal((await model.submit()).ok, true);
+});
+
+test('attachments: type, size and number are checked', () => {
+  const file = (extra = {}) => ({ name: 'a.png', type: 'image/png', size: 10, ...extra });
+  assert.equal(Pg.fileProblem([], [file()]), '');
+  assert.match(Pg.fileProblem([], [file({ type: 'text/html' })]), /must be PNG/);
+  assert.match(Pg.fileProblem([], [file({ size: 1024 * 1024 })]), /under 1MB/);
+  assert.match(Pg.fileProblem(Array(6).fill(file()), [file()]), /up to 6/);
+});
+
+/* ---- in the widget ---- */
+
+test('the ticket keeps the player it was opened for: chat link, case and login are taken before the first wait', () => {
+  const body = fn('openPgTicket');
+  const firstWait = body.indexOf('await ');
+  for (const taken of ['const account = currentLiveChatAccount', 'const player = {', 'const context = ticketChatContext(chatId, account)']) {
+    assert.ok(body.indexOf(taken) > 0 && body.indexOf(taken) < firstWait, taken);
+  }
+  assert.doesNotMatch(body.slice(firstWait), /ticketChatContext\(|= currentLiveChatAccount/);
+  assert.match(fn('ticketChatContext'), /s\.caRecordId && !s\.lookupReadOnly/);
+});
+
+test('the New ticket form and the quick ticket send through the same function, to the same address', async () => {
+  assert.match(fn('openPgTicket'), /postNewTicket\(/);
+  assert.match(app, /const data = await postNewTicket\(\{ fields, files, author: ticketAuthor\(s\), \.\.\.ticketChatContext\(chatId\) \}\)/);
+  const posts = [];
+  const sandbox = vm.createContext({ FormData, JSON, ticketAttachmentField: () => ({ key: 'attachment' }), fetch: async (url, options) => { posts.push([url, options]); return { json: async () => ({ ok: true }) }; } });
+  vm.runInContext(fn('postNewTicket'), sandbox);
+  const ticket = { fields: { a: 1 }, author: { accountKey: 'lc1' }, caseContext: { caRecordId: 'rec' }, chatLink: 'https://chat.test/1' };
+  await sandbox.postNewTicket({ ...ticket, files: [] });
+  await sandbox.postNewTicket({ ...ticket, files: [new File(['x'], 'a.png', { type: 'image/png' })] });
+  assert.deepEqual(posts.map(([url]) => url), ['/ticket-create', '/ticket-create']);
+  assert.deepEqual(JSON.parse(posts[0][1].body), ticket);
+  assert.deepEqual(JSON.parse(posts[1][1].body.get('ticket')), ticket);
+  assert.equal(posts[1][1].body.get('attachment').name, 'a.png');
+});
+
+test('the inquiry is never filled in by these features, and nothing goes to the customer', () => {
+  const block = app.slice(app.indexOf('// ---- PG maintenance banner'), app.indexOf('// The training player also sees every custom bonus'));
+  assert.ok(block.length > 1000);
+  assert.doesNotMatch(block, /inquiry\s*=|inquiry\.push|send_event|sendMessage|putMessage|qa-export/);
+  assert.doesNotMatch(read('pg-features.js'), /fetch\(|XMLHttpRequest|sendBeacon/);
+});
+
+test('the test preview only ever calls the test address, always with the test header', () => {
+  const page = read('pg-test.js');
+  assert.deepEqual(page.match(/fetch\([^,]*/g), ['fetch("/feature-test"']);
+  assert.match(page, /"X-Test-Mode": "1"/);
+  assert.doesNotMatch(page, /XMLHttpRequest|sendBeacon|localStorage|sessionStorage|indexedDB/);
+  assert.match(read('pg-test.html'), /TEST MODE, nothing is saved or sent/);
+});

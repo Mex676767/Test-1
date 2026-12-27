@@ -42,6 +42,9 @@ Set in Cloudflare → Pages → test-1 → Settings → Variables and Secrets (P
   - `QUEUE_STATS_KEY` — enables `GET /queue-stats` (header `x-stats-key: <value>`). Unset = the endpoint returns 404.
 - Bindings (not variables): `LARK_SEARCH_QUEUE` → Durable Object `MyDurableObject` of worker `rtn-lark-rate-queue`; `TICKET_IMAGES` → the R2 bucket for ticket images (optional: without it images are attached to the ticket as before).
 
+- PG maintenance banner, Tier V glow, quick PG ticket (`pg-features.js`, `functions/pg-maintenance*.js`): KV `UNKNOWN_TICKS` key `pgm:state` (switches and the maintenance that is ON, no expiry; deleting it turns everything OFF) and `pgm:ended:…` (history, 90 days). One general maintenance at a time, no PG name (owner decision, 27 December 2026). The three switches are on the admin page under Go live and are OFF until somebody turns them ON. Optional variable `MAINTENANCE_SOURCE`: `manual` (default); `console` is reserved for the VVIP Console and falls back to manual with a warning in the log.
+- Admin page changes to these features need a LiveChat login, checked by the server; any agent's login of our two accounts is accepted (owner decision). Requests with the header `x-test-mode` ("Test new features") are refused by every address except `/feature-test` (`functions/_lib/adapt.js`).
+
 ## 3. Deploying
 
 **Widget / Functions:** merge to `main` and push. Cloudflare builds automatically. Check the Deployments tab shows the new commit as Production/Success. Never push a client file change without bumping its `?v=` in `index.html` / `blast/index.html` (scripts are `no-cache, must-revalidate`, but the bump is the safety net).

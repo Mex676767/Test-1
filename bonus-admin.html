@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Bonus Setup</title>
   <link rel="stylesheet" href="style.css" />
-  <link rel="stylesheet" href="bonus-admin.css?v=20261224-2" />
+  <link rel="stylesheet" href="bonus-admin.css?v=20261227-1" />
+  <link rel="stylesheet" href="pg-features.css?v=20261227-1" />
 </head>
 <body class="bonus-admin-page">
   <main class="bonus-admin-shell">
@@ -13,6 +14,67 @@
       <div><div class="preview-mode-badge">ADMIN</div><h1>Bonus Setup</h1></div>
       <a href="/" class="secondary-btn">← Test preview</a>
     </header>
+
+    <section class="bonus-admin-card" id="pgSignInCard">
+      <div class="bonus-admin-section-head"><h2>Sign in for PG features</h2></div>
+      <p class="bonus-admin-help">The three sections below need a LiveChat sign-in. Your name is saved with every change you make.</p>
+      <div id="pgLogins" class="bonus-group-logins"></div>
+      <p id="pgSignInStatus" class="bonus-admin-status" role="status"></p>
+    </section>
+
+    <section class="bonus-admin-card pg-signed-in" id="pgTestCard" hidden>
+      <div class="bonus-admin-section-head"><h2>Test new features</h2><button id="pgTestReset" class="secondary-btn" type="button">Reset test</button></div>
+      <p class="bonus-admin-help"><strong>TEST MODE, nothing is saved or sent.</strong> The preview uses the same banner, glow and ticket popup agents will get, with fake players only. Agents never see anything from here.</p>
+      <div class="pg-test-layout">
+        <div class="pg-test-controls">
+          <label>Player<select id="ptPlayer" class="input settings-select"><option value="v">TESTPLAYER01, Tier V</option><option value="3">TESTPLAYER02, Tier 3</option><option value="unknown">TESTPLAYER03, tier unknown</option></select></label>
+          <label>Inquiry<select id="ptInquiry" class="input settings-select"><option value="">None picked</option><option value="PG Maintenance">PG Maintenance</option><option value="Feedback">Feedback</option></select></label>
+          <label>Fake banner<select id="ptBanner" class="input settings-select"><option value="0">OFF</option><option value="1">ON</option></select></label>
+          <label>Theme<select id="ptTheme" class="input settings-select"><option value="dark">Dark</option><option value="light">Light</option></select></label>
+          <label class="bonus-checkbox"><input id="ptNote" type="checkbox" /> With a note</label>
+          <label class="bonus-checkbox"><input id="ptLate" type="checkbox" /> Expected end passed</label>
+          <label class="bonus-checkbox"><input id="ptError" type="checkbox" /> Status cannot be loaded</label>
+          <label class="bonus-checkbox"><input id="ptNoChat" type="checkbox" /> No chat open</label>
+          <label class="bonus-checkbox"><input id="ptNoStatus" type="checkbox" /> Default status missing</label>
+          <label class="bonus-checkbox"><input id="ptNoLevel" type="checkbox" /> VVIP option missing</label>
+          <label class="bonus-checkbox"><input id="ptNoDepartment" type="checkbox" /> Department option missing</label>
+        </div>
+        <iframe id="pgTestFrame" title="Test preview of the widget"></iframe>
+      </div>
+    </section>
+
+    <section class="bonus-admin-card pg-signed-in" id="pgCard" hidden>
+      <div class="bonus-admin-section-head"><h2>PG Maintenance</h2><button id="pgReload" class="secondary-btn" type="button">Refresh</button></div>
+      <p class="bonus-admin-help">Turn this ON only for a major maintenance, when all payment gateways are down. Times are Malaysia time (GMT+8). Agents see a change within about 2 minutes, once the Banner switch below is ON.</p>
+      <div id="pgActive"></div>
+      <h3 id="pgFormTitle">Turn ON PG maintenance</h3>
+      <form id="pgForm" class="bonus-config-grid" autocomplete="off">
+        <label>Affects<select id="pgAffects" class="input settings-select"><option value="">Choose</option><option>Deposit</option><option>Withdrawal</option><option>Both</option></select></label>
+        <label>Brands<select id="pgBrandMode" class="input settings-select"><option value="all">All brands</option><option value="some">Selected brands</option></select></label>
+        <div id="pgBrands" class="pg-brands" hidden></div>
+        <label>Start day<input id="pgStartDay" class="input" type="date" data-empty="Now" /></label>
+        <label>Start time<input id="pgStartTime" class="input" inputmode="numeric" placeholder="HH:mm, empty = now" maxlength="5" /></label>
+        <label>Expected end day<input id="pgEndDay" class="input" type="date" data-empty="Not confirmed" /></label>
+        <label>Expected end time<input id="pgEndTime" class="input" inputmode="numeric" placeholder="HH:mm" maxlength="5" /></label>
+        <label>Note for agents<input id="pgNote" class="input" maxlength="120" placeholder="Optional, up to 120 characters" /></label>
+        <div class="tc-actions pg-form-actions"><button id="pgSave" class="submit-btn" type="submit">Turn ON</button><button id="pgCancelEdit" class="secondary-btn" type="button" hidden>Cancel edit</button></div>
+      </form>
+      <p id="pgStatus" class="bonus-admin-status" role="status"></p>
+      <h3>History</h3>
+      <div class="tc-form">
+        <label>First day<input id="pgFrom" class="input" type="date" /></label>
+        <label>Last day (included)<input id="pgTo" class="input" type="date" /></label>
+        <button id="pgHistoryRun" class="secondary-btn" type="button">Show history</button>
+      </div>
+      <div id="pgHistory" class="pg-history"></div>
+    </section>
+
+    <section class="bonus-admin-card pg-signed-in" id="pgSwitchCard" hidden>
+      <div class="bonus-admin-section-head"><h2>Go live</h2></div>
+      <p class="bonus-admin-help">Each switch shows or hides one feature for every agent. All are OFF until you turn them ON.</p>
+      <div id="pgSwitches"></div>
+      <p id="pgSwitchStatus" class="bonus-admin-status" role="status"></p>
+    </section>
 
     <section class="bonus-admin-card">
       <div class="bonus-admin-section-head"><h2>Bonus configurations</h2><button id="loadConfigs" class="secondary-btn" type="button">Refresh</button></div>
@@ -173,6 +235,8 @@ Active, Amount Eligible                           → Checkbox fields</pre>
   <script src="exclusion-count-admin.js?v=20261221-1"></script>
   <script src="transcript-download-admin.js?v=20261221-2"></script>
   <script src="missed-chat-admin.js?v=20261224-4"></script>
+  <script src="pg-features.js?v=20261227-1"></script>
+  <script src="pg-admin.js?v=20261227-1"></script>
 
 </body>
 </html>
