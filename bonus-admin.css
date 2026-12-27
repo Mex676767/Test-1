@@ -91,6 +91,7 @@
 .pg-brands label { flex-direction: row; align-items: center; color: var(--text); font-size: 12px; }
 .pg-form-actions { grid-column: 1 / -1; margin-top: 0; }
 .pg-confirm { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; padding-top: 9px; border-top: 1px solid var(--border); font-size: 12.5px; }
+.pg-confirm[hidden] { display: none; }
 .pg-confirm span { flex: 1 1 200px; }
 .pg-on { color: var(--danger); font-weight: 700; } .pg-live { color: var(--teal); font-weight: 700; }
 .pg-history { margin-top: 12px; overflow-x: auto; }

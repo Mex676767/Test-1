@@ -6,6 +6,7 @@
 // Everything here runs beside the agent's own request (see beside()), and a problem never fails that request.
 import { createRecord, getRecord, listFields, searchPage, updateRecord, TABLE_CUSTOMER_APPROACHING, TABLE_MAINTENANCE_TRACKING } from "./lark.js";
 import { RETENTION_SECONDS, text } from "./case-context.js";
+import { inBatches, searchAny } from "./case-chats.js";
 import { linkUrl, parseChatLink } from "./ca-row.js";
 import { stableToken } from "./idempotency.js";
 
@@ -156,6 +157,45 @@ export async function recordFollowUpDetail(env, { ref, ticket, agent, remark, at
   ]);
   const failed = results.find((result) => result.status === "rejected");
   if (failed) throw failed.reason; // tried once more; a line already written is not written twice
+}
+
+// Tracking rows with a ticket number and an empty Agent Name: the ones made before that column was there.
+export async function rowsWithoutAgent() {
+  if (!TABLE_MAINTENANCE_TRACKING) return { rows: [] };
+  const catalog = await listFields(TABLE_MAINTENANCE_TRACKING);
+  const column = columnIn(catalog, "agent"), ticket = columnIn(catalog, "ref");
+  if (!column || !ticket || cell(column, "x") === undefined) return { rows: [] };
+  const found = await searchAny(TABLE_MAINTENANCE_TRACKING, [{ field_name: column.field_name, operator: "isEmpty", value: [] }], [ticket.field_name, column.field_name]);
+  const rows = found.filter((row) => !text(row.fields?.[column.field_name]))
+    .map((row) => ({ recordId: row.record_id, ref: refsIn(text(row.fields?.[ticket.field_name]))[0] })).filter((row) => row.ref);
+  return { column, rows };
+}
+
+// Fills those in with the Agent Name of the Customer Approaching row that has the ticket's number. Names already there
+// are never changed, and a ticket that is on no case, or on cases of different agents, is left for a person.
+const FILL_AT_ONCE = 5;
+export async function fillAgents() {
+  const { column, rows } = await rowsWithoutAgent();
+  const agents = new Map();
+  for (const batch of inBatches([...new Set(rows.map((row) => row.ref))])) {
+    for (const found of await searchAny(TABLE_CUSTOMER_APPROACHING, batch.map((ref) => ({ field_name: "Ticket ID", operator: "contains", value: [ref] })), ["Ticket ID", "Agent Name"])) {
+      const agent = text(found.fields?.["Agent Name"]);
+      for (const ref of agent ? refsIn(text(found.fields?.["Ticket ID"])) : []) agents.set(ref, (agents.get(ref) || new Set()).add(agent));
+    }
+  }
+  const left = [];
+  let filled = 0;
+  for (const batch of inBatches(rows, FILL_AT_ONCE)) {
+    await Promise.all(batch.map(async ({ recordId, ref }) => {
+      const names = [...(agents.get(ref) || [])];
+      try {
+        if (names.length !== 1) throw new Error("no single agent");
+        await updateRecord(TABLE_MAINTENANCE_TRACKING, recordId, { [column.field_name]: cell(column, names[0]) });
+        filled += 1;
+      } catch (_) { left.push(ref); }
+    }));
+  }
+  return { filled, left: left.sort() };
 }
 
 // For the admin page: are the table and the columns there?

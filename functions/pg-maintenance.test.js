@@ -44,6 +44,11 @@ function world(t) {
   return w;
 }
 
+test("filling in agent names needs a LiveChat login", async (t) => {
+  const w = world(t);
+  assert.deepEqual([(await w.admin("fill-agents", {}, "nobody")).status, w.store.size], [401, 0]);
+});
+
 test("ON, edit and OFF work; the server writes the names and times, whatever the browser says", async (t) => {
   const w = world(t);
   const before = Date.now();

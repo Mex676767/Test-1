@@ -1,12 +1,13 @@
 import { adapt } from "./_lib/adapt.js";
 import { signedInAdmin } from "./_lib/admin-login.js";
 import { edit, getActiveMaintenance, logLine, MaintenanceInputError, newestState, publicState, readHistory, readLog, readState, saveEnded, saveLog, setSwitch, signState, turnOff, turnOn, writeState } from "./_lib/pg-maintenance.js";
-import { trackingSetup } from "./_lib/maintenance-tracking.js";
+import { fillAgents, rowsWithoutAgent, trackingSetup } from "./_lib/maintenance-tracking.js";
 
 const reply = (statusCode, body) => ({ statusCode, headers: { "Cache-Control": "no-store" }, body: JSON.stringify(body) });
 
 // POST { accountKey, agentToken, action, ... } from the admin page. Every action needs a valid LiveChat login.
 //   list | on | edit | off | switch | history | log | tracking (are the Lark tables for tickets and follow-ups ready?)
+//   fill-agents (Agent Name on tracking rows made before that column was there)
 // Changes carry the `rev` the page last saw, so a change made on top of an old state is refused instead of undoing
 // somebody else's. `known` is the signed state the page last got (see newestState). `banner` in the answer is what the
 // banner at the top of the admin page shows, so it does not have to wait for KV.
@@ -34,7 +35,14 @@ export async function handler(event) {
     return view(after, null, line);
   };
 
-  if (body.action === "tracking") return reply(200, { ok: true, ...(await trackingSetup()) });
+  if (body.action === "tracking") {
+    const [setup, noAgent] = await Promise.all([trackingSetup(), rowsWithoutAgent().then(({ rows }) => rows.length, () => 0)]);
+    return reply(200, { ok: true, ...setup, noAgent });
+  }
+  if (body.action === "fill-agents") {
+    try { return reply(200, { ok: true, ...(await fillAgents()) }); }
+    catch (_) { return reply(502, { ok: false, error: "Lark could not be read. Try again: names already there are never changed." }); }
+  }
   let state, known;
   try {
     if (body.action === "history") {

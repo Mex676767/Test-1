@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { initEnv } from "./_lib/lark.js";
 import { followUpRemark } from "./_lib/followups.js";
 import { TRAINING_USERNAME } from "./_lib/training.js";
-import { isMaintenance, retryDelay, trackingSetup } from "./_lib/maintenance-tracking.js";
+import { fillAgents, isMaintenance, retryDelay, rowsWithoutAgent, trackingSetup } from "./_lib/maintenance-tracking.js";
 import { resetTicketRateLimit, resetTicketReadCache } from "./_lib/tickets.js";
 import { handler as record } from "./lark-record.js";
 import { handler as createTicket } from "./ticket-create.js";
@@ -50,7 +50,7 @@ function world(t, { caseRow = {}, tracking = TRACKING, cases = CASES, table = tr
     const shown = ([record_id, fields]) => ({ record_id, fields });
     if (what === "search") {
       const { conjunction, conditions } = body.filter;
-      const hit = ([, fields]) => conditions[conjunction === "or" ? "some" : "every"](({ field_name, operator, value }) => (operator === "contains" ? String(fields[field_name] || "").includes(value[0]) : String(fields[field_name] || "") === value[0]));
+      const hit = ([, fields]) => conditions[conjunction === "or" ? "some" : "every"](({ field_name, operator, value }) => (operator === "isEmpty" ? !fields[field_name] : operator === "contains" ? String(fields[field_name] || "").includes(value[0]) : String(fields[field_name] || "") === value[0]));
       return ok({ items: [...rows].filter(hit).map(shown), has_more: false });
     }
     if (what === "create") {
@@ -122,6 +122,38 @@ test("the agent's name is saved, whichever way the row is made", async (t) => {
   await old.ticket();
   assert.equal(old.track.size, 1, "a table without the column still gets its row");
   assert.deepEqual((await trackingSetup()).tracking.missing, ["Agent Name"]);
+});
+
+test("rows without an agent get the name from the case with the same ticket; nothing else is touched or guessed", async (t) => {
+  const w = world(t, { caseRow: { "Ticket ID": "TK2612270001 | 77\nTK2612270002 | 78" } });
+  w.cases.set("rec2", { "Agent Name": "96 Bob", "Ticket ID": "TK2612270003 | 79" });
+  w.cases.set("rec3", { "Agent Name": "Alice", "Ticket ID": "TK2612270005 | 80" });
+  w.cases.set("rec4", { "Agent Name": "96 Bob", "Ticket ID": "TK2612270005 | 80" });
+  const put = (id, ref, extra = {}) => w.track.set(id, { "Username/UID": id, "Ticket ID": ref, ...extra });
+  put("a", "TK2612270001"); put("b", "TK2612270002"); put("c", "TK2612270003");
+  put("kept", "TK2612270003", { "Agent Name": "Typed by hand" });
+  put("unknown", "TK2612270004"); put("two", "TK2612270005"); put("blank", "");
+  assert.equal((await rowsWithoutAgent()).rows.length, 5, "a row without a ticket number is not counted");
+  w.calls.length = 0;
+  assert.deepEqual(await fillAgents(), { filled: 3, left: ["TK2612270004", "TK2612270005"] });
+  assert.deepEqual(w.calls, ["search tracking", "search case", ...Array(3).fill("update tracking")], "one search for all tickets together");
+  assert.deepEqual(["a", "b", "c", "kept", "unknown", "two", "blank"].map((id) => w.track.get(id)["Agent Name"]), ["Alice", "Alice", "96 Bob", "Typed by hand", undefined, undefined, undefined]);
+  assert.equal(w.track.get("a")["Username/UID"], "a");
+  w.calls.length = 0;
+  assert.equal((await fillAgents()).filled, 0);
+  assert.ok(!w.calls.includes("update tracking"), "pressing it again changes nothing");
+});
+
+test("one row that cannot be written is listed; without the column or the table nothing is read", async (t) => {
+  const w = world(t, { caseRow: { "Ticket ID": "TK2612270001 | 77\nTK2612270002 | 78" } });
+  w.track.set("a", { "Ticket ID": "TK2612270001" }); w.track.set("b", { "Ticket ID": "TK2612270002" });
+  w.failTracking = 99;
+  assert.deepEqual(await fillAgents(), { filled: 0, left: ["TK2612270001", "TK2612270002"] });
+  const old = world(t, { tracking: TRACKING.filter(([name]) => name !== "Agent Name") });
+  assert.deepEqual(await fillAgents(), { filled: 0, left: [] });
+  assert.deepEqual(old.calls, []);
+  world(t, { table: false });
+  assert.deepEqual((await rowsWithoutAgent()).rows, []);
 });
 
 test("lookup columns are left to Lark: the row is still made, and the admin page does not call them missing", async (t) => {

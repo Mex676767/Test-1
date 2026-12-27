@@ -187,7 +187,9 @@
   // Whether tickets and follow-ups can be recorded in Lark; agents would not notice a missing column.
   async function checkTracking() {
     try {
-      const { tracking, cases } = await ask("tracking");
+      const { tracking, cases, noAgent } = await ask("tracking");
+      el("pgFill").hidden = !noAgent;
+      el("pgFillText").textContent = `${noAgent} row${noAgent === 1 ? " has" : "s have"} no Agent Name in Maintenance Tracking. The name is taken from the same ticket in Customer Approaching.`;
       const problems = [
         !tracking.set ? "LARK_TABLE_MAINTENANCE_TRACKING is not set, so nothing is recorded there" : tracking.unreadable ? "the maintenance tracking table could not be opened" : tracking.missing.length ? `the maintenance tracking table has no usable column ${tracking.missing.join(", ")}` : "",
         cases.unreadable ? "the Customer Approaching table could not be opened" : cases.missing.length ? `Customer Approaching has no usable column ${cases.missing.join(", ")}` : "",
@@ -195,6 +197,18 @@
       say("pgTracking", problems.length ? `Lark: ${problems.join("; ")}.` : `Lark: the maintenance tracking table and Follow Up Detail are ready.${tracking.byLark.length ? ` Lark fills in ${tracking.byLark.join(" and ")} itself (lookup columns).` : ""}`, problems.length ? "error" : "success");
     } catch (err) { say("pgTracking", `Lark could not be checked. ${err.message}`, "error"); }
   }
+
+  el("pgFillRun").addEventListener("click", async () => {
+    if (busy) return;
+    busy = el("pgFillRun").disabled = true;
+    say("pgFillStatus", "Filling in…");
+    try {
+      const { filled, left } = await ask("fill-agents");
+      el("pgFill").hidden = true;
+      say("pgFillStatus", `Agent Name filled in on ${filled} row${filled === 1 ? "" : "s"}.${left.length ? ` Please fill in by hand: ${left.join(", ")}.` : ""}`, left.length ? "error" : "success");
+    } catch (err) { say("pgFillStatus", err.message, "error"); }
+    finally { busy = el("pgFillRun").disabled = false; }
+  });
 
   /* ---- history ---- */
   el("pgTo").value = dayOf(Date.now());
