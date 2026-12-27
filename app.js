@@ -7191,7 +7191,7 @@ globalThis.PgLive = globalThis.PgFeatures && document.getElementById("pgBanner")
       return banner.chatOpened();
     },
     paint: () => banner.paint(),
-    refresh: () => banner.refresh(),
+    show: (next) => banner.show(next),
   };
   const banner = PgFeatures.createBanner({
     host: document.getElementById("pgBanner"),

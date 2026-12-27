@@ -51,6 +51,20 @@ test('admin page: the banner says that agents do not see it yet; agents\' widget
   assert.match(app, /let previewMode = !IS_EMBEDDED_APP;/);
 });
 
+test('an older answer from the server does not undo a newer one for two minutes; after that it is believed', async () => {
+  const w = bannerWorld({ rev: 1, active: null });
+  await w.banner.refresh();
+  w.banner.show({ rev: 2, now: w.now, features: ALL_ON, active: record() });
+  assert.equal(w.host.hidden, false, 'shown at once');
+  w.now += 60_000;
+  await w.banner.tick();
+  assert.equal(w.loads, 2);
+  assert.match(w.host.innerHTML, /PG MAINTENANCE/);
+  w.now += 60_000;
+  await w.banner.tick();
+  assert.equal(w.host.hidden, true);
+});
+
 test('nothing active: no HTML at all and the banner takes no space', async () => {
   assert.equal(Pg.bannerHtml({ now: NOW }), '');
   const w = bannerWorld({ active: null });

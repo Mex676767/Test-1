@@ -46,6 +46,33 @@ export async function writeState(kv, state) {
   return next;
 }
 
+// KV can keep answering with the old value for about a minute after a save, so a second change right after the first would
+// look like somebody else's. The admin page therefore gets the state it saw in signed form and sends it back; while it is
+// newer than what KV answers, it is used. The signature means only a state this server wrote is believed.
+const KNOWN_MS = 5 * 60_000;
+async function signature(env, text) {
+  const secret = env?.LARK_APP_SECRET || env?.LIVECHAT_PAT;
+  if (!secret) return "";
+  const bytes = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", bytes.encode(`pg-maintenance:${secret}`), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return [...new Uint8Array(await crypto.subtle.sign("HMAC", key, bytes.encode(text)))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+export async function signState(env, state, now) {
+  const text = JSON.stringify({ state, at: now });
+  const sig = await signature(env, text);
+  return sig ? { text, sig } : null;
+}
+// The newest of what KV answered and what the page last got: { state, known }.
+export async function newestState(env, stored, known, now) {
+  try {
+    if (typeof known?.text === "string" && known.sig && known.sig === await signature(env, known.text)) {
+      const { state, at } = JSON.parse(known.text);
+      if (state.rev > stored.rev && now - at < KNOWN_MS) return { state, known };
+    }
+  } catch (_) { }
+  return { state: stored, known: await signState(env, stored, now) };
+}
+
 // Where the maintenance comes from. The banner, the quick ticket and the admin page all go through here, so the VVIP
 // Console's Escalation tab can be added later as another source. "console" is reserved: it falls back to manual.
 let warned = false;
@@ -147,6 +174,7 @@ export function publicState(env, state, now, { preview = false, log } = {}) {
   const active = features.banner ? getActiveMaintenance(env, state, log) : null;
   const show = ({ id, affects, brands, startedAt, expectedEndAt, note, updatedAt }) => ({ id, affects, brands, startedAt, expectedEndAt, note, updatedAt });
   return {
+    rev: state.rev,
     features,
     ...(adminOnly ? { adminOnly } : {}),
     active: active ? show(active) : null,

@@ -12,15 +12,15 @@ const DAY = 86_400_000;
 
 function world(t) {
   const store = new Map();
-  const w = { store, down: false, busy: false, calls: [] };
+  const w = { store, down: false, busy: false, calls: [], old: null };
   const kv = {
-    get: async (key) => { if (w.down) throw new Error("KV down"); return store.get(key)?.value ?? null; },
+    get: async (key) => { if (w.down) throw new Error("KV down"); return (w.old || store).get(key)?.value ?? null; },
     getWithMetadata: async (key) => ({ value: store.get(key)?.value ?? null, metadata: store.get(key)?.metadata ?? null }),
     put: async (key, value, options = {}) => { if (w.down || w.putFails) throw new Error("KV down"); store.set(key, { value, ...options }); },
     delete: async (key) => { store.delete(key); },
     list: async ({ prefix }) => ({ keys: [...store].filter(([key]) => key.startsWith(prefix)).sort(([a], [b]) => (a < b ? -1 : 1)).map(([name, entry]) => ({ name, metadata: entry.metadata })), list_complete: true }),
   };
-  w.env = { LIVECHAT_CLIENT_ID: "client-1", LIVECHAT_CLIENT_ID_2: "client-2", UNKNOWN_TICKS: kv };
+  w.env = { LARK_APP_SECRET: "fake-secret", LIVECHAT_CLIENT_ID: "client-1", LIVECHAT_CLIENT_ID_2: "client-2", UNKNOWN_TICKS: kv };
   const original = globalThis.fetch;
   globalThis.fetch = async (url, options) => {
     w.calls.push(String(url));
@@ -34,6 +34,9 @@ function world(t) {
   t.after(() => { globalThis.fetch = original; forgetAdminLogins(); });
   const read = (result) => ({ status: result.statusCode, ...JSON.parse(result.body) });
   w.admin = async (action, extra = {}, token = "mexha") => read(await adminHandler({ httpMethod: "POST", env: w.env, body: JSON.stringify({ accountKey: "lc1", agentToken: token, action, ...extra }) }));
+  // Cloudflare KV may answer with the old value for about a minute after a save.
+  w.storageLags = () => { w.old = new Map(store); };
+  w.storageCatchesUp = () => { w.old = null; };
   w.agents = async () => read(await agentHandler({ httpMethod: "GET", env: w.env }));
   w.state = () => JSON.parse(store.get(STATE_KEY)?.value || "null");
   w.on = async (extra = {}) => w.admin("on", { rev: (await w.admin("list")).rev, affects: "Both", allBrands: true, ...extra });
@@ -96,6 +99,42 @@ test("a change made on top of an old list is refused and changes nothing", async
   assert.equal(late.status, 409);
   assert.equal(late.conflict, true);
   assert.equal(w.state().active.note, "");
+});
+
+test("storage that still answers with the old value: ON, then the switches, then OFF right after each other all work", async (t) => {
+  const w = world(t);
+  const start = await w.admin("list");
+  w.storageLags();
+  const on = await w.admin("on", { rev: start.rev, known: start.known, affects: "Both", allBrands: true });
+  assert.equal(on.banner.active.id, on.active.id, "the page can show the banner at once");
+  const refreshed = await w.admin("list", { known: on.known });
+  assert.equal(refreshed.active?.id, on.active.id, "Refresh does not go back to the old state");
+  assert.equal((await w.admin("off", { rev: on.rev, id: on.active.id })).status, 409, "what happened on 27 December: without the signed state it is refused");
+  const banner = await w.admin("switch", { rev: refreshed.rev, known: refreshed.known, feature: "banner", on: true });
+  const glow = await w.admin("switch", { rev: banner.rev, known: banner.known, feature: "tierGlow", on: true });
+  assert.equal(glow.status, 200, glow.error);
+  const off = await w.admin("off", { rev: glow.rev, known: glow.known, id: on.active.id });
+  assert.equal(off.status, 200, off.error);
+  w.storageCatchesUp();
+  assert.equal(w.state().active, null);
+  assert.deepEqual([w.state().switches.banner.on, w.state().switches.tierGlow.on], [true, true]);
+});
+
+test("what the page last saw is only believed when this server wrote it, recently, and storage has nothing newer", async (t) => {
+  const w = world(t);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 1) });
+  const start = await w.admin("list");
+  w.storageLags();
+  const on = await w.admin("on", { rev: start.rev, known: start.known, affects: "Both", allBrands: true });
+  const forged = { ...on.known, text: on.known.text.replaceAll("mexha", "someone") };
+  assert.equal((await w.admin("list", { known: forged })).active, null);
+  assert.equal((await w.admin("list", { known: "junk" })).active, null);
+  t.mock.timers.tick(5 * 60_000);
+  assert.equal((await w.admin("list", { known: on.known })).active, null, "after five minutes storage is right");
+  w.storageCatchesUp();
+  const other = await w.admin("edit", { rev: 1, id: on.active.id, affects: "Deposit", allBrands: true }, "faiz");
+  assert.equal(other.status, 200);
+  assert.equal((await w.admin("off", { rev: 1, known: on.known, id: on.active.id })).status, 409, "somebody else's newer change is not undone");
 });
 
 test("wrong input is refused: no affects, no brand, a long note, an end before the start", async (t) => {

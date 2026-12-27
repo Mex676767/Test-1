@@ -7,6 +7,10 @@
   const FEATURE_NAMES = { banner: "Banner", tierGlow: "Tier V glow", quickTicket: "Quick PG ticket" };
   const FEATURE_HELP = { banner: "Red banner at the top of the widget while PG maintenance is ON.", tierGlow: "Gold glow on the tier badge of Tier V players.", quickTicket: "“Open PG ticket” button and popup on the Retention tab." };
   let current = { rev: 0, switches: {}, active: null };
+  // The signed state the server last gave us; kept for this tab, so a reload right after a change does not show the old one.
+  const KNOWN = "pg-admin-known";
+  let known = null;
+  try { known = JSON.parse(sessionStorage.getItem(KNOWN) || "null"); } catch (_) { }
   let editing = null; // the record in the form, or null for a new one
   let asking = ""; // which confirmation is open: "off" or "switch:<feature>"
   let busy = false;
@@ -18,10 +22,10 @@
     return null;
   }
   async function ask(action, extra = {}) {
-    const res = await fetch("/pg-maintenance-admin", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...login(), action, ...extra }) });
+    const res = await fetch("/pg-maintenance-admin", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...login(), action, known, ...extra }), signal: AbortSignal.timeout(30_000) }).catch(() => { throw new Error("The server did not answer. Nothing may have been saved: press Refresh to see."); });
     const data = await res.json();
     if (data.ok) return data;
-    if (data.loginRequired) showSignedIn("");
+    if (data.loginRequired) { showSignedIn(""); say("pgSignInStatus", `${data.error} Nothing was changed.`, "error"); }
     throw Object.assign(new Error(data.error || "The request failed."), data);
   }
 
@@ -55,10 +59,12 @@
   /* ---- maintenance ---- */
   function take(data) {
     current = { rev: data.rev, switches: data.switches, active: data.active };
+    known = data.known || null;
+    try { sessionStorage.setItem(KNOWN, JSON.stringify(known)); } catch (_) { }
     showSignedIn(data.you);
     draw();
     // On the admin page this section sits in a frame: the banner at the top of that page follows at once.
-    try { if (window.parent !== window) void window.parent.PgLive?.refresh(); } catch (_) { }
+    try { if (window.parent !== window) window.parent.PgLive?.show(data.banner); } catch (_) { }
   }
   async function loadBrands() {
     try {
@@ -133,6 +139,7 @@
       if (editing && editing.id !== current.active?.id) fillForm(null);
       draw();
       say(statusId, err.message, "error");
+      if (err.loginRequired) el("pgSignInCard").scrollIntoView({ block: "center" });
       return false;
     } finally { busy = false; }
   }
