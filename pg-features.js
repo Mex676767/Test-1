@@ -222,10 +222,13 @@
   // An option by its own ID; its name only counts when it is exactly the same text.
   const pick = (options, wanted) => options.find((option) => slug(option.value) === slug(wanted)) || options.find((option) => slug(option.label) === slug(wanted));
 
+  // A field's own default. The live form calls it "default"; "defaultValue" is the older name.
+  const fieldDefault = (field) => { const own = field?.default ?? field?.defaultValue ?? ""; return String((typeof own === "object" ? own?.value : own) ?? "").trim(); };
+
   // The form's rules, without any page: what is filled in, what is still missing, and what happens on Create.
   // options: live lists only ({ queries, gateways, statuses, levels, brands, departments, markets }).
-  // required: which of "paymentGateway", "amount" and "status" the ticket system itself insists on. Otherwise they may stay empty;
-  // an empty status is not sent, so the ticket system gives the ticket its own default.
+  // required: which of "paymentGateway" and "amount" the ticket system itself insists on; otherwise they may stay empty.
+  // The status is never asked for: it is the ticket system's default, or Open when that is not known.
   function quickTicketModel({ player, options, required = [], statusDefault = "", defaultMarket = "", amount = "", create, findDuplicate }) {
     const lists = {
       queries: activeOptions(options.queries), paymentGateway: activeOptions(options.gateways), status: activeOptions(options.statuses), vipLevel: activeOptions(options.levels), brand: activeOptions(options.brands),
@@ -233,7 +236,7 @@
       marketId: (options.markets || []).map((item) => ({ value: String(item.id), label: String(item.label || item.code || item.id), code: item.code })),
     };
     const problems = {};
-    const optional = new Set(["remarks", ...["paymentGateway", "amount"].filter((key) => !required.includes(key)), ...(required.includes("status") && !statusDefault ? [] : ["status"])]);
+    const optional = new Set(["remarks", "status", ...["paymentGateway", "amount"].filter((key) => !required.includes(key))]);
     const shared = { transactionId: "", amount: String(amount ?? ""), remarks: isTierV(player.tier) ? TIER_V_REMARK : "", memberUserId: String(player.memberId || "") };
     const auto = new Set(["remarks", "memberUserId", "amount"].filter((key) => shared[key]));
     const fill = (key, option, problem) => {
@@ -244,7 +247,8 @@
     fill("departmentId", byCode(lists.departmentId, "PYM_MYR", "PAYMENT MYR/PHP/PKR"), "PAYMENT MYR/PHP/PKR was not found in the list. Please pick the department.");
     fill("marketId", byCode(lists.marketId, defaultMarket || "MYR", defaultMarket ? "" : "Malaysia"), "The default market was not found. Please pick the market.");
     fill("vipLevel", pick(lists.vipLevel, "VVIP"), "VVIP was not found in the list. Please pick the level.");
-    fill("status", statusDefault ? pick(lists.status, statusDefault) : undefined, optional.has("status") ? "" : "No default status. Please pick the status.");
+    const usualStatus = (statusDefault && pick(lists.status, statusDefault)) || pick(lists.status, "Open");
+    fill("status", usualStatus, "");
     fill("brand", player.brand ? pick(lists.brand, player.brand) : undefined, player.brand ? `${player.brand} was not found in the list. Please pick the brand.` : "The brand of this chat is not known. Please pick it.");
 
     // Query type belongs to the button; the payment gateway is one choice for WD Delay and Others, and its own for Cancel.
@@ -262,7 +266,7 @@
     const get = (key) => (kind && slot(key) ? slot(key).value : shared[key] ?? "");
     const badAmount = () => { const amount = plainAmount(get("amount")); return !!amount && !(NUMBERLIKE.test(amount) && Number(amount) > 0); };
     const problem = (key) => (key === "amount" && badAmount() ? `Type a number above 0${optional.has(key) ? ", or leave it empty" : ""}.` : get(key) ? "" : (kind && slot(key) ? slot(key).problem : problems[key]) || "");
-    const values = () => ({ ...Object.fromEntries(QUICK_FIELDS.map(([key]) => [key, String(get(key)).trim()])), amount: plainAmount(get("amount")) });
+    const values = () => ({ ...Object.fromEntries(QUICK_FIELDS.map(([key]) => [key, String(get(key)).trim()])), amount: plainAmount(get("amount")), status: get("status") || usualStatus?.value || "" });
     const missing = () => {
       if (!kind) return ["kind"];
       const now = values();
@@ -489,5 +493,5 @@
   const wantsQuickTicket = ({ on, inquiries = [], maintenance = false }) => !!on && (maintenance || inquiries.some((item) => slug(item) === slug(LOG_AS)));
   const quickTicketButton = (chatId) => `<button type="button" class="quick-ticket-open" data-action="openQuickTicket" data-chat="${esc(chatId)}">Open PG ticket</button>`;
 
-  root.PgFeatures = { esc, slug, dateTime, clock, duration, bannerHtml, createBanner, watchTyping, keepFieldInPlace, isTierV, createGlow, buildTicketFields, quickTicketModel, fileProblem, openQuickTicket, wantsQuickTicket, quickTicketButton, TIER_V_REMARK, GREEN_MS };
+  root.PgFeatures = { esc, slug, dateTime, clock, duration, bannerHtml, createBanner, watchTyping, keepFieldInPlace, isTierV, createGlow, buildTicketFields, fieldDefault, quickTicketModel, fileProblem, openQuickTicket, wantsQuickTicket, quickTicketButton, TIER_V_REMARK, GREEN_MS };
 })(globalThis);

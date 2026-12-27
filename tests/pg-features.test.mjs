@@ -265,19 +265,32 @@ test('the payment gateway starts empty and may stay empty; Cancel Withdrawal kee
   assert.deepEqual(plain(strict.missing()), ['paymentGateway'], 'only when the ticket system itself insists on it');
 });
 
-test('the status follows the ticket system: its default is filled in, and an empty one is left to it', async () => {
-  assert.equal(form().model.get('status'), 'Open');
-  for (const extra of [{ statusDefault: '' }, { statusDefault: 'Renamed' }, { statusDefault: 'Renamed', required: ['status'] }]) {
-    const { model, sent } = form(extra);
+test('the status is never asked for: the ticket system\'s default, else Open, also when the agent empties it', async () => {
+  for (const [statusDefault, expected] of [['SOLVED', 'SOLVED'], ['OPEN', 'Open'], ['', 'Open'], ['Renamed', 'Open']]) {
+    const { model, sent } = form({ statusDefault, required: ['status'] });
     complete(model, 'delay');
-    assert.deepEqual([model.get('status'), model.problem('status'), plain(model.missing())], ['', '', []]);
+    assert.deepEqual([model.get('status'), model.problem('status'), model.isOptional('status'), plain(model.missing())], [expected, '', true, []]);
+    model.set('status', '');
+    assert.deepEqual(plain(model.missing()), []);
     await model.submit();
-    assert.ok(!('status' in sent[0]));
+    assert.equal(sent[0].status, expected);
   }
-  const strict = form({ statusDefault: '', required: ['status'] }).model;
-  complete(strict, 'delay');
-  assert.match(strict.problem('status'), /pick the status/);
-  assert.deepEqual(plain(strict.missing()), ['status']);
+  const { model, sent } = form();
+  complete(model, 'delay');
+  model.set('status', 'SOLVED');
+  await model.submit();
+  assert.equal(sent[0].status, 'SOLVED', 'the agent can still choose another one');
+  const bare = form({ options: { ...OPTIONS, statuses: [] } });
+  complete(bare.model, 'delay');
+  assert.deepEqual(plain(bare.model.missing()), []);
+});
+
+test('the default of a live form field is read under both of its names', () => {
+  assert.equal(Pg.fieldDefault({ default: 'OPEN' }), 'OPEN', 'as GET /fields sends it');
+  assert.equal(Pg.fieldDefault({ defaultValue: 'Open' }), 'Open');
+  assert.equal(Pg.fieldDefault({ default: { value: 'OPEN' } }), 'OPEN');
+  for (const field of [undefined, {}, { default: null }]) assert.equal(Pg.fieldDefault(field), '');
+  assert.match(app, /statusDefault: PgFeatures\.fieldDefault\(field\("status"\)\)/);
 });
 
 test('a missing Transaction ID or a wrong amount blocks Create; an empty amount does not', async () => {
