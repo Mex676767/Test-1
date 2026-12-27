@@ -6,6 +6,7 @@ import { updateRecord, TABLE_CUSTOMER_APPROACHING } from "./_lib/lark.js";
 import { readOwnershipMerged, ownedBy, parseChatLink } from "./_lib/ca-row.js";
 import { chatExclusion, clearExclusion } from "./_lib/exclusions.js";
 import { runWithRequestStart } from "./_lib/lark.js";
+import { beside, isMaintenance, trackCaseTickets } from "./_lib/maintenance-tracking.js";
 
 function extractAmount(str) {
   const s = String(str || "");
@@ -99,7 +100,8 @@ async function recordHandler(event) {
     if (!String(agentName).trim()) {
       return { statusCode: 400, body: JSON.stringify({ ok: false, error: "agentName is required" }) };
     }
-    var ownership = await readOwnershipMerged(recordId, body.username, agentName);
+    const maintenance = !body.unclaim && !body.linkOnly && isMaintenance(inquiry);
+    var ownership = await readOwnershipMerged(recordId, body.username, agentName, maintenance ? ["Ticket ID", "Player Tier at Lookup"] : []);
     if (!ownedBy(ownership.owner, agentName)) {
       return { statusCode: 409, body: JSON.stringify({ ok: false, notOwner: true, owner: ownership.owner,
         error: "This case is logged under " + ownership.owner + " — not changed. Press Look up to log your own record." }) };
@@ -160,6 +162,8 @@ async function recordHandler(event) {
     };
 
     if (doubleBonusAck) fields[DOUBLE_BONUS_FIELD] = doubleBonusAck;
+    // Tickets raised before the inquiry said maintenance get their row in the tracking table now, beside this save.
+    if (maintenance) await beside(event, "Maintenance tracking", () => trackCaseTickets(event.env, { recordId, accountKey: body.accountKey, row: ownership.fields, username: body.username, brand, chatLink }));
     // Feedback is optional extra data: a missing or mistyped Lark column must never stop the case from being recorded.
     const feedbackWarnings = [];
     const wantedFeedback = feedbackFieldsFrom(body);

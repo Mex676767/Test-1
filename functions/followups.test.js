@@ -10,6 +10,9 @@ import { resetTicketRateLimit, resetTicketReadCache } from './_lib/tickets.js';
 import { handler as commentHandler } from './ticket-comment.js';
 import { handler as exportHandler, resetExportCache } from './qa-export.js';
 import { handler as retention } from './qa-retention.js';
+import { retryDelay } from './_lib/maintenance-tracking.js';
+
+retryDelay.ms = 0;
 
 // Fakes only: the ticket system and Lark are a fake fetch, KV is in memory.
 const REF = 'TK2612120001';

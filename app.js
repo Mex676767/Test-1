@@ -4491,6 +4491,7 @@ function renderExpandedCard(chat) {
 
     ${previewMode ? `<div class="preview-example-control"><button type="button" class="preview-reset-btn" data-action="toggleAttentionPreview" data-chat="${chat.chatId}">${showPreviewClosedChat ? "Hide closed-chat example" : "Preview closed, unrecorded chat"}</button></div>` : ""}
 
+    <div class="quick-ticket-slot">${globalThis.PgLive?.button(chat.chatId) || ""}</div>
     ${s.followUpRef ? `<div class="supervision-notice followup-notice" role="status"><span>Follow-up for ticket <strong>${escapeHtml(s.followUpRef)}</strong>. No need to log this chat.</span><button type="button" class="ticket-inbox-text-button" data-action="followUpLogNormally" data-chat="${escapeHtml(chat.chatId)}">Log it normally</button></div>` : ""}
     <section class="ca-section ca-customer-section">
       <div class="ca-section-head"><div><strong>Customer</strong></div></div>
@@ -4521,7 +4522,6 @@ function renderExpandedCard(chat) {
         <div class="inquiry-box"><div class="inquiry-chips">${renderInquiryChips(chat.chatId)}</div><input type="text" class="inquiry-search" placeholder="${s.inquiry.length ? "" : "Search inquiry…"}" autocomplete="off" /><span class="inquiry-caret">▾</span></div>
         <div class="inquiry-dropdown ${s.inquiryDropdownOpen ? "" : "hidden"}">${renderInquiryDropdown(chat.chatId, "")}</div>
       </div>
-      <div class="quick-ticket-slot">${globalThis.PgLive?.button(chat.chatId) || ""}</div>
       <label class="field-label">Status</label>
       <div class="status-picker">
         <div class="status-box"><div class="status-chip-slot">${renderStatusChip(chat.chatId)}</div><input type="text" class="status-search" placeholder="${s.status ? "" : "Select status…"}" autocomplete="off" /><span class="inquiry-caret">▾</span></div>
@@ -7145,12 +7145,16 @@ function ticketChatContext(chatId, accountKey = currentLiveChatAccount) {
   return {
     caseContext: s.caRecordId && !s.lookupReadOnly ? { caRecordId: s.caRecordId, username: s.username, brand: s.brand, agentName: selectedAgent, accountKey, chatLink: s.chatUrl, training: !!s.training } : undefined,
     chatLink: s.chatUrl || activeChats.find((c) => c.chatId === chatId)?.link || "",
+    // For the maintenance tracking table: the server uses it only when the inquiry is a maintenance one.
+    tracking: s.lookupReadOnly || s.training ? undefined : { inquiry: [...(s.inquiry || [])], username: s.username || "", brand: s.brand || "", tier: isConfirmedNonVvip(s) ? "" : s.matchedRow?.tier || "" },
   };
 }
 
 // The one place a ticket from a form is sent: the New ticket form and the quick PG ticket.
-async function postNewTicket({ fields, files, author, caseContext, chatLink }) {
-  const ticket = JSON.stringify({ fields, author, caseContext, chatLink });
+async function postNewTicket({ fields, files, author, caseContext, chatLink, tracking }) {
+  const query = ticketFieldFor(TICKET_FIELD_SPECS.find((spec) => spec.stateKey === "queries"))?.key;
+  if (tracking && query && fields[query]) tracking = { ...tracking, queryType: ticketChoiceDisplayLabel(query, fields[query]) };
+  const ticket = JSON.stringify({ fields, author, caseContext, chatLink, tracking });
   let body = ticket;
   let headers = { "Content-Type": "application/json" };
   if (files.length) {

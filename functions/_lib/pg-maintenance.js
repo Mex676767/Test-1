@@ -1,6 +1,7 @@
 // The PG maintenance notice, the three feature switches, and where they are kept (KV binding UNKNOWN_TICKS):
 //   pgm:state                    -> JSON { rev, switches, active: record or null, ended: the last one, for the green message }, no expiry
 //   pgm:ended:<13 digits>:<id>   -> one ended record for the history, kept 90 days (newest first when listed)
+//   pgm:log:<13 digits>:<8>      -> one ON, OFF, edit or switch change for the toggle log, kept 90 days (newest first when listed)
 // A maintenance is general: it is only turned ON when all payment gateways are down (owner decision, 27 December 2026),
 // so there is at most one at a time and it names no payment gateway.
 // One key holds everything the agents' widgets ask for, so a poll costs one KV read. No player data is stored here.
@@ -8,6 +9,7 @@ import { putRetained } from "./retained-kv.js";
 
 export const STATE_KEY = "pgm:state";
 export const ENDED_PREFIX = "pgm:ended:";
+export const LOG_PREFIX = "pgm:log:";
 export const GREEN_MS = 10 * 60_000;
 export const NOTE_MAX = 120;
 export const AFFECTS = ["Deposit", "Withdrawal", "Both"];
@@ -150,6 +152,26 @@ const byteLength = (text) => new TextEncoder().encode(text).length;
 export async function saveEnded(kv, record) {
   const small = byteLength(JSON.stringify({ record })) <= METADATA_MAX;
   await putRetained(kv, endedKey(record), JSON.stringify(record), small ? { record } : {}, record.endedAt);
+}
+
+// The toggle log: who changed what, and when. A line is only added after the change itself was saved.
+const FEATURE_NAMES = { banner: "Banner", tierGlow: "Tier V glow", quickTicket: "Quick PG ticket" };
+export function logLine(action, input, before, after, who, now) {
+  const record = action === "off" ? before.active : after.active;
+  const time = (ms) => new Date(ms + 8 * 3_600_000).toISOString().slice(0, 16).replace("T", " ");
+  const about = () => [`Affects: ${record.affects}`, `Brands: ${record.brands.length ? record.brands.join(", ") : "All"}`, `Start: ${time(record.startedAt)}`, `Expected end: ${record.expectedEndAt ? time(record.expectedEndAt) : "Not confirmed"}`, record.note && `Note: ${record.note}`].filter(Boolean).join(" · ");
+  const what = { on: "PG maintenance ON", off: "PG maintenance OFF", edit: "PG maintenance edited", switch: `${FEATURE_NAMES[input.feature]} switch ${input.on ? "ON" : "OFF"}` }[action];
+  const detail = action === "switch" ? "" : about();
+  return { id: `${String(9999999999999 - now).padStart(13, "0")}:${String(99999999 - after.rev).padStart(8, "0")}`, at: now, who, what, detail: detail.length > 400 ? `${detail.slice(0, 399)}…` : detail };
+}
+export async function saveLog(kv, line) {
+  // The line itself is the key's metadata, so the whole log is read with one list call.
+  const small = byteLength(JSON.stringify({ line })) <= METADATA_MAX;
+  await putRetained(kv, `${LOG_PREFIX}${line.id}`, JSON.stringify(line), { line: small ? line : { ...line, detail: "" } }, line.at);
+}
+export async function readLog(kv, cursor = "") {
+  const page = await kv.list({ prefix: LOG_PREFIX, limit: 50, ...(cursor ? { cursor } : {}) });
+  return { log: page.keys.map((key) => key.metadata?.line).filter(Boolean), next: page.list_complete ? "" : page.cursor };
 }
 
 // Ended records that were running at some time in [fromMs, toMs), newest first.

@@ -31,8 +31,13 @@ html.pg-banner-on #knowledgeView iframe { min-height: max(320px, calc(100vh - 23
 @media (prefers-reduced-motion: reduce) { .tier-pill.tier-v-pulse { animation: none; } }
 
 .quick-ticket-slot:empty { display: none; }
-.quick-ticket-slot { margin: 8px 0 2px; }
-.quick-ticket-open { width: 100%; }
+/* At the top of the chat, and still in view when the agent scrolls down to the inquiry. */
+.quick-ticket-slot { position: sticky; top: calc(var(--pg-header, 0px) + 8px); z-index: 40; margin: 0 0 10px; }
+.quick-ticket-open { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 46px; padding: 10px 14px; border: 2px solid #fff; border-radius: 12px; background: #c8141d; color: #fff; font: inherit; font-size: 15px; font-weight: 700; box-shadow: 0 0 0 2px #c8141d, 0 8px 20px rgba(0, 0, 0, .3); cursor: pointer; }
+.quick-ticket-open::before { content: "🎫"; font-size: 18px; }
+.quick-ticket-open:hover { background: #a80f17; }
+.quick-ticket-open:focus-visible { outline: 3px solid var(--blue); outline-offset: 3px; }
+.quick-ticket-open:disabled { opacity: .7; cursor: default; }
 .quick-ticket-other { margin-top: 12px; padding: 8px 10px; border: 1px solid var(--gold); border-radius: 8px; background: var(--gold-soft); color: var(--text); font-size: 12px; line-height: 1.45; }
 .quick-ticket-other[hidden], .quick-ticket-files[hidden], .quick-ticket .claim-ticket-email[hidden], .quick-ticket .auto-tag[hidden] { display: none; }
 .quick-ticket-kinds { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 14px 0 12px; }

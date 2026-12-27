@@ -6,7 +6,7 @@ import { handler as adminHandler } from "./pg-maintenance-admin.js";
 import { handler as agentHandler } from "./pg-maintenance.js";
 import { answer, handler as testHandler, onRequest as testArea } from "./feature-test.js";
 import { forgetAdminLogins } from "./_lib/admin-login.js";
-import { ENDED_PREFIX, GREEN_MS, getActiveMaintenance, maintenanceSource, resetSourceWarning, STATE_KEY } from "./_lib/pg-maintenance.js";
+import { ENDED_PREFIX, GREEN_MS, getActiveMaintenance, LOG_PREFIX, maintenanceSource, resetSourceWarning, STATE_KEY } from "./_lib/pg-maintenance.js";
 
 const DAY = 86_400_000;
 
@@ -152,6 +152,34 @@ test("ON records never expire; ended ones are kept 90 days", async (t) => {
   await w.admin("off", { rev: on.rev, id: on.active.id });
   const [, ended] = [...w.store].find(([key]) => key.startsWith(ENDED_PREFIX));
   assert.ok(Math.abs(ended.expiration * 1000 - Date.now() - 90 * DAY) < 60_000);
+});
+
+test("toggle log: every ON, edit, switch and OFF with who and when, newest first, kept 90 days", async (t) => {
+  const w = world(t);
+  const on = await w.on({ note: "Bank side" });
+  assert.equal(on.logged.what, "PG maintenance ON");
+  const edited = await w.admin("edit", { rev: on.rev, id: on.active.id, affects: "Deposit", brands: ["EZ"], allBrands: false }, "faiz");
+  const switched = await w.admin("switch", { rev: edited.rev, feature: "quickTicket", on: true });
+  await w.admin("off", { rev: switched.rev, id: on.active.id }, "faiz");
+  const { log } = await w.admin("log");
+  assert.deepEqual(log.map((line) => [line.what, line.who]), [["PG maintenance OFF", "faiz@test.local"], ["Quick PG ticket switch ON", "mexha@test.local"], ["PG maintenance edited", "faiz@test.local"], ["PG maintenance ON", "mexha@test.local"]]);
+  assert.match(log[3].detail, /^Affects: Both · Brands: All · Start: .* · Expected end: Not confirmed · Note: Bank side$/);
+  assert.match(log[0].detail, /Affects: Deposit · Brands: EZ/);
+  for (const [key, entry] of w.store) if (key.startsWith(LOG_PREFIX)) assert.ok(Math.abs(entry.expiration * 1000 - Date.now() - 90 * DAY) < 60_000);
+});
+
+test("toggle log: a refused change leaves no line, a log that cannot be saved does not undo the change, and it needs a login", async (t) => {
+  const w = world(t);
+  await w.on();
+  await w.admin("off", { rev: 99, id: "x" });
+  await w.admin("on", { rev: 1, affects: "Both", allBrands: true });
+  assert.equal((await w.admin("log")).log.length, 1);
+  assert.equal((await w.admin("log", {}, "stranger")).status, 401);
+  assert.equal((await w.admin("tracking", {}, "stranger")).status, 401);
+  const put = w.env.UNKNOWN_TICKS.put;
+  w.env.UNKNOWN_TICKS.put = async (key, ...rest) => { if (key.startsWith(LOG_PREFIX)) throw new Error("busy"); return put(key, ...rest); };
+  const switched = await w.switchOn("banner");
+  assert.deepEqual([switched.status, switched.switches.banner.on, switched.logged.unsaved], [200, true, true]);
 });
 
 test("OFF: when the history cannot be saved the maintenance stays ON", async (t) => {

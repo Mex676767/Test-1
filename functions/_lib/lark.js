@@ -12,6 +12,7 @@ let TABLE_UNRECORDED;
 let TABLE_HALLOWEEN;
 let TABLE_BIRTHDAY;
 let TABLE_LEARNING_GROUP;
+let TABLE_MAINTENANCE_TRACKING;
 import { AsyncLocalStorage } from "node:async_hooks";
 import { queueStubFrom } from "./queue-stub.js";
 let LARK_SEARCH_QUEUE;
@@ -57,6 +58,7 @@ export function initEnv(env) {
   TABLE_HALLOWEEN = env.LARK_TABLE_HALLOWEEN;
   TABLE_BIRTHDAY = env.LARK_TABLE_BIRTHDAY;
   TABLE_LEARNING_GROUP = env.LARK_TABLE_LEARNING_GROUP;
+  TABLE_MAINTENANCE_TRACKING = env.LARK_TABLE_MAINTENANCE_TRACKING;
 }
 
 const requestContext = new AsyncLocalStorage();
@@ -1063,4 +1065,5 @@ export {
   TABLE_HALLOWEEN,
   TABLE_BIRTHDAY,
   TABLE_LEARNING_GROUP,
+  TABLE_MAINTENANCE_TRACKING,
 };

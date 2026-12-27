@@ -351,7 +351,7 @@ test('the New ticket form and the quick ticket send through the same function, t
   assert.match(fn('openPgTicket'), /postNewTicket\(/);
   assert.match(app, /const data = await postNewTicket\(\{ fields, files, author: ticketAuthor\(s\), \.\.\.ticketChatContext\(chatId\) \}\)/);
   const posts = [];
-  const sandbox = vm.createContext({ FormData, JSON, ticketAttachmentField: () => ({ key: 'attachment' }), fetch: async (url, options) => { posts.push([url, options]); return { json: async () => ({ ok: true }) }; } });
+  const sandbox = vm.createContext({ FormData, JSON, TICKET_FIELD_SPECS: [{ stateKey: 'queries' }], ticketFieldFor: () => ({ key: 'query_type' }), ticketChoiceDisplayLabel: (key, value) => `${key}:${value}`, ticketAttachmentField: () => ({ key: 'attachment' }), fetch: async (url, options) => { posts.push([url, options]); return { json: async () => ({ ok: true }) }; } });
   vm.runInContext(fn('postNewTicket'), sandbox);
   const ticket = { fields: { a: 1 }, author: { accountKey: 'lc1' }, caseContext: { caRecordId: 'rec' }, chatLink: 'https://chat.test/1' };
   await sandbox.postNewTicket({ ...ticket, files: [] });
@@ -360,6 +360,15 @@ test('the New ticket form and the quick ticket send through the same function, t
   assert.deepEqual(JSON.parse(posts[0][1].body), ticket);
   assert.deepEqual(JSON.parse(posts[1][1].body.get('ticket')), ticket);
   assert.equal(posts[1][1].body.get('attachment').name, 'a.png');
+  await sandbox.postNewTicket({ ...ticket, fields: { query_type: 'wd_delay' }, files: [], tracking: { inquiry: ['PG Maintenance'] } });
+  assert.deepEqual(JSON.parse(posts[2][1].body).tracking, { inquiry: ['PG Maintenance'], queryType: 'query_type:wd_delay' }, 'the query type goes along as the form shows it');
+});
+
+test('the button is the first thing in the chat, in the widget and in the test preview', () => {
+  const card = fn('renderExpandedCard'), preview = read('pg-test.js');
+  assert.ok(card.indexOf('quick-ticket-slot') > 0 && card.indexOf('quick-ticket-slot') < card.indexOf('ca-customer-section'));
+  assert.ok(preview.indexOf('<div class="quick-ticket-slot">') < preview.indexOf('ca-customer-section'));
+  assert.equal(card.split('quick-ticket-slot').length, 2, 'only once');
 });
 
 test('the inquiry is never filled in by these features, and nothing goes to the customer', () => {
