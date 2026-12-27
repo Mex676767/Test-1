@@ -222,7 +222,9 @@ export class AccountGreeter {
 
   async run(key) {
     const job = this.jobs.get(key);
-    if (this.running.has(key) || job?.state !== "waiting" || job.due > this.now()) return;
+    if (this.running.has(key) || job?.state !== "waiting") return;
+    // Cloudflare's timers can go off a few milliseconds early: wait for the rest, or only the alarm would greet, 10 s late.
+    if (job.due > this.now()) return this.wake(key, job);
     this.running.add(key);
     try { await this.greet(key, job); } finally { this.running.delete(key); }
   }

@@ -48,7 +48,7 @@ function world(seed) {
       list: async ({ prefix }) => new Map([...data].filter(([k]) => k.startsWith(prefix)).map(([k, v]) => [k, structuredClone(v)])),
       setAlarm: async (when) => { storage.alarm = when; at(when - time, () => { if (alive() && storage.alarm === when) greeter.alarm(); }); } };
     const alive = () => w.greet === greeter;
-    const greeter = new AccountGreeter({ storage, secret: 'x'.repeat(40), now: () => time, random, setTimer: (fn, ms) => at(ms, () => { if (alive()) fn(); }),
+    const greeter = new AccountGreeter({ storage, secret: 'x'.repeat(40), now: () => time, random, setTimer: (fn, ms) => at(w.earlyTimers && ms > 100 ? ms - between(1, 15) : ms, () => { if (alive()) fn(); }),
       fetch: (url, init) => new Promise((resolve, reject) => {
         const action = String(url).split('/').pop(); const body = JSON.parse(init.body);
         w.requests += 1; w.serverRequests = (w.serverRequests || 0) + 1;
@@ -461,6 +461,13 @@ only('the computer sleeps, freezes or is closed: ten chats at once are greeted i
   await w.run(60_000);
   for (let i = 0; i < 10; i += 1) greeted(w, `C${i}`, 'NEW', 3);
   assert.equal(w.serverRequests, 20);
+});
+only('timers that go off a few milliseconds early: still greeted in 3 s, not by the alarm 10 s later', async (w) => {
+  w.earlyTimers = true; await connect(w); await w.run(1000); w.serverRequests = 0; w.mark = w.now();
+  for (let i = 0; i < 5; i += 1) w.open(`C${i}`);
+  await w.run(60_000);
+  for (let i = 0; i < 5; i += 1) greeted(w, `C${i}`, 'NEW', 3);
+  assert.equal(w.serverRequests, 10);
 });
 only('Cloudflare restarts it while a chat is waiting: greeted once', async (w) => {
   await connect(w); w.mark = w.now(); w.open('A');
