@@ -416,6 +416,11 @@ test('the button needs a finished lookup of the player in the username box', () 
   assert.match(app, /wanted && playerLookedUp\(s\)/);
 });
 
+test('admin page: the line to fill in agent names is really gone while it is hidden', () => {
+  assert.match(read('bonus-admin.html'), /id="pgFill" class="pg-confirm" hidden/);
+  assert.match(read('bonus-admin.css'), /\.pg-confirm\[hidden\] \{ display: none; \}/);
+});
+
 test('admin page: the Go live switches are gone, and every element its script uses is there', () => {
   const page = read('bonus-admin.html'), script = read('pg-admin.js');
   assert.doesNotMatch(page + script, /pgSwitch|Go live/);
