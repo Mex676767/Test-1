@@ -7268,7 +7268,7 @@ async function openPgTicket(chatId, button) {
       note: previewMode ? "Admin preview: no ticket is created here. Use Test new features on this page." : "",
       options: { queries: options("queries"), gateways: options("paymentGateway"), statuses: options("status"), levels: options("vipLevel"), brands: options("brand"), departments: ticketConfigLive.departments, markets: ticketConfigLive.markets },
       statusDefault: field("status")?.defaultValue || "",
-      required: ["paymentGateway", "status"].filter((key) => field(key)?.required || field(key)?.isRequired),
+      required: ["paymentGateway", "amount", "status"].filter((key) => field(key)?.required || field(key)?.isRequired),
       shrink: compressPicture,
       findDuplicate: async (transactionId) => {
         if (previewMode || training) return [];

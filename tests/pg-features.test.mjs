@@ -241,9 +241,9 @@ test('each of the three buttons sends its own query type and payment gateway, wi
 test('Cancel Withdrawal does not ask for a payment gateway; Others asks for the query type', () => {
   const { model } = form();
   model.choose('cancel');
-  assert.deepEqual(plain(model.missing()), ['transactionId', 'amount']);
+  assert.deepEqual(plain(model.missing()), ['transactionId']);
   model.choose('others');
-  assert.deepEqual(plain(model.missing()), ['transactionId', 'amount', 'queries']);
+  assert.deepEqual(plain(model.missing()), ['transactionId', 'queries']);
 });
 
 test('the payment gateway starts empty and may stay empty; Cancel Withdrawal keeps its own', async () => {
@@ -280,8 +280,8 @@ test('the status follows the ticket system: its default is filled in, and an emp
   assert.deepEqual(plain(strict.missing()), ['status']);
 });
 
-test('a missing Transaction ID or amount blocks Create', async () => {
-  for (const key of ['transactionId', 'amount']) {
+test('a missing Transaction ID or a wrong amount blocks Create; an empty amount does not', async () => {
+  for (const key of ['transactionId']) {
     const { model, sent } = form();
     complete(model, 'delay');
     model.set(key, ' ');
@@ -291,7 +291,17 @@ test('a missing Transaction ID or amount blocks Create', async () => {
   }
   const { model } = form();
   complete(model, 'delay');
-  for (const amount of ['0', '-5', 'ten']) { model.set('amount', amount); assert.deepEqual(plain(model.missing()), ['amount']); }
+  for (const amount of ['0', '-5', 'ten']) { model.set('amount', amount); assert.deepEqual(plain(model.missing()), ['amount']); assert.match(model.problem('amount'), /above 0, or leave it empty/); }
+  const { model: empty, sent } = form();
+  complete(empty, 'delay');
+  empty.set('amount', ' ');
+  assert.deepEqual([plain(empty.missing()), empty.problem('amount')], [[], '']);
+  assert.equal((await empty.submit()).ok, true);
+  assert.ok(!('amount' in sent[0]), 'an empty amount is not sent, and never as 0');
+  const strict = form({ required: ['amount'] }).model;
+  complete(strict, 'delay');
+  strict.set('amount', '');
+  assert.deepEqual(plain(strict.missing()), ['amount'], 'only when the ticket system itself insists on it');
 });
 
 test('filled-in values can be changed, lose their Auto label, and the changed value is what is sent', async () => {

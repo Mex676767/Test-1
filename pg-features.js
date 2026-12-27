@@ -224,7 +224,7 @@
 
   // The form's rules, without any page: what is filled in, what is still missing, and what happens on Create.
   // options: live lists only ({ queries, gateways, statuses, levels, brands, departments, markets }).
-  // required: which of "paymentGateway" and "status" the ticket system itself insists on. Otherwise they may stay empty;
+  // required: which of "paymentGateway", "amount" and "status" the ticket system itself insists on. Otherwise they may stay empty;
   // an empty status is not sent, so the ticket system gives the ticket its own default.
   function quickTicketModel({ player, options, required = [], statusDefault = "", defaultMarket = "", amount = "", create, findDuplicate }) {
     const lists = {
@@ -233,7 +233,7 @@
       marketId: (options.markets || []).map((item) => ({ value: String(item.id), label: String(item.label || item.code || item.id), code: item.code })),
     };
     const problems = {};
-    const optional = new Set(["remarks", ...(required.includes("paymentGateway") ? [] : ["paymentGateway"]), ...(required.includes("status") && !statusDefault ? [] : ["status"])]);
+    const optional = new Set(["remarks", ...["paymentGateway", "amount"].filter((key) => !required.includes(key)), ...(required.includes("status") && !statusDefault ? [] : ["status"])]);
     const shared = { transactionId: "", amount: String(amount ?? ""), remarks: isTierV(player.tier) ? TIER_V_REMARK : "", memberUserId: String(player.memberId || "") };
     const auto = new Set(["remarks", "memberUserId", "amount"].filter((key) => shared[key]));
     const fill = (key, option, problem) => {
@@ -260,12 +260,13 @@
 
     let kind = "", busy = false, done = false, agreedTo = null;
     const get = (key) => (kind && slot(key) ? slot(key).value : shared[key] ?? "");
-    const problem = (key) => (get(key) ? "" : (kind && slot(key) ? slot(key).problem : problems[key]) || "");
+    const badAmount = () => { const amount = plainAmount(get("amount")); return !!amount && !(NUMBERLIKE.test(amount) && Number(amount) > 0); };
+    const problem = (key) => (key === "amount" && badAmount() ? `Type a number above 0${optional.has(key) ? ", or leave it empty" : ""}.` : get(key) ? "" : (kind && slot(key) ? slot(key).problem : problems[key]) || "");
     const values = () => ({ ...Object.fromEntries(QUICK_FIELDS.map(([key]) => [key, String(get(key)).trim()])), amount: plainAmount(get("amount")) });
     const missing = () => {
       if (!kind) return ["kind"];
       const now = values();
-      return QUICK_FIELDS.map(([key]) => key).filter((key) => !optional.has(key) && (key === "amount" ? !(NUMBERLIKE.test(now.amount) && Number(now.amount) > 0) : !now[key]));
+      return QUICK_FIELDS.map(([key]) => key).filter((key) => (now[key] ? key === "amount" && badAmount() : !optional.has(key)));
     };
     return {
       player,
