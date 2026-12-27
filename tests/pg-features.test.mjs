@@ -371,6 +371,12 @@ test('the button is the first thing in the chat, in the widget and in the test p
   assert.equal(card.split('quick-ticket-slot').length, 2, 'only once');
 });
 
+test('admin page: the Go live switches are gone, and every element its script uses is there', () => {
+  const page = read('bonus-admin.html'), script = read('pg-admin.js');
+  assert.doesNotMatch(page + script, /pgSwitch|Go live/);
+  for (const [, id] of script.matchAll(/\bel\("([A-Za-z]+)"\)/g)) assert.ok(page.includes(`id="${id}"`), id);
+});
+
 test('the inquiry is never filled in by these features, and nothing goes to the customer', () => {
   const block = app.slice(app.indexOf('// ---- PG maintenance banner'), app.indexOf('// The training player also sees every custom bonus'));
   assert.ok(block.length > 1000);
