@@ -206,8 +206,8 @@
   /* ---- quick PG ticket ---- */
 
   const KINDS = [
-    { key: "delay", label: "WD Delay", query: "wd_delay" },
-    { key: "cancel", label: "Cancel Withdrawal", query: "wd_delay", gateway: "cancel_withdrawal" },
+    { key: "delay", label: "WD Delay", query: "WD DELAY" },
+    { key: "cancel", label: "Cancel Withdrawal", query: "OTHERS (FOR PYM)", gateway: "cancel_withdrawal" },
     { key: "others", label: "Others" },
   ];
   const QUICK_FIELDS = [
@@ -215,8 +215,6 @@
     ["queries", "Query type"], ["memberUserId", "Member ID"], ["brand", "Brand"], ["departmentId", "Department"],
     ["marketId", "Market"], ["vipLevel", "Level"], ["remarks", "Remarks"],
   ];
-  // Filled in for WD Delay and Others; the agent can still pick the real payment gateway.
-  const DEFAULT_GATEWAY = "NOT BELONG TO ANY PG'S";
   const NUMBERLIKE = /^\d+(?:\.\d+)?$/;
   const plainAmount = (value) => String(value ?? "").replace(/[,\s]/g, "");
   const activeOptions = (options) => (options || []).filter((option) => option && option.isActive !== false && option.value !== undefined && option.value !== null)
@@ -226,13 +224,16 @@
 
   // The form's rules, without any page: what is filled in, what is still missing, and what happens on Create.
   // options: live lists only ({ queries, gateways, statuses, levels, brands, departments, markets }).
-  function quickTicketModel({ player, options, statusDefault = "", defaultMarket = "", amount = "", create, findDuplicate }) {
+  // required: which of "paymentGateway" and "status" the ticket system itself insists on. Otherwise they may stay empty;
+  // an empty status is not sent, so the ticket system gives the ticket its own default.
+  function quickTicketModel({ player, options, required = [], statusDefault = "", defaultMarket = "", amount = "", create, findDuplicate }) {
     const lists = {
       queries: activeOptions(options.queries), paymentGateway: activeOptions(options.gateways), status: activeOptions(options.statuses), vipLevel: activeOptions(options.levels), brand: activeOptions(options.brands),
       departmentId: (options.departments || []).map((item) => ({ value: String(item.id), label: String(item.name || item.code || item.id), code: item.code })),
       marketId: (options.markets || []).map((item) => ({ value: String(item.id), label: String(item.label || item.code || item.id), code: item.code })),
     };
     const problems = {};
+    const optional = new Set(["remarks", ...(required.includes("paymentGateway") ? [] : ["paymentGateway"]), ...(required.includes("status") && !statusDefault ? [] : ["status"])]);
     const shared = { transactionId: "", amount: String(amount ?? ""), remarks: isTierV(player.tier) ? TIER_V_REMARK : "", memberUserId: String(player.memberId || "") };
     const auto = new Set(["remarks", "memberUserId", "amount"].filter((key) => shared[key]));
     const fill = (key, option, problem) => {
@@ -243,19 +244,18 @@
     fill("departmentId", byCode(lists.departmentId, "PYM_MYR", "PAYMENT MYR/PHP/PKR"), "PAYMENT MYR/PHP/PKR was not found in the list. Please pick the department.");
     fill("marketId", byCode(lists.marketId, defaultMarket || "MYR", defaultMarket ? "" : "Malaysia"), "The default market was not found. Please pick the market.");
     fill("vipLevel", pick(lists.vipLevel, "VVIP"), "VVIP was not found in the list. Please pick the level.");
-    fill("status", statusDefault ? pick(lists.status, statusDefault) : undefined, "No default status. Please pick the status.");
+    fill("status", statusDefault ? pick(lists.status, statusDefault) : undefined, optional.has("status") ? "" : "No default status. Please pick the status.");
     fill("brand", player.brand ? pick(lists.brand, player.brand) : undefined, player.brand ? `${player.brand} was not found in the list. Please pick the brand.` : "The brand of this chat is not known. Please pick it.");
 
     // Query type belongs to the button; the payment gateway is one choice for WD Delay and Others, and its own for Cancel.
     const own = {};
     for (const kind of KINDS) {
       const query = kind.query ? pick(lists.queries, kind.query) : undefined;
-      own[`${kind.key}:queries`] = { value: query?.value || "", auto: !!query, problem: kind.query && !query ? "WD DELAY was not found in the list. Please pick the query type." : "" };
+      own[`${kind.key}:queries`] = { value: query?.value || "", auto: !!query, problem: kind.query && !query ? `${kind.query} was not found in the list. Please pick the query type.` : "" };
     }
     const cancel = pick(lists.paymentGateway, "cancel_withdrawal");
     own["cancel:paymentGateway"] = { value: cancel?.value || "", auto: !!cancel, problem: cancel ? "" : "CANCEL WITHDRAWAL was not found in the list. Please pick the payment gateway." };
-    const usual = pick(lists.paymentGateway, DEFAULT_GATEWAY);
-    own["pick:paymentGateway"] = { value: usual?.value || "", auto: !!usual, problem: usual ? "" : `${DEFAULT_GATEWAY} was not found in the list. Please pick the payment gateway.` };
+    own["pick:paymentGateway"] = { value: "", auto: false, problem: "" };
     const slot = (key) => (key === "queries" ? own[`${kind}:queries`] : key === "paymentGateway" ? own[kind === "cancel" ? "cancel:paymentGateway" : "pick:paymentGateway"] : null);
 
     let kind = "", busy = false, done = false, agreedTo = null;
@@ -265,7 +265,7 @@
     const missing = () => {
       if (!kind) return ["kind"];
       const now = values();
-      return QUICK_FIELDS.map(([key]) => key).filter((key) => key !== "remarks" && (key === "amount" ? !(NUMBERLIKE.test(now.amount) && Number(now.amount) > 0) : !now[key]));
+      return QUICK_FIELDS.map(([key]) => key).filter((key) => !optional.has(key) && (key === "amount" ? !(NUMBERLIKE.test(now.amount) && Number(now.amount) > 0) : !now[key]));
     };
     return {
       player,
@@ -274,6 +274,7 @@
       get done() { return done; },
       choose(next) { if (KINDS.some((item) => item.key === next)) kind = next; },
       get, problem, values, missing,
+      isOptional: (key) => optional.has(key),
       isAuto: (key) => (kind && slot(key) ? slot(key).auto : auto.has(key)),
       set(key, value) {
         const target = kind && slot(key);
@@ -367,7 +368,7 @@
       const value = model.get(key);
       const option = (item) => `<option value="${esc(item.value)}" ${item.value === value ? "selected" : ""}>${esc(item.label)}</option>`;
       if (model.hasList(key)) {
-        return `<select id="${id}" class="input" data-field="${key}"><option value="">Please select</option>${model.options(key).map(option).join("")}</select>`;
+        return `<select id="${id}" class="input" data-field="${key}"><option value="">${!model.isOptional(key) ? "Please select" : key === "status" ? "Ticket default" : "Not set"}</option>${model.options(key).map(option).join("")}</select>`;
       }
       if (key === "remarks") return `<textarea id="${id}" class="input" data-field="${key}" rows="3" placeholder="Type here">${esc(value)}</textarea>`;
       return `<input id="${id}" class="input mono" data-field="${key}" type="text" autocomplete="off" ${key === "amount" ? 'inputmode="decimal"' : ""} value="${esc(value)}" placeholder="Type here" aria-label="${esc(label)}" />`;
@@ -376,7 +377,7 @@
       for (const button of overlay.querySelectorAll("[data-kind]")) button.setAttribute("aria-pressed", String(button.dataset.kind === model.kind));
       at(".quick-ticket-files").hidden = !model.kind;
       form.innerHTML = model.kind ? QUICK_FIELDS.map(([key, label]) => `<div class="quick-ticket-field" data-row="${key}">
-        <label class="field-label" for="quick-ticket-${key}">${label}${key === "remarks" ? "" : " *"} <span class="auto-tag">Auto</span></label>${control(key, label)}<div class="quick-ticket-problem"></div></div>`).join("") : '<p class="quick-ticket-start">Choose one of the three to start.</p>';
+        <label class="field-label" for="quick-ticket-${key}">${label}${model.isOptional(key) ? "" : " *"} <span class="auto-tag">Auto</span></label>${control(key, label)}<div class="quick-ticket-problem"></div></div>`).join("") : '<p class="quick-ticket-start">Choose one of the three to start.</p>';
       sync();
     }
     // Labels, red marks and the buttons follow the values; the boxes themselves are never redrawn while being typed in.
