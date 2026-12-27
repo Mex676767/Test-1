@@ -9,6 +9,7 @@
   const POLL_MS = 60_000;
   const NUDGE_GAP_MS = 10_000;
   const TYPING_MS = 3_000;
+  const OLD_ANSWER_MS = 2 * 60_000;
   const GLOW_PULSE_MS = 4_000;
   const TIER_V_REMARK = "Please prioritise this withdrawal as this is a Tier V player";
 
@@ -55,7 +56,7 @@
   // Keeps one banner up to date. `load` answers { now, features, active, ended } or throws; then the last known banner stays.
   // `isTyping` true holds a change back, so the form does not move under the agent's hands; it is applied a moment later.
   function createBanner({ host, load, getBrand = () => "", isTyping = () => false, onChange = () => {}, wrapPaint = (paint) => paint(), now = () => Date.now(), store = null }) {
-    let data = null, features = OFF, failed = false, lastOkAt = 0, askedAt = -Infinity, offset = 0, busy = null, painted = "", told = "", generation = 0;
+    let data = null, features = OFF, failed = false, lastOkAt = 0, askedAt = -Infinity, offset = 0, busy = null, painted = "", told = "", generation = 0, rev = 0, revAt = -Infinity;
     // Folding is remembered for this version of the notice only: a new or edited one opens again.
     const version = () => (data?.active ? `${data.active.id}:${data.active.updatedAt || 0}` : "");
     let folded = (() => { try { return store?.getItem("pg-banner-folded") || ""; } catch (_) { return ""; } })();
@@ -74,6 +75,18 @@
       });
     }
 
+    function take(next) {
+      lastOkAt = now();
+      failed = false;
+      // The server's storage can still answer with an older state for a minute or so after a change: keep the newer one.
+      const nextRev = Number(next.rev) || 0;
+      if (nextRev < rev && now() - revAt < OLD_ANSWER_MS) return;
+      if (nextRev !== rev) { rev = nextRev; revAt = now(); }
+      data = { active: next.active || null, ended: next.ended || null, adminOnly: next.adminOnly === true };
+      features = switchesOf(next.features);
+      offset = Number.isFinite(next.now) ? next.now - lastOkAt : 0;
+    }
+
     function refresh() {
       if (busy) return busy;
       askedAt = now();
@@ -82,11 +95,7 @@
         try {
           const next = await load();
           if (mine !== generation) return;
-          data = { active: next.active || null, ended: next.ended || null, adminOnly: next.adminOnly === true };
-          features = switchesOf(next.features);
-          lastOkAt = now();
-          offset = Number.isFinite(next.now) ? next.now - lastOkAt : 0;
-          failed = false;
+          take(next);
         } catch (_) {
           if (mine === generation) failed = true;
         } finally {
@@ -106,13 +115,15 @@
 
     return {
       refresh, paint,
+      // The admin page hands over what it just saved.
+      show: (next) => { take(next); paint({ force: true }); },
       // Called often: asks the server again once a minute, and moves the texts that depend on the time.
       tick: () => (now() - askedAt >= POLL_MS ? refresh() : paint()),
       chatOpened: () => { paint({ force: true }); return now() - askedAt >= NUDGE_GAP_MS ? refresh() : undefined; },
       features: () => features,
       // Whether a maintenance certainly applies to this brand (a brand-only one does not, while the brand is unknown).
       isOnFor: (brand) => !!(features.banner && data?.active && isForBrand(data.active, brand)),
-      reset: () => { generation += 1; busy = null; data = null; features = OFF; failed = false; askedAt = -Infinity; fold(""); paint({ force: true }); },
+      reset: () => { generation += 1; busy = null; data = null; features = OFF; failed = false; rev = 0; askedAt = -Infinity; fold(""); paint({ force: true }); },
     };
   }
 
