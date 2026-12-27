@@ -13,7 +13,7 @@ import { handler as comment } from "./ticket-comment.js";
 retryDelay.ms = 0;
 const REF = "TK2612270001";
 const LINK = "https://my.livechatinc.com/chats/CHAT1/THREAD1";
-const TRACKING = [["Username/UID", 1], ["Brand", 3, ["EZ", "VS"]], ["Tier", 1], ["Query Type", 3, ["WD Delay"]], ["Ticket ID", 1], ["Date Created", 1001], ["Chat Link", 15], ["Follow Up Detail", 1]];
+const TRACKING = [["Username/UID", 1], ["Brand", 3, ["EZ", "VS"]], ["Tier", 1], ["Agent Name", 3, ["Alice"]], ["Query Type", 3, ["WD Delay"]], ["Ticket ID", 1], ["Date Created", 1001], ["Chat Link", 15], ["Follow Up Detail", 1]];
 const CASES = ["Username", "Brand", "Agent Name", "Inquiry", "Status", "Chat ID", "Thread ID", "LiveChat Account", "Player Tier at Lookup", "Ticket ID", "Follow Up Detail", "link"].map((name) => [name, 1]);
 let serial = 0;
 
@@ -88,7 +88,7 @@ const rows = (table) => [...table.values()];
 test("a ticket on a maintenance case is in both tables, with the columns as Lark wants them", async (t) => {
   const w = world(t);
   assert.equal((await w.ticket()).status, 201);
-  assert.deepEqual(rows(w.track), [{ "Username/UID": "player1", Brand: "EZ", Tier: "Tier V", "Query Type": "WD Delay", "Ticket ID": REF, "Chat Link": { link: LINK, text: LINK } }], "the existing Query Type option is used, and Date Created is left to Lark");
+  assert.deepEqual(rows(w.track), [{ "Username/UID": "player1", Brand: "EZ", Tier: "Tier V", "Agent Name": "Alice", "Query Type": "WD Delay", "Ticket ID": REF, "Chat Link": { link: LINK, text: LINK } }], "the existing Query Type option is used, and Date Created is left to Lark");
   assert.equal(w.cases.get("rec1")["Ticket ID"], `${REF} | 77`);
   assert.ok(!JSON.stringify(w.posted).includes("Tier V"), "the ticket system is not sent the tracking details");
 });
@@ -105,10 +105,29 @@ test("the username is saved lowercase and without spaces or invisible characters
   assert.equal(rows(later.track)[0]["Username/UID"], "player1");
 });
 
+test("the agent's name is saved, whichever way the row is made", async (t) => {
+  const agent = (w) => rows(w.track)[0]["Agent Name"];
+  const noCase = world(t);
+  await noCase.ticket({ caseContext: undefined, tracking: { inquiry: ["PG Maintenance"], username: "player1", brand: "EZ", agentName: "96 Bob" } });
+  assert.equal(agent(noCase), "96 Bob", "a chat without a case; a name the column does not have yet is sent as it is");
+  const later = world(t);
+  await later.ticket({ inquiry: [] });
+  await later.save();
+  assert.equal(agent(later), "Alice", "the inquiry was picked after the ticket");
+  const followed = world(t, { caseRow: { Inquiry: "PG Maintenance" } });
+  followed.linked();
+  await followed.followUp();
+  assert.equal(agent(followed), "Alice", "the row is first made at the follow-up");
+  const old = world(t, { tracking: TRACKING.filter(([name]) => name !== "Agent Name") });
+  await old.ticket();
+  assert.equal(old.track.size, 1, "a table without the column still gets its row");
+  assert.deepEqual((await trackingSetup()).tracking.missing, ["Agent Name"]);
+});
+
 test("lookup columns are left to Lark: the row is still made, and the admin page does not call them missing", async (t) => {
   const w = world(t, { tracking: TRACKING.map(([name, ...rest]) => (/^(Tier|Query Type)$/.test(name) ? [name, 19] : [name, ...rest])) });
   await w.ticket();
-  assert.deepEqual(Object.keys(rows(w.track)[0]).sort(), ["Brand", "Chat Link", "Ticket ID", "Username/UID"]);
+  assert.deepEqual(Object.keys(rows(w.track)[0]).sort(), ["Agent Name", "Brand", "Chat Link", "Ticket ID", "Username/UID"]);
   assert.deepEqual((await trackingSetup()).tracking, { set: true, missing: [], byLark: ["Tier", "Query Type"] });
 });
 

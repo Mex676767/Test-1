@@ -7157,7 +7157,7 @@ function ticketChatContext(chatId, accountKey = currentLiveChatAccount) {
     caseContext: s.caRecordId && !s.lookupReadOnly ? { caRecordId: s.caRecordId, username: s.username, brand: s.brand, agentName: selectedAgent, accountKey, chatLink: s.chatUrl, training: !!s.training } : undefined,
     chatLink: s.chatUrl || activeChats.find((c) => c.chatId === chatId)?.link || "",
     // For the maintenance tracking table: the server uses it only when the inquiry is a maintenance one.
-    tracking: s.lookupReadOnly || s.training ? undefined : { inquiry: [...(s.inquiry || [])], username: s.username || "", brand: s.brand || "", tier: isConfirmedNonVvip(s) ? "" : s.matchedRow?.tier || "" },
+    tracking: s.lookupReadOnly || s.training ? undefined : { inquiry: [...(s.inquiry || [])], agentName: selectedAgent || "", username: s.username || "", brand: s.brand || "", tier: isConfirmedNonVvip(s) ? "" : s.matchedRow?.tier || "" },
   };
 }
 
