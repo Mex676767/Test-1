@@ -142,10 +142,7 @@
   }
 
   // Runs a change of the header's height while keeping the field the agent is in at the same place on the screen.
-  // It also tells the page how high the header is while it stays in place, so the Open PG ticket button stays just below it.
   function keepFieldInPlace(doc, header) {
-    const measure = () => { const html = doc.documentElement; html.style.setProperty("--pg-header", html.classList.contains("pg-banner-on") ? `${Math.round(header.getBoundingClientRect().height)}px` : "0px"); };
-    doc.defaultView?.addEventListener?.("resize", measure);
     return (change) => {
       const field = doc.activeElement;
       const inField = field && field !== doc.body && !header.contains(field) && field.getBoundingClientRect;
@@ -154,7 +151,6 @@
       html.style.overflowAnchor = "none";
       change();
       html.classList.toggle("pg-banner-on", !!header.querySelector(".pg-banner:not([hidden])"));
-      measure();
       if (inField && doc.contains(field)) {
         const win = doc.defaultView;
         win.scrollBy(0, field.getBoundingClientRect().top - before);

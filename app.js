@@ -1944,6 +1944,7 @@ async function runLookup(chatId, { username, brand, telegramNow = false, link = 
   s.generalSupportIdentity = null;
   chatListEl.querySelectorAll(`.chat-card[data-chat-id="${chatId}"] .general-support`).forEach(el => el.remove());
   s.lookupInFlight = true;
+  s.lookedUpFor = ""; // stays empty when this lookup fails or is cancelled
   s.lookupReadOnly = true;
   s.lookupLoginRequired = false;
   s.lookupReadOnlyReason = "Checking your role in this chat…";
@@ -1959,6 +1960,7 @@ async function runLookup(chatId, { username, brand, telegramNow = false, link = 
     btn.title = "Cancel this lookup";
     btn.disabled = false;
     btn.textContent = "Cancel";
+    globalThis.PgLive?.showButton(btn.closest(".chat-card"), chatId);
   } else if (isFocusedChat(chatId)) {
     renderChats(activeChats);
   }
@@ -1983,6 +1985,7 @@ async function runLookup(chatId, { username, brand, telegramNow = false, link = 
     needFullRender = true;
     s.caLinkSaved = !readOnly && !!link;
     s.matchedRow = row;
+    s.lookedUpFor = username;
     if (row?.pnlBirthday && !s.dob && !keepRecorded) s.dob = row.pnlBirthday;
     s.otherBrandMatches = otherBrands;
     if (!readOnly && !keepRecorded) s.caRecordId = caRecordId;
@@ -3389,6 +3392,14 @@ function agentTouchedChat(s) {
 function caseNeverLookedUp(s) {
   return !!s && !s.matchedRow && !s.caRecordId;
 }
+// Whether the player now in the username box is the one whose lookup finished. A failed, cancelled or running lookup, or
+// another name typed in, does not count. Chats saved before lookedUpFor existed: a found player or a case row is enough.
+function playerLookedUp(s) {
+  const name = (value) => String(value || "").trim().toLowerCase();
+  const inBox = name(s?.usernameDraft || s?.username);
+  if (!inBox || s.lookupInFlight) return false;
+  return s.lookedUpFor === undefined ? !s.usernameDraft && !caseNeverLookedUp(s) : name(s.lookedUpFor) === inBox;
+}
 const caseOriginLogged = new Set();
 function logCaseOrigin(chatId, how) {
   const s = state[chatId];
@@ -4491,7 +4502,6 @@ function renderExpandedCard(chat) {
 
     ${previewMode ? `<div class="preview-example-control"><button type="button" class="preview-reset-btn" data-action="toggleAttentionPreview" data-chat="${chat.chatId}">${showPreviewClosedChat ? "Hide closed-chat example" : "Preview closed, unrecorded chat"}</button></div>` : ""}
 
-    <div class="quick-ticket-slot">${globalThis.PgLive?.button(chat.chatId) || ""}</div>
     ${s.followUpRef ? `<div class="supervision-notice followup-notice" role="status"><span>Follow-up for ticket <strong>${escapeHtml(s.followUpRef)}</strong>. No need to log this chat.</span><button type="button" class="ticket-inbox-text-button" data-action="followUpLogNormally" data-chat="${escapeHtml(chat.chatId)}">Log it normally</button></div>` : ""}
     <section class="ca-section ca-customer-section">
       <div class="ca-section-head"><div><strong>Customer</strong></div></div>
@@ -4504,6 +4514,7 @@ function renderExpandedCard(chat) {
           ? `<button class="lookup-btn lookup-cancel-btn" data-action="cancelLookup" data-chat="${chat.chatId}" title="Cancel this lookup">Cancel</button>`
           : `<button class="lookup-btn ${s.notVipResult ? "force" : ""}" data-action="lookup" data-chat="${chat.chatId}" ${(s.isUnknown && !s.notVipResult) ? "disabled" : ""} ${s.notVipResult ? 'title="Not on the VIP list — look up again anyway and keep them as a VIP"' : ""}>${s.notVipResult ? "Force lookup" : "Look up"}</button>`}
       </div>
+      <div class="quick-ticket-slot">${globalThis.PgLive?.button(chat.chatId) || ""}</div>
       <label class="unknown-toggle"><input type="checkbox" class="unknown-check" data-chat="${chat.chatId}" ${s.isUnknown ? "checked" : ""} /><span>Unknown / Non-VVIP player</span></label>
       <div class="player-info-slot">${renderPlayerInfo(chat.chatId)}</div>
       <div class="note-slot">${renderNoteSection(chat.chatId)}</div>
@@ -7183,7 +7194,7 @@ globalThis.PgLive = globalThis.PgFeatures && document.getElementById("pgBanner")
     button(chatId) {
       const s = state[chatId];
       const wanted = PgFeatures.wantsQuickTicket({ on: ESCALATION_TICKET_ENABLED && banner.features().quickTicket, inquiries: s?.inquiry, maintenance: banner.isOnFor(s?.brand) });
-      return wanted ? PgFeatures.quickTicketButton(chatId) : "";
+      return wanted && playerLookedUp(s) ? PgFeatures.quickTicketButton(chatId) : "";
     },
     showButton(where, chatId) {
       const slot = where?.querySelector(".quick-ticket-slot");
@@ -7395,7 +7406,7 @@ function ensureChatState(chat) {
     vs96FeedbackQuery1: "", vs96FeedbackQuery2: "", riskReloadAmount: "", graceDepositAmount: "", reloadDeposits: {},
     caseFeedback: "", stillDeposited: "", feedbackNote: "", feedbackTouched: false,
     logs: [], caseNo: 1, loggedSnapshot: "",
-    notVipResult: false, forcedVipFor: "",
+    notVipResult: false, forcedVipFor: "", lookedUpFor: undefined,
     gracePeriodActivated: false,
     brand: deriveBrandFromGroup(chat.groupName),
     escalation: {
@@ -7611,6 +7622,7 @@ chatListEl.addEventListener("input", (e) => {
     if (!input.value.trim()) state[id].generalSupportIdentity = null;
     const slot = input.closest(".chat-card")?.querySelector(".player-info-slot");
     if (slot) slot.innerHTML = renderPlayerInfo(id);
+    globalThis.PgLive?.showButton(input.closest(".chat-card"), id);
   }
 });
 
@@ -9921,7 +9933,7 @@ async function openEmptyCase(chatId, threadId) {
   const caseNo = Math.max(0, ...s.logs.map((c) => c.caseNo || 0)) + 1;
   if (row.username !== s.username) s.matchedRow = undefined;
   loadCaseInto(s, { ...caseFromLarkRow(row), caseNo });
-  s.username = row.username;
+  s.username = s.lookedUpFor = row.username;
   s.usernameDraft = "";
   if (row.brand) s.brand = row.brand;
   s.agentName = selectedAgent;
@@ -10040,7 +10052,7 @@ async function restoreCardFromLark(threadId, { archived = false, customerName = 
   s.logs = earlier.map((r, i) => ({ ...caseFromLarkRow(r), caseNo: i + 1, matchedRow: undefined, otherBrandMatches: [] }));
   Object.assign(s, caseFromLarkRow(latest));
   s.caseNo = earlier.length + 1;
-  s.username = latest.username;
+  s.username = s.lookedUpFor = latest.username;
   s.usernameDraft = "";
   if (latest.brand) s.brand = latest.brand;
   if (!s.chatUrl && /\/chats\//.test(latest.link)) s.chatUrl = latest.link;
