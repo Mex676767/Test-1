@@ -32,20 +32,21 @@
   // With no chat open or the brand not known yet, a brand-only maintenance is still shown, with its brand names.
   const isShownFor = (record, brand) => !brand || isForBrand(record, brand);
 
-  function bannerHtml({ active = null, ended = null, brand = "", now, folded = false, failed = false, lastOkAt = 0 }) {
+  function bannerHtml({ active = null, ended = null, brand = "", now, folded = false, failed = false, lastOkAt = 0, adminOnly = false }) {
+    const admin = adminOnly ? '<span class="pg-admin-only">Only you see this here: the Banner switch is OFF for agents</span>' : "";
     const stale = failed && lastOkAt ? `<span class="pg-stale">Last checked ${clock(lastOkAt)}</span>` : "";
     if (!active || !isShownFor(active, brand)) {
       if (!ended || now - ended.endedAt >= GREEN_MS || !isShownFor(ended, brand)) return "";
-      return `<div class="pg-green"><strong>PG is back to normal</strong>${stale}</div>`;
+      return `<div class="pg-green"><strong>PG is back to normal</strong>${admin}${stale}</div>`;
     }
-    if (folded) return `<button type="button" class="pg-red pg-folded" data-pg="unfold" aria-expanded="false"><strong>PG MAINTENANCE</strong>${stale}<span aria-hidden="true">▾</span></button>`;
+    if (folded) return `<button type="button" class="pg-red pg-folded" data-pg="unfold" aria-expanded="false"><strong>PG MAINTENANCE${adminOnly ? " (admin only)" : ""}</strong>${stale}<span aria-hidden="true">▾</span></button>`;
     const facts = [
       `Affects: ${esc(active.affects)}`, `Since: ${dateTime(active.startedAt)}`,
       `Expected end: ${active.expectedEndAt ? dateTime(active.expectedEndAt) : "Not confirmed"}`,
       !brand && active.brands?.length ? `Brands: ${active.brands.map(esc).join(", ")}` : "",
     ].filter(Boolean).map((fact) => `<span>${fact}</span>`).join('<i aria-hidden="true"> | </i>');
     const late = active.expectedEndAt && now > active.expectedEndAt;
-    return `<div class="pg-red"><button type="button" class="pg-fold" data-pg="fold" aria-expanded="true" title="Fold to one line" aria-label="Fold to one line">▴</button><div class="pg-item"><strong>PG MAINTENANCE</strong><div class="pg-facts">${facts}</div>${late ? '<div class="pg-late">Expected end has passed</div>' : ""}${active.note ? `<div class="pg-note">${esc(active.note)}</div>` : ""}</div><div class="pg-foot"><span>Log the inquiry as ${LOG_AS} if the chat is about this</span>${stale}</div></div>`;
+    return `<div class="pg-red"><button type="button" class="pg-fold" data-pg="fold" aria-expanded="true" title="Fold to one line" aria-label="Fold to one line">▴</button><div class="pg-item"><strong>PG MAINTENANCE</strong><div class="pg-facts">${facts}</div>${late ? '<div class="pg-late">Expected end has passed</div>' : ""}${active.note ? `<div class="pg-note">${esc(active.note)}</div>` : ""}</div><div class="pg-foot"><span>Log the inquiry as ${LOG_AS} if the chat is about this</span>${stale}</div>${admin}</div>`;
   }
 
   const OFF = Object.freeze({ banner: false, tierGlow: false, quickTicket: false });
@@ -81,7 +82,7 @@
         try {
           const next = await load();
           if (mine !== generation) return;
-          data = { active: next.active || null, ended: next.ended || null };
+          data = { active: next.active || null, ended: next.ended || null, adminOnly: next.adminOnly === true };
           features = switchesOf(next.features);
           lastOkAt = now();
           offset = Number.isFinite(next.now) ? next.now - lastOkAt : 0;

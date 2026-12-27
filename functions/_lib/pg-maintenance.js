@@ -138,13 +138,17 @@ export async function readHistory(kv, fromMs, toMs, cursor = "") {
   };
 }
 
-// What agents' widgets get: no names, and nothing about a feature that is OFF.
-export function publicState(env, state, now, log) {
+// What agents' widgets get: no names, and nothing about a feature that is OFF. The admin page (`preview`) also gets the
+// banner while its switch is OFF, marked adminOnly.
+export function publicState(env, state, now, { preview = false, log } = {}) {
   const features = Object.fromEntries(FEATURES.map((name) => [name, state.switches[name].on]));
+  const adminOnly = preview && !features.banner;
+  if (preview) features.banner = true;
   const active = features.banner ? getActiveMaintenance(env, state, log) : null;
   const show = ({ id, affects, brands, startedAt, expectedEndAt, note, updatedAt }) => ({ id, affects, brands, startedAt, expectedEndAt, note, updatedAt });
   return {
     features,
+    ...(adminOnly ? { adminOnly } : {}),
     active: active ? show(active) : null,
     ended: features.banner && state.ended && now - state.ended.endedAt < GREEN_MS ? state.ended : null,
   };

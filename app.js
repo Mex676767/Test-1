@@ -7191,16 +7191,18 @@ globalThis.PgLive = globalThis.PgFeatures && document.getElementById("pgBanner")
       return banner.chatOpened();
     },
     paint: () => banner.paint(),
+    refresh: () => banner.refresh(),
   };
   const banner = PgFeatures.createBanner({
     host: document.getElementById("pgBanner"),
     load: async () => {
-      const res = await fetch("/pg-maintenance", { cache: "no-store", signal: AbortSignal.timeout(10_000) });
+      const res = await fetch(previewMode ? "/pg-maintenance?preview=1" : "/pg-maintenance", { cache: "no-store", signal: AbortSignal.timeout(10_000) });
       const data = await res.json();
       if (!data.ok) throw new Error(data.error || "The maintenance status could not be read.");
       return data;
     },
-    getBrand: () => openChat()?.brand || "",
+    // The admin page shows a maintenance whatever brand its test player has.
+    getBrand: () => (previewMode ? "" : openChat()?.brand || ""),
     isTyping: PgFeatures.watchTyping(document),
     wrapPaint: PgFeatures.keepFieldInPlace(document, header),
     store: (() => { try { return sessionStorage; } catch (_) { return null; } })(),
