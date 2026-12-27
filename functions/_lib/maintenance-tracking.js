@@ -16,6 +16,10 @@ const COLUMNS = {
   username: ["Username/UID", "Username", "UID"], brand: ["Brand"], tier: ["Tier"], queryType: ["Query Type"],
   ref: ["Ticket ID"], chatLink: ["Chat Link", "Link"], followUp: ["Follow Up Detail", "Follow Up Details"],
 };
+// Lowercase like in Customer Approaching, and without spaces or invisible characters, so Lark's lookup columns find the player.
+const cleanUsername = (value) => String(value ?? "").replace(/[\s\u200B-\u200F\u2060\uFEFF]/g, "").toLowerCase();
+// Lookup and formula columns: Lark fills them in itself and refuses a value.
+const filledByLark = (field) => [19, 20].includes(field.type);
 const refsIn = (value) => [...new Set(String(value ?? "").match(/TK\d{10}/g) || [])];
 
 export const isMaintenance = (inquiry) => /maintenance/i.test((Array.isArray(inquiry) ? inquiry : [inquiry]).map(text).join(" "));
@@ -61,7 +65,7 @@ export async function trackTicket(env, { ref, ...row }) {
   if (kept) return kept;
   const catalog = await listFields(table);
   const fields = {};
-  for (const [name, value] of Object.entries({ ...row, ref })) {
+  for (const [name, value] of Object.entries({ ...row, username: cleanUsername(row.username), ref })) {
     const field = COLUMNS[name] && columnIn(catalog, name);
     const written = field ? cell(field, value) : undefined;
     if (written !== undefined) fields[field.field_name] = written;
@@ -156,13 +160,19 @@ export async function recordFollowUpDetail(env, { ref, ticket, agent, remark, at
 
 // For the admin page: are the table and the columns there?
 export async function trackingSetup() {
-  const missingIn = async (table, names) => {
+  const columns = async (table, names) => {
     const catalog = await listFields(table);
-    return names.filter((name) => { const field = columnIn(catalog, name); return !field || cell(field, name === "chatLink" ? "https://x" : "x") === undefined; }).map((name) => COLUMNS[name][0]);
+    const missing = [], byLark = [];
+    for (const name of names) {
+      const field = columnIn(catalog, name);
+      if (field && filledByLark(field) && ["brand", "tier", "queryType"].includes(name)) byLark.push(COLUMNS[name][0]);
+      else if (!field || cell(field, name === "chatLink" ? "https://x" : "x") === undefined) missing.push(COLUMNS[name][0]);
+    }
+    return { missing, byLark };
   };
   const check = async (table, names) => {
-    if (!table) return { set: false, missing: [] };
-    try { return { set: true, missing: await missingIn(table, names) }; } catch (_) { return { set: true, missing: [], unreadable: true }; }
+    if (!table) return { set: false, missing: [], byLark: [] };
+    try { return { set: true, ...(await columns(table, names)) }; } catch (_) { return { set: true, missing: [], byLark: [], unreadable: true }; }
   };
   const [tracking, cases] = await Promise.all([check(TABLE_MAINTENANCE_TRACKING, Object.keys(COLUMNS)), check(TABLE_CUSTOMER_APPROACHING, ["followUp"])]);
   return { tracking, cases };

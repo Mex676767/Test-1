@@ -93,6 +93,25 @@ test("a ticket on a maintenance case is in both tables, with the columns as Lark
   assert.ok(!JSON.stringify(w.posted).includes("Tier V"), "the ticket system is not sent the tracking details");
 });
 
+test("the username is saved lowercase and without spaces or invisible characters, from the widget and from the ticket", async (t) => {
+  for (const [tracking, fields] of [[{ username: " Sahabudin 10\u200B\n" }, {}], [{ username: "" }, { member_id: "\u00A0SAHABUDIN10 " }]]) {
+    const w = world(t);
+    await w.ticket({ tracking: { inquiry: ["PG Maintenance"], brand: "EZ", ...tracking }, fields: { toDepartment: "PYM_MYR", ...fields } });
+    assert.equal(rows(w.track)[0]["Username/UID"], "sahabudin10");
+  }
+  const later = world(t);
+  await later.ticket({ inquiry: [] });
+  await later.save({ username: "Player1" });
+  assert.equal(rows(later.track)[0]["Username/UID"], "player1");
+});
+
+test("lookup columns are left to Lark: the row is still made, and the admin page does not call them missing", async (t) => {
+  const w = world(t, { tracking: TRACKING.map(([name, ...rest]) => (/^(Tier|Query Type)$/.test(name) ? [name, 19] : [name, ...rest])) });
+  await w.ticket();
+  assert.deepEqual(Object.keys(rows(w.track)[0]).sort(), ["Brand", "Chat Link", "Ticket ID", "Username/UID"]);
+  assert.deepEqual((await trackingSetup()).tracking, { set: true, missing: [], byLark: ["Tier", "Query Type"] });
+});
+
 test("only maintenance and a ticket together make a row", async (t) => {
   const w = world(t);
   await w.ticket({ inquiry: ["Feedback"] });
@@ -210,9 +229,9 @@ test("the remark is read from the comment the widget writes, and other comments 
 
 test("the admin page is told which table or column is missing", async (t) => {
   world(t);
-  assert.deepEqual(await trackingSetup(), { tracking: { set: true, missing: [] }, cases: { set: true, missing: [] } });
+  assert.deepEqual(await trackingSetup(), { tracking: { set: true, missing: [], byLark: [] }, cases: { set: true, missing: [], byLark: [] } });
   world(t, { tracking: TRACKING.filter(([name]) => name !== "Tier").map(([name, ...rest]) => (name === "Follow Up Detail" ? [name, 17] : [name, ...rest])), cases: [["Username", 1]] });
-  assert.deepEqual(await trackingSetup(), { tracking: { set: true, missing: ["Tier", "Follow Up Detail"] }, cases: { set: true, missing: ["Follow Up Detail"] } });
+  assert.deepEqual(await trackingSetup(), { tracking: { set: true, missing: ["Tier", "Follow Up Detail"], byLark: [] }, cases: { set: true, missing: ["Follow Up Detail"], byLark: [] } });
   world(t, { table: false });
   assert.equal((await trackingSetup()).tracking.set, false);
 });

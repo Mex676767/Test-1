@@ -192,7 +192,7 @@
         !tracking.set ? "LARK_TABLE_MAINTENANCE_TRACKING is not set, so nothing is recorded there" : tracking.unreadable ? "the maintenance tracking table could not be opened" : tracking.missing.length ? `the maintenance tracking table has no usable column ${tracking.missing.join(", ")}` : "",
         cases.unreadable ? "the Customer Approaching table could not be opened" : cases.missing.length ? `Customer Approaching has no usable column ${cases.missing.join(", ")}` : "",
       ].filter(Boolean);
-      say("pgTracking", problems.length ? `Lark: ${problems.join("; ")}.` : "Lark: the maintenance tracking table and Follow Up Detail are ready.", problems.length ? "error" : "success");
+      say("pgTracking", problems.length ? `Lark: ${problems.join("; ")}.` : `Lark: the maintenance tracking table and Follow Up Detail are ready.${tracking.byLark.length ? ` Lark fills in ${tracking.byLark.join(" and ")} itself (lookup columns).` : ""}`, problems.length ? "error" : "success");
     } catch (err) { say("pgTracking", `Lark could not be checked. ${err.message}`, "error"); }
   }
 
