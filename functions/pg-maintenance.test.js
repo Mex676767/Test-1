@@ -161,6 +161,20 @@ test("agents get nothing while the switches are OFF, no names when ON, and the g
   assert.equal((await w.admin("switch", { rev: w.state().rev, feature: "other", on: true })).status, 400);
 });
 
+test("the admin page gets the banner before the switch is ON, marked admin only; agents still get nothing", async (t) => {
+  const w = world(t);
+  const preview = async () => JSON.parse((await agentHandler({ httpMethod: "GET", env: w.env, queryStringParameters: { preview: "1" } })).body);
+  const on = await w.on();
+  const seen = await preview();
+  assert.deepEqual([seen.active.id, seen.adminOnly, seen.features], [on.active.id, true, { banner: true, tierGlow: false, quickTicket: false }]);
+  assert.doesNotMatch(JSON.stringify(seen), /test\.local/);
+  const agents = await w.agents();
+  assert.deepEqual([agents.active, agents.features.banner, agents.adminOnly], [null, false, undefined]);
+  await w.switchOn("banner");
+  assert.equal((await preview()).adminOnly, undefined);
+  assert.ok((await w.agents()).active);
+});
+
 test("back ON within ten minutes: the green message goes", async (t) => {
   const w = world(t);
   await w.switchOn("banner");

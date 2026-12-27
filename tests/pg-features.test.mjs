@@ -40,6 +40,17 @@ test('red banner: one general notice with affects, start, expected end and no pa
   assert.match(Pg.bannerHtml({ active: record({ expectedEndAt: NOW + HOUR }), brand: 'EZ', now: NOW }), /Expected end: 27\/12\/2026 15:00/);
 });
 
+test('admin page: the banner says that agents do not see it yet; agents\' widgets never ask for that view', () => {
+  for (const extra of [{ active: record() }, { ended: { brands: [], endedAt: NOW } }]) {
+    assert.match(Pg.bannerHtml({ ...extra, now: NOW, adminOnly: true }), /Banner switch is OFF for agents/);
+    assert.doesNotMatch(Pg.bannerHtml({ ...extra, now: NOW }), /switch is OFF/);
+  }
+  assert.match(Pg.bannerHtml({ active: record(), now: NOW, folded: true, adminOnly: true }), /admin only/);
+  assert.equal(app.split('pg-maintenance?preview=1').length, 2);
+  assert.match(app, /previewMode \? "\/pg-maintenance\?preview=1" : "\/pg-maintenance"/);
+  assert.match(app, /let previewMode = !IS_EMBEDDED_APP;/);
+});
+
 test('nothing active: no HTML at all and the banner takes no space', async () => {
   assert.equal(Pg.bannerHtml({ now: NOW }), '');
   const w = bannerWorld({ active: null });

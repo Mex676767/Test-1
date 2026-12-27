@@ -15,6 +15,7 @@ html.pg-banner-on #knowledgeView iframe { min-height: max(320px, calc(100vh - 23
 .pg-late { font-weight: 700; text-decoration: underline; text-underline-offset: 2px; }
 .pg-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 10px; margin-top: 6px; }
 .pg-red .pg-foot > span:first-child { font-weight: 600; }
+.pg-admin-only { display: block; margin-top: 4px; font-size: 11.5px; opacity: .9; }
 .pg-stale { white-space: nowrap; font-weight: 400; }
 .pg-fold { position: absolute; top: 5px; right: 6px; width: 28px; height: 28px; border: 0; border-radius: 6px; background: transparent; color: #fff; font: inherit; cursor: pointer; }
 .pg-fold:hover { background: rgba(255, 255, 255, .18); }

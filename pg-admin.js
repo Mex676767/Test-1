@@ -57,6 +57,8 @@
     current = { rev: data.rev, switches: data.switches, active: data.active };
     showSignedIn(data.you);
     draw();
+    // On the admin page this section sits in a frame: the banner at the top of that page follows at once.
+    try { if (window.parent !== window) void window.parent.PgLive?.refresh(); } catch (_) { }
   }
   async function loadBrands() {
     try {
