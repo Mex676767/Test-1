@@ -114,7 +114,7 @@ export async function handler(event) {
       const queryType = String(tracking.queryType || '').slice(0, 100) || queryLabel(body.fields.query_type);
       if (isMaintenance(tracking.inquiry)) {
         await beside(event, 'Maintenance tracking', () => trackTicket(event.env, {
-          ref: data.ref, username: tracking.username || body.fields.member_id, brand: tracking.brand, tier: tracking.tier, queryType, chatLink,
+          ref: data.ref, username: tracking.username || body.fields.member_id, brand: tracking.brand, tier: tracking.tier, agent: context?.agentName || tracking.agentName, queryType, chatLink,
         }));
       }
       let warning = '';

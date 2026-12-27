@@ -163,7 +163,7 @@ async function recordHandler(event) {
 
     if (doubleBonusAck) fields[DOUBLE_BONUS_FIELD] = doubleBonusAck;
     // Tickets raised before the inquiry said maintenance get their row in the tracking table now, beside this save.
-    if (maintenance) await beside(event, "Maintenance tracking", () => trackCaseTickets(event.env, { recordId, accountKey: body.accountKey, row: ownership.fields, username: body.username, brand, chatLink }));
+    if (maintenance) await beside(event, "Maintenance tracking", () => trackCaseTickets(event.env, { recordId, accountKey: body.accountKey, row: ownership.fields, username: body.username, brand, agent: agentName, chatLink }));
     // Feedback is optional extra data: a missing or mistyped Lark column must never stop the case from being recorded.
     const feedbackWarnings = [];
     const wantedFeedback = feedbackFieldsFrom(body);

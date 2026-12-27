@@ -13,7 +13,7 @@ const POINTER = "mtrack:";
 export const retryDelay = { ms: 1_500 }; // the tests set it to 0
 const slug = (value) => String(value ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
 const COLUMNS = {
-  username: ["Username/UID", "Username", "UID"], brand: ["Brand"], tier: ["Tier"], queryType: ["Query Type"],
+  username: ["Username/UID", "Username", "UID"], brand: ["Brand"], tier: ["Tier"], agent: ["Agent Name", "Agent"], queryType: ["Query Type"],
   ref: ["Ticket ID"], chatLink: ["Chat Link", "Link"], followUp: ["Follow Up Detail", "Follow Up Details"],
 };
 // Lowercase like in Customer Approaching, and without spaces or invisible characters, so Lark's lookup columns find the player.
@@ -84,13 +84,13 @@ export const queryLabel = (value) => String(value ?? "").trim().replace(/_+/g, "
 
 // The case is saved as maintenance after its tickets were raised (the agent picked the inquiry later): `row` is the
 // Customer Approaching row as it was read for this save, so nothing is read again.
-export async function trackCaseTickets(env, { recordId, accountKey, row = {}, username, brand, chatLink }) {
+export async function trackCaseTickets(env, { recordId, accountKey, row = {}, username, brand, agent, chatLink }) {
   if (!TABLE_MAINTENANCE_TRACKING) return;
   const refs = refsIn(text(row["Ticket ID"]));
   const waiting = (await Promise.all(refs.map(async (ref) => ((await pointer(env, ref)) ? "" : ref)))).filter(Boolean);
   if (!waiting.length) return;
   const queries = await queryTypes(env, accountKey, recordId);
-  await Promise.all(waiting.map((ref) => trackTicket(env, { ref, username, brand, chatLink, tier: text(row["Player Tier at Lookup"]), queryType: queries.get(ref) })));
+  await Promise.all(waiting.map((ref) => trackTicket(env, { ref, username, brand, agent, chatLink, tier: text(row["Player Tier at Lookup"]), queryType: queries.get(ref) })));
 }
 // From the receipts /ticket-create keeps for each ticket of a case.
 async function queryTypes(env, accountKey, recordId) {
@@ -146,7 +146,7 @@ export async function recordFollowUpDetail(env, { ref, ticket, agent, remark, at
   let tracked = kept;
   if (!tracked && isMaintenance(row.Inquiry)) {
     tracked = await trackTicket(env, {
-      ref, username: text(row.Username), brand: text(row.Brand), tier: text(row["Player Tier at Lookup"]),
+      ref, username: text(row.Username), brand: text(row.Brand), tier: text(row["Player Tier at Lookup"]), agent: text(row["Agent Name"]),
       queryType: queryLabel(ticket?.fields?.query_type), chatLink: linkUrl(row.link),
     });
   }
@@ -165,7 +165,7 @@ export async function trackingSetup() {
     const missing = [], byLark = [];
     for (const name of names) {
       const field = columnIn(catalog, name);
-      if (field && filledByLark(field) && ["brand", "tier", "queryType"].includes(name)) byLark.push(COLUMNS[name][0]);
+      if (field && filledByLark(field) && ["brand", "tier", "agent", "queryType"].includes(name)) byLark.push(COLUMNS[name][0]);
       else if (!field || cell(field, name === "chatLink" ? "https://x" : "x") === undefined) missing.push(COLUMNS[name][0]);
     }
     return { missing, byLark };
