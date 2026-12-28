@@ -95,8 +95,6 @@
 .pg-confirm span { flex: 1 1 200px; }
 .pg-on { color: var(--danger); font-weight: 700; } .pg-live { color: var(--teal); font-weight: 700; }
 .pg-history { margin-top: 12px; overflow-x: auto; }
-.pp-switches { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
-.pp-switches strong { color: var(--text); }
 .pp-warning { color: var(--danger); font-weight: 600; }
 .pp-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 #ppBody[hidden], #ppPlayers[hidden], #ppOff[hidden] { display: none; }

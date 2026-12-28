@@ -2,8 +2,8 @@
 //
 //   node scripts/profile-topup.mjs               dry run: counts, new rows and problems per brand
 //   node scripts/profile-topup.mjs --save-old    saves every claim from before the start time in the profile Worker as "already
-//                                                applied". The profile tables are not touched. Needed before the write switch.
-//   node scripts/profile-topup.mjs --top-up      adds the claims made after the start time (write switch ON). A second run adds nothing.
+//                                                applied". The profile tables are not touched. Then Player Profile is turned ON.
+//   node scripts/profile-topup.mjs --top-up      adds the claims made after the start time (after --save-old). A second run adds nothing.
 //
 // PowerShell: $env:PROFILE_SERVER_URL = "https://..." and $env:PROFILE_SECRET = "..." first. Several Customer Approaching tables:
 // $env:CA_TABLES = "tblAAA,tblBBB" (the table in use first). A case that is also in a backup copy counts once. It reads Lark through the profile Worker, so no Lark key is needed here.
@@ -49,7 +49,7 @@ export async function topUp({ url, secret, tables = [CA_TABLE], mode = "dry-run"
   const inGroups = async (items, size, job, gap = 0) => { for (let i = 0; i < items.length; i += size) { await job(items.slice(i, i + size)); if (gap) await pause(gap); } };
 
   const switches = await ask("switches");
-  if (mode === "top-up" && !switches.write) throw new Error('The switch "Write claims and links to the profile" is OFF. Turn it ON first.');
+  if (mode === "top-up" && !switches.write) throw new Error("Player Profile is not ON yet. Run --save-old first.");
 
   const profiles = new Map();
   for (const group of ["TC", "ZYRA"]) for (const row of await readAll(`Player Profile ${group}`, { what: "profiles", group })) {
@@ -139,11 +139,13 @@ export async function topUp({ url, secret, tables = [CA_TABLE], mode = "dry-run"
   if (mode === "save-old") {
     await inGroups(seeds, 25, async (part) => { for (const answer of (await ask("seed", { players: part })).answers) result.saved += answer.saved; });
     await ask("seeded", { claims: all.reduce((sum, item) => sum + Object.values(item.known).filter((known) => known.state === "base").length, 0) + result.saved });
+    // From here on everything is ON for good; there is no button for it on the admin page.
+    for (const name of ["write", "read"]) await ask("switch", { name, on: true, by: "Go-live script", via: "script" });
   }
   if (mode === "top-up") {
     if (notSaved) throw new Error(`${notSaved} old claims are not saved yet. Run --save-old first, then --top-up again. Nothing was added.`);
     // A few players at a time, so the agents' own lookups are not slowed down.
-    await inGroups(reports, 3, async (part) => { for (const answer of (await ask("topup", { players: part })).answers) { if (answer.off) throw new Error("The write switch was turned OFF. Stopped; run it again later, nothing counts twice."); result.sent += answer.pending || 0; } }, 1_500);
+    await inGroups(reports, 3, async (part) => { for (const answer of (await ask("topup", { players: part })).answers) { if (answer.off) throw new Error("Player Profile was turned OFF. Stopped; run it again later, nothing counts twice."); result.sent += answer.pending || 0; } }, 1_500);
     // The admin page stops asking for a top-up, unless the switch was OFF again in the meantime.
     await ask("toppedup", { epoch: switches.epoch });
   }
@@ -169,7 +171,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       for (const item of list.slice(0, LISTED)) console.log(`  ${item.brand}  ${item.caseId}`);
       if (list.length > LISTED) console.log(`  … and ${list.length - LISTED} more`);
     }
-    if (mode === "save-old") console.log(`\nSaved as already applied: ${result.saved}. The profile tables were not changed.`);
+    if (mode === "save-old") console.log(`\nSaved as already applied: ${result.saved}. The profile tables were not changed.\nPlayer Profile is ON now. Run --top-up next.`);
     if (mode === "top-up") console.log(`\nSent: ${result.sent} of ${result.toAdd}. They are written one by one. Wait 5 minutes, then do a dry run: "Claims to add" must be 0.`);
   } catch (error) { console.error(error.message); process.exitCode = 1; }
 }

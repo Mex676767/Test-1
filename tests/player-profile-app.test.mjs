@@ -201,19 +201,17 @@ test("Player Profile: one source down = the other decides; both down = refused",
 });
 
 // ---- switches and the log ----
-test("switches: OFF by default, ask for a confirmation, log who, when and why they had access; write needs the old claims first", async (t) => {
+test("nothing is ON before go-live, the admin page cannot turn anything ON or OFF, and every change is logged; write needs the old claims first", async (t) => {
   const w = await world(t, { write: false, seeded: false }); office(w);
   const start = await ask(w, "boss", "list"); assert.deepEqual([start.switches.read.on, start.switches.write.on, start.catchUp], [false, false, null]);
-  assert.equal((await ask(w, "boss", "switch", { name: "read", on: true })).status, 400);
-  const refused = await ask(w, "boss", "switch", { name: "write", on: true, confirmed: true }); assert.equal(refused.status, 400); assert.match(refused.error, /old claims/);
-  await w.hub.seeded({ claims: 3 });
-  const on = await ask(w, "boss", "switch", { name: "write", on: true, confirmed: true });
-  assert.deepEqual([on.switches.write.on, on.log[0].name, on.log[0].on, on.log[0].by, on.log[0].via], [true, "write", true, "boss@x.test", "LiveChat admin"]); assert.ok(on.log[0].at >= AT);
-  const off = await ask(w, "leader", "switch", { name: "write", on: false, confirmed: true });
-  assert.deepEqual([off.log[0].on, off.log[0].by, off.log[0].via, off.log.length], [false, "lead@x.test", "Leader", 2]);
+  await assert.rejects(w.hub.setSwitch({ name: "write", on: true, by: "x" }), /old claims/);
+  await w.hub.seeded({ claims: 3 }); await w.hub.setSwitch({ name: "write", on: true, by: "Go-live script", via: "script" });
+  for (const who of ["boss", "leader"]) assert.equal((await ask(w, who, "switch", { name: "write", on: false, confirmed: true })).status, 400, who);
+  const on = await ask(w, "boss", "list");
+  assert.deepEqual([on.switches.write.on, on.log.length, on.log[0].name, on.log[0].on, on.log[0].by, on.log[0].via], [true, 1, "write", true, "Go-live script", "script"]); assert.ok(on.log[0].at >= AT);
 });
 test("write switch ON again: the page asks for the top-up with the time it was OFF, until a top-up ran", async (t) => {
-  const w = await world(t, { write: false }); office(w); const turn = (on) => ask(w, "boss", "switch", { name: "write", on, confirmed: true });
+  const w = await world(t, { write: false }); office(w); const turn = (on) => w.hub.setSwitch({ name: "write", on, by: "x" });
   assert.equal((await turn(true)).catchUp.from, Date.parse("2026-12-28T19:42:00+08:00"), "the first time: since the totals were filled");
   await w.hub.toppedUp({ epoch: (await w.hub.switches()).epoch }); assert.equal((await ask(w, "boss", "list")).catchUp, null);
   const offAt = (await turn(false)).switches.write.at; assert.equal((await ask(w, "boss", "list")).catchUp, null, "nothing to catch up while it is OFF");
@@ -303,12 +301,12 @@ test("script: the dry run writes nothing and shows claims, RM and the undecided 
   assert.ok(w.calls.every((c) => ["search", "get"].includes(c.kind))); assert.ok(w.sent.every((s) => ["scan", "known", "switches"].includes(s.what)));
   assert.ok(!JSON.stringify(result).includes("player1"), "no player names");
 });
-test("script: go-live in order: old claims, switch, top-up; a second run adds nothing, an old case then only moves the difference", async (t) => {
+test("script: go-live in order: old claims (that turns everything ON), top-up; a second run adds nothing, an old case then only moves the difference", async (t) => {
   const { w, id, old, fresh } = await goLive(t);
-  await assert.rejects(run(w, "top-up"), /OFF/);
+  await assert.rejects(run(w, "top-up"), /--save-old/);
   assert.equal((await run(w, "save-old")).saved, 1); assert.equal(w.writes().length, 0);
+  const { read, write } = await w.hub.switches(); assert.deepEqual([read, write], [true, true]); assert.ok((await w.hub.overview()).catchUp);
   assert.equal((await run(w, "save-old")).saved, 0);
-  await w.hub.setSwitch({ name: "write", on: true, by: "a@x.test" });
   await run(w, "top-up"); await w.settle();
   assert.deepEqual([w.profile(id)["Total Claim"], w.profile(id)["Total Bonuses Claimed"]], [-527, 12]);
   const again = await run(w, "top-up"); await w.settle();

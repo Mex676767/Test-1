@@ -1,9 +1,9 @@
-// The admin page's "Player Profile" section: the player table, the problem list and the two switches (kept by the profile
+// The admin page's "Player Profile" section: the player table, the problem list and the log (kept by the profile
 // Worker). Every action is checked here: only a LiveChat admin or a Leader (functions/_lib/profile-access.js).
 import { adapt } from "./_lib/adapt.js";
 import { cleanName, NAME_MAX } from "./_lib/player-profile.js";
 import { profileAccess } from "./_lib/profile-access.js";
-import { askProfileServer, forgetSwitches, outboxSize, profileServerOn, sendOutbox } from "./_lib/profile-server.js";
+import { askProfileServer, outboxSize, profileServerOn, sendOutbox } from "./_lib/profile-server.js";
 
 const reply = (statusCode, body) => ({ statusCode, headers: { "Cache-Control": "no-store" }, body: JSON.stringify(body) });
 const rowId = (id) => (/^rec[A-Za-z0-9]{4,40}$/.test(id || "") ? id : "");
@@ -37,12 +37,6 @@ export async function handler(event) {
       if (!cleanName(body.name)) return reply(400, { ok: false, error: `Enter a name between 1 and ${NAME_MAX} characters on one line.` });
       return table(await askProfileServer(env, "rename", { id: rowId(body.id), name: cleanName(body.name) }, 45_000));
     case "list": await sendOutbox(env, { force: true }); answer = await askProfileServer(env, "overview", {}, 10_000); break;
-    case "switch":
-      if (!["read", "write"].includes(body.name) || typeof body.on !== "boolean") return reply(400, { ok: false, error: "Unknown switch." });
-      if (body.confirmed !== true) return reply(400, { ok: false, error: "Confirm the change first." });
-      answer = await askProfileServer(env, "switch", { name: body.name, on: body.on, ...by }, 15_000);
-      forgetSwitches();
-      break;
     case "retry": answer = await askProfileServer(env, "resolve", { id: String(body.id || ""), how: "retry" }, 60_000); break;
     case "accept":
       if (body.confirmed !== true) return reply(400, { ok: false, error: "Confirm the change first." });
