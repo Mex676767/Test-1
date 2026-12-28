@@ -231,7 +231,7 @@ The same Worker counts every player inquiry. **The main copy is the hub's own SQ
 
 **Every 5 minutes** the table gets final totals computed from the database, and new sheet rows go to line numbers that were given out before. So a repeated batch never doubles anything. A corrected inquiry changes its own line; when that line is not found exactly once, the sheet is not touched and the admin list says so. At 250,000 rows, or near Lark's 2 million cells, the next tab ("Inquiry Log 2") is made in the same file. Table or sheet down: everything waits and is sent later; listed after 3 failed batches.
 
-**Lark calls:** at most 12 table batches an hour, and about 4 sheet calls per batch (up to about 48 an hour; the sheet does not use the queue), plus 2 calls for each player who gets a first row, and the hourly reading of the profile tables that Part 1 already does.
+**Lark calls:** at most 12 table batches an hour, and about 4 sheet calls per batch (up to about 48 an hour; the sheet does not use the queue), plus about 3 calls for each player who gets a first row, and the hourly reading of the profile tables that Part 1 already does.
 
 **Moving to a new month's Customer Approaching table:** set `CA_TABLES` to both table IDs (the new one first) before running a script. A case that is in both is counted once.
 
