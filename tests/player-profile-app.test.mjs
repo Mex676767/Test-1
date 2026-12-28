@@ -392,6 +392,34 @@ test("--save-old: an old claim edited after it stopped halfway moves only the di
   assert.equal((await w.hub.switches()).write, true);
   await run(w, "top-up"); await w.settle(); assert.equal(w.profile(id)["Total Claim"], -529);
 });
+test("claims changed by hand in Lark: not seen by themselves; --top-up follows an added, edited and unticked claim, never a deleted row", async (t) => {
+  const { w, id } = await goLive(t); await run(w, "save-old"); await run(w, "top-up"); await w.settle();
+  const cases = []; for (const amount of [10, 20, 40]) { const c = w.openCase(); await w.save(c, { releasedAmount: `RM${amount}` }); cases.push(c); } await w.settle();
+  const total = () => w.profile(id)["Total Claim"], before = total(); w.offset += H;
+  const byHand = (c, fields) => { const row = w.tables[T.ca].get(c); Object.assign(row.fields, fields); row.last_modified_time = Date.now(); };
+  w.openCase(sw(5)); byHand(cases[0], { "Released amount": 15 }); byHand(cases[1], { "Claim Secret": false }); w.tables[T.ca].delete(cases[2]);
+  w.offset += H; await w.settle(); await w.pass(24 * H); assert.equal(total(), before, "nothing happens by itself");
+  await run(w, "top-up"); await w.settle(); assert.equal(total(), before - 5 - 5 + 20);
+  await run(w, "top-up"); await w.settle(); assert.equal(total(), before - 5 - 5 + 20);
+});
+test("--top-up never adds a claim again that the app has already forgotten: it is listed", async (t) => {
+  const { w, id } = await goLive(t); await run(w, "save-old"); await run(w, "top-up"); await w.settle(); const total = w.profile(id)["Total Claim"];
+  w.offset += 130 * 24 * H; await w.ledgerFor("RM|player1").run();
+  await assert.rejects(run(w, "top-up"), /--save-old/); await run(w, "save-old"); const result = await run(w, "top-up"); await w.settle();
+  assert.equal(w.profile(id)["Total Claim"], total); assert.ok(result.problems.filter((item) => item.why === "forgotten").length >= 2);
+});
+test("P&L check: 0 when both agree, and it names who would get another Left Secret Wallet; after the new formula it is 0", async (t) => {
+  const { w, id } = await goLive(t); assert.equal((await run(w, "dry-run")).pnl, undefined, "not before go-live");
+  for (const c of w.tables[T.ca].values()) c.fields["Claim Secret"] = false; // only the numbers of P&L matter here
+  await w.hub.goLive({ claims: 0, by: "x" }); w.profile(id)["Total Claim"] = 0;
+  assert.deepEqual((await run(w, "dry-run")).pnl, { rows: 1, differs: [] });
+  w.openCase({ ...sw(7), Username: "nobody" }); const none = w.inPnl({ Username: "nobody" }); w.openCase({ ...sw(9), Brand: "AS" }); const as = w.inPnl({ Brand: "AS" });
+  w.inPnl({ Username: "two" }); for (const n of [3, 4]) w.player({ fields: { Username: "two", "Total Claim": -n } }); w.profile(id)["Total Claim"] = -2; w.inPnl({ Username: "new1", "Secret Wallet": 50 });
+  const { rows, differs } = (await run(w, "dry-run")).pnl;
+  assert.equal(rows, 5); assert.deepEqual(differs.map((item) => [item.why, item.now, item.profile]), [["total", 0, -200], ["none", -700, 0], ["brand", -900, 0], ["several", 0, -700]]);
+  assert.deepEqual([differs[1].recordId, differs[2].recordId], [none, as]); assert.ok(!JSON.stringify(differs).includes("nobody"), "no player names");
+  w.newFormula = true; const after = (await run(w, "dry-run")).pnl.differs; assert.deepEqual(after, []);
+});
 test("script: a row created later already includes older claims; no row: one is added; several tables", async (t) => {
   const w = await world(t, { write: false, seeded: false }); w.inPnl(); const id = w.player({ createdAt: START + 5 * H });
   w.openCase(sw(20), { createdAt: START + H }); w.row("tblJanuary01", { Username: "player1", Brand: "RM", ...sw(5) }, { createdAt: START + 6 * H });

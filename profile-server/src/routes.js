@@ -1,6 +1,6 @@
 // What the widget's server and the top-up script may ask the profile Worker. index.js holds the two Durable Objects.
 import { profileLark } from "./lark-profile.js";
-import { cleanName, PF, playerOf } from "../../functions/_lib/player-profile.js";
+import { centsIn, cleanName, PF, playerOf } from "../../functions/_lib/player-profile.js";
 import { toDisplay } from "../../functions/_lib/lark.js";
 
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
@@ -19,6 +19,7 @@ const each = async (players, job) => { if (!Array.isArray(players) || players.le
 const caseIdOf = (id) => { if (!/^rec[A-Za-z0-9]{4,40}$/.test(id || "")) throw bad("A claim ID is missing."); return id; };
 
 const asked = async (promise) => { const answer = await promise; if (answer?.refused) throw bad(answer.refused); return answer; };
+const centsOr = (value) => { try { return centsIn(value) ?? 0; } catch (_) { return null; } };
 const person = ({ by, via }) => ({ by: String(by || "").slice(0, 120), via: String(via || "").slice(0, 40) });
 
 const routes = {
@@ -81,9 +82,10 @@ const routes = {
     const lark = profileLark(env), from = String(pageToken || "");
     if (what === "cases" && /^tbl[A-Za-z0-9]{6,30}$/.test(table || "")) return lark.cases(table, from);
     if (what === "log") return lark.claimLog(from);
+    if (what === "pnl") return lark.wallets(from);
     if (what === "profiles" && ["TC", "ZYRA"].includes(group)) {
       const { rows, next } = await lark.page(group, from);
-      return { next, rows: rows.map(({ recordId, createdAt, fields }) => ({ recordId, createdAt, username: toDisplay(fields[PF.username]).trim(), brand: toDisplay(fields[PF.brand]).trim() })) };
+      return { next, rows: rows.map(({ recordId, createdAt, fields }) => ({ recordId, createdAt, username: toDisplay(fields[PF.username]).trim(), brand: toDisplay(fields[PF.brand]).trim(), total: centsOr(fields[PF.total]) })) };
     }
     throw bad("Unknown page.");
   },

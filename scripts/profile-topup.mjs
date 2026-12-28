@@ -20,11 +20,33 @@ const REASONS = {
   unclear: "no claim time found, so before or after the start time is not known",
   duplicate: "2 or more profile rows for this player",
   value: "the amount is below 0 or not a number",
+  forgotten: "made after the start, not changed for 110 days, and unknown to the app (it keeps a claim 120 days): perhaps counted before",
   player: "the case has a Secret Wallet claim but no username",
   removed: "claimed before the start time, undone after it, and the case row is deleted: check this player by hand (the claim ID is in the Bonus Claim Log)",
 };
 const LISTED = 200;
+const KNOWN_MS = 110 * 86_400_000; // the profile server forgets a claim 120 days after its last change
 const SITES_HEAR_IT_MS = 20_000; // a site keeps the last answer for 15 seconds
+
+// Does "Left Secret Wallet" take off what the player's profile says? Before the formula is changed this shows who would get
+// another number; afterwards that the new formula is right for everybody.
+const PNL_REASONS = {
+  brand: "this brand has no Player Profile table, so the new formula takes off nothing",
+  none: "no Player Profile row, so the new formula takes off nothing",
+  several: "2 or more Player Profile rows, so the new formula takes off all of them together",
+  total: "the profile has another Total Claim",
+  bad: "a number is empty or could not be read",
+};
+export function pnlCheck({ profiles, rows }) {
+  const differs = [];
+  for (const { recordId, username, brand, taken, bad } of rows) {
+    const player = playerOf(username, brand), mine = (player && profiles.get(player.key)) || [];
+    const total = mine.reduce((sum, row) => sum + (row.total ?? 0), 0);
+    if (bad || mine.some((row) => row.total === null)) differs.push({ recordId, brand, why: "bad", now: taken ?? 0, profile: total });
+    else if (taken !== null && taken !== total) differs.push({ recordId, brand, why: !player ? "brand" : !mine.length ? "none" : mine.length > 1 ? "several" : "total", now: taken, profile: total });
+  }
+  return { rows: rows.length, differs };
+}
 
 export async function topUp({ url, secret, tables = [CA_TABLE], mode = "dry-run", fetcher = fetch, pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = console.log, dryRuns, question, now }) {
   if (!url || String(secret || "").length < 32) throw new Error("Set PROFILE_SERVER_URL and PROFILE_SECRET first.");
@@ -127,6 +149,7 @@ export async function topUp({ url, secret, tables = [CA_TABLE], mode = "dry-run"
       if (item.several) { problem(row, "duplicate"); continue; }
       if (kind === "old") { claims.push({ caseId: row.caseId, cents: claim.cents, counter: claim.counter, at: row.modifiedAt || row.createdAt }); count.old += 1; count.oldCents += claim.cents; continue; }
       if (kind !== "new") { problem(row, kind); continue; }
+      if (!known && Math.max(row.createdAt, row.modifiedAt) < (now || Date.now)() - KNOWN_MS) { problem(row, "forgotten"); continue; }
       changes.push(report());
       count.claims += 1; count.cents += claim.cents;
       if (!item.hasRow && !item.counted) { item.counted = true; count.newRows += 1; }
@@ -146,6 +169,10 @@ export async function topUp({ url, secret, tables = [CA_TABLE], mode = "dry-run"
     ...table.map((line) => `${line.Brand}: old claims ${line["Old claims to save"]} (RM${line["Old RM"]}), to add ${line["Claims to add"]} (RM${line["RM to add"]}), edits/undos ${line["Edits/undos"]}, new rows ${line["New rows"]}, not decided ${line.Problems}`),
   ];
   if (mode === "dry-run") check.remember(numbers);
+  if (mode === "dry-run" && switches.write) {
+    try { result.pnl = await pnlCheck({ profiles, rows: await readAll("P&L", { what: "pnl" }) }); }
+    catch (error) { log(`P&L check not done: ${error.message}`); }
+  }
   if (mode === "save-old") {
     await check.confirm(dryRun, numbers, `This saves ${notSaved} old claims as already applied (the Lark tables do not change) and then turns Player Profile ON for good, on both sites.`);
     await writeThenTurnOn({
@@ -185,6 +212,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       console.log(`\n${list.length} not decided: ${text}`);
       for (const item of list.slice(0, LISTED)) console.log(`  ${item.brand}  ${item.caseId}`);
       if (list.length > LISTED) console.log(`  … and ${list.length - LISTED} more`);
+    }
+    if (result.pnl) {
+      const { rows, differs } = result.pnl;
+      console.log(`\nP&L CHECK: ${differs.length} of ${rows} players have another "Left Secret Wallet" than Secret Wallet + Total Claim of the profile.`);
+      for (const [why, text] of Object.entries(PNL_REASONS)) {
+        const list = differs.filter((item) => item.why === why);
+        if (!list.length) continue;
+        console.log(`\n${list.length} players: ${text}`);
+        for (const item of list.slice(0, LISTED)) console.log(`  ${item.brand}  P&L row ${item.recordId}  now RM${toRm(item.now)}, profile RM${toRm(item.profile)}`);
+        if (list.length > LISTED) console.log(`  … and ${list.length - LISTED} more`);
+      }
     }
     if (mode === "save-old") console.log(`\nSaved as already applied: ${result.saved}. The profile tables were not changed.\nPlayer Profile is ON now. Run --top-up next.`);
     if (mode === "top-up") console.log(`\nSent: ${result.sent} of ${result.toAdd}. They are written one by one. Wait 5 minutes, then do a dry run: "Claims to add" must be 0.`);

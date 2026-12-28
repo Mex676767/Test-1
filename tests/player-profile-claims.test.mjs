@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import { AT, T, world } from "./profile-world.mjs";
 import { malaysiaMidnight } from "../functions/_lib/lark.js";
 import { KEEP_MS } from "../profile-server/src/ledger.js";
+import { forgetSwitches } from "../functions/_lib/profile-server.js";
+
+const MIN = 60_000, HOUR = 60 * MIN;
 
 const sums = (f) => ({ total: f["Total Claim"], balance: f["Balance SW"], count: f["Total Bonuses Claimed"], grace: f["Grace Period"], ltv: f["TOP LTV"] });
 const START = { total: -500, balance: 1500, count: 10, grace: 4, ltv: 1 };
@@ -251,6 +254,38 @@ test("an old claim of a player whose row the app adds: the edit moves the money 
   await w.save(old, { releasedAmount: "RM28" }); await w.settle(); assert.equal(w.profiles()[0]["Total Claim"], -46);
   await w.undo(old); await w.settle();
   assert.deepEqual([w.profiles()[0]["Total Claim"], w.profiles()[0]["Total Bonuses Claimed"]], [-18, 1]);
+});
+
+// ---- after the owner changed P&L's "Left Secret Wallet" to Secret Wallet + Total Claim of the profile ----
+const left = (w) => { const total = w.profiles().reduce((sum, row) => sum + row["Total Claim"], 0); assert.equal(w.profiles().length, 1); return total; };
+test("new formula: claims, edits and undos as before; a player without a row starts from 0", async (t) => {
+  const w = await world(t); w.newFormula = true; w.inPnl(); const a = w.openCase(), b = w.openCase();
+  await w.save(a); await w.settle(); assert.equal(left(w), -18);
+  await w.save(b, { releasedAmount: "RM30" }); await w.save(a, { releasedAmount: "RM10" }); await w.settle(); assert.equal(left(w), -40);
+  await w.undo(b); await w.settle(); assert.deepEqual([left(w), w.profiles()[0]["Balance SW"], w.profiles()[0]["Total Bonuses Claimed"]], [-10, 1990, 1]);
+});
+test("new formula: a claim that could not reach the profile at once is still taken off, once, whatever was down", async (t) => {
+  // P&L could not be read before the claim: listed with the old formula (nobody can tell), written with the new one.
+  const w = await world(t); w.newFormula = true; w.inPnl(); let down = true;
+  w.onLark = (call) => { if (down && call.table === T.pnl) throw new Error("no connection"); };
+  await w.save(w.openCase()); down = false; await w.settle(); await w.pass(MIN); assert.equal(left(w), -18); assert.deepEqual((await w.hub.overview()).problems, []);
+  // The profile server was down, and another claim of the player made the row first.
+  const s = await world(t); s.newFormula = true; s.inPnl(); const first = s.openCase(); s.serverDown = true; await s.save(first); await s.settle(); s.serverDown = false; forgetSwitches(); s.offset += MIN;
+  await s.save(s.openCase(), { releasedAmount: "RM30" }); await s.settle(); await s.pass(HOUR);
+  assert.equal(left(s), -48); assert.equal([...s.kv.map.keys()].filter((key) => key.startsWith("profile-out:")).length, 0);
+  // The Google script added the row (from 0) while the claim was waiting; another claim went first.
+  const g = await world(t); g.newFormula = true; g.inPnl(); const c = g.openCase(); let off = true;
+  g.onLark = (call) => { if (off && call.table === T.ZYRA && call.kind !== "search") throw new Error("no connection"); };
+  await g.save(c); await g.settle(); g.offset += 1_000; g.row(T.ZYRA, { Username: "player1", Brand: "RM", "Total Claim": 0, "Total Bonuses Claimed": 0 }, { createdAt: Date.now() }); off = false;
+  await g.save(g.openCase(), { releasedAmount: "RM30" }); await g.settle(); await g.pass(HOUR); assert.equal(left(g), -48);
+});
+test("Lark down for days: tried again every hour until it works, and Status counts the claim until then", async (t) => {
+  const w = await world(t); w.inPnl(); const id = w.player(); let down = true;
+  w.onLark = (call) => { if (down && call.table === T.ZYRA) throw new Error("no connection"); };
+  await w.save(w.openCase()); await w.settle(); assert.equal((await w.hub.overview()).unwritten, 1); await w.pass(2 * 24 * HOUR);
+  assert.deepEqual([(await w.hub.overview()).unwritten, (await w.hub.overview()).problems[0].code], [1, "failed"]);
+  down = false; await w.pass(HOUR + MIN);
+  assert.equal(w.profile(id)["Total Claim"], -518); assert.deepEqual([(await w.hub.overview()).unwritten, (await w.hub.overview()).problems], [0, []]);
 });
 
 test("the retention clean-up removes old rows: the profile does not change; claims are kept 120 days", async (t) => {
