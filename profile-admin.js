@@ -3,6 +3,7 @@
 (() => {
   const el = (id) => document.getElementById(id);
   const { esc, dateTime } = PgFeatures;
+  // Always on, without buttons (owner decision, 28/12/2026): the go-live scripts turn them on. These names are for the log.
   const SWITCHES = [["read", "Read name and SW from the profile"], ["write", "Write claims and links to the profile"], ["inquiries", "Save inquiries"]];
   // What can be done about an inquiry on the problem list: [button, question, "Yes" button]. The others can only be tried again.
   const INQUIRY_DONE = {
@@ -46,7 +47,7 @@
       if (error.notAdmin || error.loginRequired || action === "list") data = null;
       say(error.message, "error");
     } finally { busy = false; draw(); }
-    if (data && ["list", "switch"].includes(action)) { if (data.switches.read.on) void loadPlayers(); else { list = null; drawPlayers(); } }
+    if (data && action === "list") { if (data.switches.read.on) void loadPlayers(); else { list = null; drawPlayers(); } }
   }
 
   const confirmBox = (id, question, yes) => (asking === id ? `<div class="pg-confirm"><span>${question}</span><button type="button" class="secondary-btn" data-pp-no>Cancel</button><button type="button" class="secondary-btn" data-pp-yes="${esc(id)}">${yes}</button></div>` : "");
@@ -55,14 +56,6 @@
     if (!data) { list = null; return; }
     el("ppCatchUp").innerHTML = (data.catchUp ? `<p class="pp-catchup"><strong>Run the top-up to catch up.</strong> Claims were not written to the profile from ${dateTime(data.catchUp.from)} to ${dateTime(data.catchUp.to)}. Command: <span class="mono">node scripts/profile-topup.mjs --top-up</span></p>` : "")
       + (data.inquiries?.catchUp ? `<p class="pp-catchup"><strong>Run the inquiry script to catch up.</strong> Inquiries were not saved from ${dateTime(data.inquiries.catchUp.from)} to ${dateTime(data.inquiries.catchUp.to)}. Command: <span class="mono">node scripts/inquiry-import.mjs --add</span></p>` : "");
-    el("ppSwitches").innerHTML = SWITCHES.map(([name, label]) => {
-      const { on, by, at } = data.switches[name];
-      const turn = on ? "OFF" : "ON";
-      return `<div class="bonus-config-row"><div><div class="bonus-config-title">${label} <span class="${on ? "pg-live" : ""}">${on ? "ON" : "OFF"}</span></div>
-        <div class="bonus-config-meta">${at ? `Turned ${on ? "ON" : "OFF"} by ${esc(by)}, ${dateTime(at)}` : "Never turned ON"}</div></div>
-        <div class="bonus-config-actions"><button type="button" class="secondary-btn" data-pp-ask="switch:${name}">Turn ${turn}</button></div>
-        ${confirmBox(`switch:${name}`, `Turn ${turn} “${label}”?`, `Yes, turn ${turn}`)}</div>`;
-    }).join("");
     el("ppTables").innerHTML = `<p class="bonus-admin-help">Old claims saved as already applied: ${data.seeded ? `${data.seeded.claims}, ${dateTime(data.seeded.at)}` : "not yet"}.${data.waiting ? ` ${data.waiting} change(s) wait to be sent to the profile server.` : ""}</p>
       <p class="bonus-admin-help">Inquiries in the app's database: ${data.inquiries?.rows ? `${data.inquiries.rows.toLocaleString("en-US")} rows, ${data.inquiries.total.toLocaleString("en-US")} inquiries` : "none yet"}. Old cases marked as counted: ${data.inquiries?.ready ? "yes" : "not yet"}.${data.inquiries?.waiting ? ` ${data.inquiries.waiting} wait for the next batch (every 5 minutes).` : ""}</p>`
       + data.tables.map((table) => `<p class="bonus-admin-help${table.warning ? " pp-warning" : ""}">${TABLES[table.group]}: ${table.rows === null ? "not counted yet" : `${table.rows.toLocaleString("en-US")} rows, counted ${dateTime(table.at)}`}${table.warning ? ". More than 18,000 rows: Lark stops at 20,000." : ""}</p>`).join("");
@@ -170,7 +163,6 @@
     else if (ppAsk) { asking = ppAsk; draw(); }
     else if ("ppNo" in button.dataset) { asking = ""; draw(); }
     else if (ppRetry) void run("retry", { id: ppRetry }, "Tried again.");
-    else if (ppYes?.startsWith("switch:")) { const name = ppYes.slice(7), on = !data.switches[name].on; void run("switch", { name, on, confirmed: true }, `The switch is ${on ? "ON" : "OFF"}.`); }
     else if (ppYes?.startsWith("accept:")) void run("accept", { id: ppYes.slice(7), confirmed: true }, "Marked as fixed.");
   });
   if (logins().length) void run("list"); else say("Not signed in. Use the LiveChat sign-in at the top of this page, then press Refresh.");

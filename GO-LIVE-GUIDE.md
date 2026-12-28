@@ -1,6 +1,6 @@
 # Go-live guide: Player Profile (Part 1) and Player Inquiry (Part 2)
 
-Run the commands in PowerShell, one at a time. Everything starts OFF. Do Part 1 first. Do Part 2 when Part 1 has worked well.
+Run the commands in PowerShell, one at a time. Nothing is on until you run the go-live scripts. They turn each part ON by themselves, and it stays ON; there are no ON/OFF buttons. Do Part 1 first. Do Part 2 when Part 1 has worked well.
 
 **Before you start**
 - Choose a quiet time.
@@ -58,7 +58,7 @@ In Cloudflare, on **both** sites (test-1 and live-chat-widget.96ghq.com), add th
 | `LARK_TABLE_PROFILE_ZYRA` | `tbll61ZM9rgj2QoA` |
 
 Then tell Claude to merge Part 1. The sites deploy.
-**You should see:** nothing changes for agents. The admin page has a section "Player Profile" with two switches, both OFF.
+**You should see:** nothing changes for agents. The admin page has a section "Player Profile" that says "Not live yet".
 **If it is wrong:** "server is not set up yet" means a setting is missing, or the site was not deployed after you added it.
 
 ### 4. Dry run
@@ -81,15 +81,14 @@ node scripts/profile-topup.mjs
 **You should see:** "DRY RUN: nothing was written", a table per brand, and a list of claims that are not decided.
 **If it is wrong:** "LEFT OUT: ... is a copy" means that table is a backup copy and cannot be used. Take it out of `CA_TABLES`. Any other stop: send the text to Claude (it has no player names).
 
-### 5. Save the old claims
+### 5. Save the old claims (this turns Player Profile ON)
 ```powershell
 node scripts/profile-topup.mjs --save-old
 ```
-**You should see:** "Saved as already applied: (number)". The Lark tables do not change. Go straight on to step 6.
+**You should see:** "Saved as already applied: (number)" and "Player Profile is ON now". From now on new claims are written to the profile. Go straight on to step 6.
+**If it is wrong:** when it stops with an error, nothing is ON yet. Run the same command again; nothing counts twice.
 
-### 6. Turn ON writing
-Admin page > Player Profile > "Write claims and links to the profile" > Turn ON.
-**You should see:** ON, and a red box "Run the top-up to catch up".
+### 6. Add the claims made since 28/12
 ```powershell
 node scripts/profile-topup.mjs --top-up
 ```
@@ -98,18 +97,15 @@ Wait 5 minutes, then:
 node scripts/profile-topup.mjs
 ```
 **You should see:** "Claims to add" is 0, and the red box is gone. Check 3 players by hand in Lark.
-**If it is wrong:** turn the switch OFF. Nothing more is written. Send Claude the case IDs.
+**If it is wrong:** send Claude the case IDs. For an emergency stop, see the end of this guide.
 
-### 7. Turn ON reading
-Turn ON "Read name and SW from the profile". After about 10 minutes the player table shows all players.
-
-**Part 1 OFF again:** turn both switches OFF. The sites notice within 15 seconds.
+After about 10 minutes the player table on the admin page shows all players.
 
 ---
 
 ## Part 2: Player Inquiry
 
-Part 1 must be running, with at least one switch ON for 10 minutes or more.
+Part 1 must be live for 10 minutes or more.
 
 ### 1. Let the Lark app use the sheet
 In the Lark developer console, give the app the permission **View, comment, edit, and manage Sheets**, and publish the new version of the app. Then open the sheet "VIP RTN - Player Inquiry Detail (all records)" and add the app with **can edit** (Share > add document app).
@@ -131,7 +127,7 @@ npx wrangler deploy
 npx wrangler secret put LARK_SHEET_INQUIRY_TOKEN
 ```
 The value is the token in the sheet's link. Then tell Claude to merge Part 2. **The Worker must come first, then the sites.**
-**You should see:** a third switch "Save inquiries", OFF, and a new section "Inquiry report" on the admin page.
+**You should see:** a new section "Inquiry report" on the admin page. Nothing is counted yet.
 
 ### 3. Import the old rows
 In the same PowerShell window as Part 1 (or set the two `$env:` lines again):
@@ -158,33 +154,39 @@ node scripts/inquiry-import.mjs
 **You should see:** "DRY RUN: nothing was written", how many cases are already in the old data, which older cases are missing there, and how many inquiries will be added.
 **If it is wrong:** if hundreds of cases are "NOT in the old data", stop and ask Claude first.
 
-### 6. Mark the old cases
+### 6. Mark the old cases (this turns the counting ON)
 ```powershell
 node scripts/inquiry-import.mjs --mark-old
 ```
-**You should see:** "The old cases are marked. Nothing in Lark was changed."
+**You should see:** "The old cases are marked" and "Inquiries are saved from now on". Go straight on to step 7.
 **If it is wrong:** "are not the same" means a player's row in Player Inquiry differs from the sheet. Correct that row, or, if the sheet is right:
 ```powershell
 node scripts/inquiry-import.mjs --mark-old --sheet-is-right
 ```
 
-### 7. Turn ON, then add the rest
-Admin page > Player Profile > "Save inquiries" > Turn ON. Then:
+### 7. Add the rest
 ```powershell
 node scripts/inquiry-import.mjs --add
 ```
 Wait 6 minutes. **You should see:** new rows at the bottom of the sheet, and higher totals in Player Inquiry. Run the same command again: "Inquiries added: 0".
-**If it is wrong:** turn the switch OFF and tell Claude.
+**If it is wrong:** tell Claude. For an emergency stop, see the end of this guide.
 
 ### 8. The next day
 Look at the problem list on the admin page and at the Inquiry report.
 
 ---
 
-## If something goes wrong later
+## Emergency stop
 
-- **Stop it:** turn the switch OFF on the admin page. Agents go on working as before.
-- **After a switch was OFF:** turn it ON, then run the command in the red box on the admin page. Nothing is counted twice.
-- **The Worker itself is broken:** remove `PROFILE_SERVER_URL` from both sites and deploy them again.
-- **Go back from Part 2 to Part 1:** turn "Save inquiries" OFF. That is enough. The database and the Lark rows stay.
-- **January table:** set `CA_TABLES` with the new table first before you run a script.
+There is no OFF button. If the app writes something wrong:
+1. In Cloudflare, delete the setting `PROFILE_SERVER_URL` on **both** sites and deploy them again. Agents work as before Part 1.
+2. Tell Claude what is wrong.
+3. When it is solved, add the setting again, deploy, and run both commands. They catch up what was missed, and nothing counts twice:
+```powershell
+node scripts/profile-topup.mjs --top-up
+```
+```powershell
+node scripts/inquiry-import.mjs --add
+```
+
+**January table:** set `CA_TABLES` with the new table first before you run a script.

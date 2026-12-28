@@ -221,10 +221,10 @@ test("old cases: found, missing, changed, several and without a username; the dr
   const dry = await script(w, "check"); assert.deepEqual(dry.totals, { found: 1, known: 0, new: 1, missing: 1, changed: 1, edited: 0, several: 1, copy: 0, none: 1, skip: 2 }); assert.deepEqual([dry.added, dry.nameless], [2, 1]);
   assert.deepEqual(dry.listed.map((item) => [item.verdict, item.caseId]).sort(), [["changed", changed], ["missing", missing], ["several", several]].sort());
   assert.deepEqual([w.hub.all("SELECT COUNT(*) AS n FROM cases")[0].n, await problems(w)], [0, []]);
-  await assert.rejects(script(w, "add"), /OFF/); await assert.rejects(script(w, "mark"), /not the same/);
+  await assert.rejects(script(w, "add"), /--mark-old/); await assert.rejects(script(w, "mark"), /not the same/);
   await script(w, "mark", { sheetIsRight: true }); assert.deepEqual((await problems(w)).sort(), ["inq:case:several", "inq:nameless:player"]);
   const writes = () => w.sheet.calls.filter((call) => call.method !== "GET").length + w.calls.filter((call) => call.kind !== "search").length; assert.equal(writes(), 0);
-  await w.hub.setSwitch({ name: "inquiries", on: true, by: "a" }); await batch(w); assert.equal(writes(), 0);
+  assert.equal((await w.hub.switches()).inquiries, true, "marking turns the counting ON"); await batch(w); assert.equal(writes(), 0);
   await script(w, "add"); await batch(w);
   const row = w.inquiryRow(); assert.deepEqual([row["Total Inquiries"], row["Promotion question"], row["Internal bonus"], row.KYC, row.Feedback, row["OTP failure"], row["Last Inquiry"]], [8, 4, 1, 1, 1, 1, "KYC"]);
   assert.deepEqual(w.sheet.rows().slice(3).map((r) => [r[1], r[4], r[6]]).filter((r) => r[0] !== "10:00"), [["15:00", "OTP failure", null], ["16:00", "KYC", null], ["11:00", "Feedback", missing], ["22:17", "KYC", fresh]]);

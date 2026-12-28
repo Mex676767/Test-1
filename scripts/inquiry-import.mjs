@@ -4,8 +4,8 @@
 //                                                with the Lark table Player Inquiry. Nothing in Lark changes. A second run adds nothing.
 //   node scripts/inquiry-import.mjs --test-row   writes ONE test row with the username 0123 at the end of the sheet. Delete it after looking.
 //   node scripts/inquiry-import.mjs              dry run: compares the cases with the old rows. Writes nothing.
-//   node scripts/inquiry-import.mjs --mark-old   marks the old cases as already counted (only in the app's database). Needed before the switch.
-//   node scripts/inquiry-import.mjs --add        switch "Save inquiries" ON: counts every case that is not counted yet. A second run adds nothing.
+//   node scripts/inquiry-import.mjs --mark-old   marks the old cases as already counted (only in the app's database), then turns the counting ON.
+//   node scripts/inquiry-import.mjs --add        after --mark-old: counts every case that is not counted yet. A second run adds nothing.
 //
 // PowerShell: $env:PROFILE_SERVER_URL = "https://..." and $env:PROFILE_SECRET = "..." first. Several Customer Approaching tables:
 // $env:CA_TABLES = "tblAAA,tblBBB" (the table in use first). A case that is also in a backup copy counts once.
@@ -85,12 +85,12 @@ export async function inquiryImport({ url, secret, tables = [CA_TABLE], mode = "
   if (mode === "test-row") {
     const answer = await ask("inquirytestrow");
     log(`Test row written: "${answer.tab}", line ${answer.line}. Lark gives the username back as ${JSON.stringify(answer.username)}.`);
-    log(answer.kept ? "OK: the 0 at the start is kept. Look at the row in Lark, then delete it." : "STOP: the username changed. Do not turn the switch ON.");
+    log(answer.kept ? "OK: the 0 at the start is kept. Look at the row in Lark, then delete it." : "STOP: the username changed. Do not go on.");
     return answer;
   }
 
   const switches = await ask("switches");
-  if (mode === "add" && !switches.inquiries) throw new Error('The switch "Save inquiries" is OFF. Turn it ON first.');
+  if (mode === "add" && !switches.inquiries) throw new Error("Inquiries are not ON yet. Run --mark-old first.");
   if (!(await ask("inquirystatus")).rows) throw new Error("The old rows are not imported yet. Run the script with --import first.");
   // Before anything was written by the app, the table must say the same as the sheet: later the app writes its own totals.
   if (mode === "mark" && !switches.inquiries) {
@@ -121,7 +121,7 @@ export async function inquiryImport({ url, secret, tables = [CA_TABLE], mode = "
   for (let i = 0; i < all.length; i += PLAYERS) {
     const some = all.slice(i, i + PLAYERS);
     const answer = await ask("inquirycases", { mode, players: some.map(({ player, cases: list }) => ({ player, cases: list.map(({ caseId, createdAt, modifiedAt, inquiry, table }) => ({ caseId, createdAt, modifiedAt, inquiry, table })) })) });
-    if (answer.off) throw new Error('The switch "Save inquiries" went OFF. Turn it ON and run this again.');
+    if (answer.off) throw new Error("Inquiries were turned OFF meanwhile. Run --mark-old, then this again.");
     some.forEach(({ player, cases: list }, p) => list.forEach((row, c) => {
       const { verdict, added: n = 0, names: unknown = [] } = answer.answers[p][c];
       count(player.brand, verdict, 1, n); added += n; unknown.forEach((name) => names.add(name));
@@ -130,10 +130,10 @@ export async function inquiryImport({ url, secret, tables = [CA_TABLE], mode = "
   }
   for (const line of brands.values()) for (const verdict of Object.keys(totals)) totals[verdict] += line[verdict] || 0;
   const namelessCount = [...nameless.values()].flat().length;
-  if (mode === "mark") { for (const [brand, caseIds] of nameless) await ask("inquirynameless", { brand, caseIds }); await ask("inquirymarked"); }
+  if (mode === "mark") { for (const [brand, caseIds] of nameless) await ask("inquirynameless", { brand, caseIds }); await ask("inquirymarked"); await ask("switch", { name: "inquiries", on: true, by: "Go-live script", via: "script" }); }
   if (mode === "add") await ask("inquiryadded", { epoch: switches.inquiryEpoch });
 
-  log(`\n${{ check: "DRY RUN: nothing was written.", mark: "The old cases are marked. Nothing in Lark was changed.", add: "Done. The table and the sheet follow within 5 minutes." }[mode]}`);
+  log(`\n${{ check: "DRY RUN: nothing was written.", mark: "The old cases are marked. Nothing in Lark was changed. Inquiries are saved from now on. Run --add next.", add: "Done. The table and the sheet follow within 5 minutes." }[mode]}`);
   for (const [verdict, words] of Object.entries(VERDICTS)) if (totals[verdict]) log(`${String(totals[verdict]).padStart(7)}  ${words}`);
   if (namelessCount) log(`${String(namelessCount).padStart(7)}  older, with an inquiry but no username: admin list`);
   log(`\nInquiries ${mode === "add" ? "added" : "to add with --add"}: ${added}`);
