@@ -1,8 +1,11 @@
 // A fake Lark (tables in memory) with the real widget endpoints and the real profile Worker on top. Never calls anything real.
+import { DatabaseSync } from "node:sqlite";
 import { initEnv } from "../functions/_lib/lark.js";
 import { resetTokenCache } from "../functions/_lib/lark.js";
 import { initEnv as initLiveChat } from "../functions/_lib/livechat.js";
 import { handler as record } from "../functions/lark-record.js";
+import { forgetAdminLogins } from "../functions/_lib/admin-login.js";
+import { forgetProfileAccess } from "../functions/_lib/profile-access.js";
 import { forgetSwitches } from "../functions/_lib/profile-server.js";
 import { PlayerLedger } from "../profile-server/src/ledger.js";
 import { ProfileHub } from "../profile-server/src/hub.js";
@@ -11,12 +14,23 @@ import { handleRequest } from "../profile-server/src/routes.js";
 
 export const SECRET = "test-profile-secret-0123456789-0123456789";
 const SERVER = "https://profile.test";
-export const T = { ca: "tblCustomer1", pnl: "tblPnl00001", TC: "tblProfileTC", ZYRA: "tblProfileZY", log: "tblClaimLog1" };
+export const T = { ca: "tblCustomer1", pnl: "tblPnl00001", TC: "tblProfileTC", ZYRA: "tblProfileZY", log: "tblClaimLog1", logins: "tblLogins001" };
 export const AT = Date.parse("2026-12-30T10:00:00+08:00");
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 class Storage {
-  constructor() { this.map = new Map(); this.alarmAt = null; }
+  constructor() {
+    this.map = new Map(); this.alarmAt = null; this.sqlWrites = 0;
+    // A Durable Object's SQL is SQLite; so is this one.
+    const db = new DatabaseSync(":memory:");
+    this.sql = { exec: (query, ...values) => {
+      if (values.length > 100) throw new Error("too many SQL variables");
+      const statement = db.prepare(query);
+      if (/^\s*SELECT/i.test(query)) { const rows = statement.all(...values).map((row) => ({ ...row })); return { toArray: () => rows }; }
+      const { changes } = statement.run(...values); if (/^\s*(INSERT|UPDATE|DELETE)/i.test(query)) this.sqlWrites += Number(changes);
+      return { toArray: () => [] };
+    } };
+  }
   async get(key) { if (!Array.isArray(key)) return structuredClone(this.map.get(key)); return new Map(key.filter((k) => this.map.has(k)).map((k) => [k, structuredClone(this.map.get(k))])); }
   async put(key, value) { const all = typeof key === "string" ? { [key]: value } : key; if (Object.keys(all).length > 128) throw new Error("too many keys"); for (const [k, v] of Object.entries(all)) this.map.set(k, structuredClone(v)); }
   async delete(key) { if (Array.isArray(key) && key.length > 128) throw new Error("too many keys"); for (const k of [].concat(key)) this.map.delete(k); }
@@ -88,10 +102,10 @@ export async function world(t, { write = true, read = false, seeded = true, serv
 
   const env = w.env = {
     LARK_APP_ID: "app", LARK_APP_SECRET: "app-secret", LARK_BASE_APP_TOKEN: "base", LARK_TABLE_CUSTOMER_APPROACHING: T.ca, LARK_TABLE_PNL: T.pnl,
-    LARK_TABLE_PROFILE_TC: T.TC, LARK_TABLE_PROFILE_ZYRA: T.ZYRA, LARK_TABLE_BONUS_CLAIM_LOG: T.log, UNKNOWN_TICKS: w.kv,
+    LARK_TABLE_PROFILE_TC: T.TC, LARK_TABLE_PROFILE_ZYRA: T.ZYRA, LARK_TABLE_BONUS_CLAIM_LOG: T.log, LARK_TABLE_AGENT_LOGINS: T.logins, UNKNOWN_TICKS: w.kv,
     ...(server ? { PROFILE_SERVER_URL: SERVER, PROFILE_SECRET: SECRET } : {}),
   };
-  resetTokenCache(); initEnv(env); initLiveChat({ LIVECHAT_PAT: "pat-1", LIVECHAT_PAT_2: "pat-2" });
+  resetTokenCache(); forgetAdminLogins(); forgetProfileAccess(); initEnv(env); initLiveChat({ LIVECHAT_PAT: "pat-1", LIVECHAT_PAT_2: "pat-2" });
 
   // The Worker, with the two kinds of Durable Object in memory.
   const objects = w.objects = new Map();
@@ -104,7 +118,7 @@ export async function world(t, { write = true, read = false, seeded = true, serv
     const kept = objects.get(key);
     if (kept && !restart) return kept.ledger;
     const storage = kept?.storage || new Storage();
-    const hub = { switches: () => w.hub.switches(), find: (p) => w.hub.find(p), keepRow: (p, r) => w.hub.keepRow(p, r), report: (item) => w.hub.report(item), clear: (id) => w.hub.clear(id), only: (p, id) => w.hub.only(p, id) };
+    const hub = { switches: () => w.hub.switches(), find: (p) => w.hub.find(p), keepRow: async (p, r) => w.hub.keepRow(p, r), report: (item) => w.hub.report(item), clear: (id) => w.hub.clear(id), only: (p, id) => w.hub.only(p, id) };
     const ledger = new PlayerLedger({ storage, lark: profileLark(workerEnv), hub, now: clock, background });
     objects.set(key, { ledger, storage });
     return ledger;
@@ -139,7 +153,7 @@ export async function world(t, { write = true, read = false, seeded = true, serv
     }
     if (end > clock()) w.offset += end - clock();
   };
-  if (seeded) await hubStorage.put({ seeded: { at: clock(), claims: 0 }, counts: { TC: { rows: 0, at: 1, startedAt: 0 }, ZYRA: { rows: 0, at: 1, startedAt: 0 } } });
+  if (seeded) await hubStorage.put({ seeded: { at: clock(), claims: 0 }, counts: { TC: { rows: 0, at: 1 }, ZYRA: { rows: 0, at: 1 } }, copiedAt: clock() });
   if (write) await w.hub.setSwitch({ name: "write", on: true, by: "admin@x.test" });
   if (read) await w.hub.setSwitch({ name: "read", on: true, by: "admin@x.test" });
   forgetSwitches();

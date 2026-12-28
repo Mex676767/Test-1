@@ -46,7 +46,8 @@ export async function topUp({ url, secret, tables = [CA_TABLE], mode = "dry-run"
   };
   const inGroups = async (items, size, job, gap = 0) => { for (let i = 0; i < items.length; i += size) { await job(items.slice(i, i + size)); if (gap) await pause(gap); } };
 
-  if (mode === "top-up" && !(await ask("switches")).write) throw new Error('The switch "Write claims and links to the profile" is OFF. Turn it ON first.');
+  const switches = mode === "top-up" ? await ask("switches") : null;
+  if (switches && !switches.write) throw new Error('The switch "Write claims and links to the profile" is OFF. Turn it ON first.');
 
   const profiles = new Map();
   for (const group of ["TC", "ZYRA"]) for (const row of await readAll(`Player Profile ${group}`, { what: "profiles", group })) {
@@ -134,6 +135,8 @@ export async function topUp({ url, secret, tables = [CA_TABLE], mode = "dry-run"
     if (notSaved) throw new Error(`${notSaved} old claims are not saved yet. Run --save-old first, then --top-up again. Nothing was added.`);
     // A few players at a time, so the agents' own lookups are not slowed down.
     await inGroups(reports, 3, async (part) => { for (const answer of (await ask("topup", { players: part })).answers) { if (answer.off) throw new Error("The write switch was turned OFF. Stopped; run it again later, nothing counts twice."); result.sent += answer.pending || 0; } }, 1_500);
+    // The admin page stops asking for a top-up, unless the switch was OFF again in the meantime.
+    await ask("toppedup", { epoch: switches.epoch });
   }
   return result;
 }

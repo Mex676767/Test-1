@@ -1,7 +1,7 @@
 // The Player Profile Worker ("rtn-player-profile", profile-server/). It alone writes claims, names and links to the two
 // profile tables, and it keeps the two switches. Not set up (PROFILE_SERVER_URL, PROFILE_SECRET) = off: everything as before.
 //   KV profile-out:<time>:<record id> -> a saved claim the Worker could not be told about; sent again later
-import { claimOf, playerOf, pickRow, walletFrom, PF } from "./player-profile.js";
+import { claimOf, playerOf, pickRow, PF } from "./player-profile.js";
 import { CA, parseChatLink } from "./ca-row.js";
 import { isTrainingRecord } from "./training.js";
 import { toDisplay, TABLE_CUSTOMER_APPROACHING } from "./lark.js";
@@ -123,9 +123,8 @@ export async function readProfile(env, { username, brand, search }) {
   const found = read || (await askProfileServer(env, "find", { player }, 2_000))?.row || null;
   return { player, read, found };
 }
-export const profileForWidget = (profile) => ({
-  hasRow: !!profile.found, name: toDisplay(profile.found?.fields?.[PF.name]).trim(), wallet: profile.found ? walletFrom(profile.found.fields) : null,
-});
+// Only the name goes to the widget. Wallet numbers, claim totals and bonus counts are for the admin page (owner decision).
+export const profileForWidget = (profile) => ({ hasRow: !!profile.found, name: toDisplay(profile.found?.fields?.[PF.name]).trim() });
 // After the answer went out: the row read goes into the backup copy, and the chat's link is noted.
 export async function afterLookup(env, { username, brand, profile, chat }) {
   const player = playerOf(username, brand);

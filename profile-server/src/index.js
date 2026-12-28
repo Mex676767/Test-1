@@ -8,7 +8,6 @@ import { ProfileHub } from "./hub.js";
 import { profileLark } from "./lark-profile.js";
 import { handleRequest, hubOf, ledgerOf } from "./routes.js";
 
-
 export class ProfilePlayer extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
@@ -32,13 +31,17 @@ export class ProfileHubObject extends DurableObject {
   setSwitch(input) { return this.hub.setSwitch(input).catch((error) => { if (error?.status === 400) return { refused: error.message }; throw error; }); }
   overview() { return this.hub.overview(); }
   seeded(input) { return this.hub.seeded(input); }
+  toppedUp(input) { return this.hub.toppedUp(input); }
+  note(line) { return this.hub.note(line); }
   problem(id) { return this.hub.problem(id); }
   report(item) { return this.hub.report(item); }
   clear(id) { return this.hub.clear(id); }
   find(player) { return this.hub.find(player); }
   only(player, recordId) { return this.hub.only(player, recordId); }
-  keepRow(player, row) { return this.hub.keepRow(player, row); }
-  copyStep(input) { return this.hub.copyStep(input); }
+  keepRow(player, row, how) { return this.hub.keepRow(player, row, how); }
+  players(query) { return this.hub.players(query); }
+  player(id) { return this.hub.player(id); }
+  refresh() { return this.hub.refresh(); }
   link(input) { return this.hub.link(input); }
   alarm() { return this.hub.alarm(); }
 }

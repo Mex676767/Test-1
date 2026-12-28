@@ -4,30 +4,68 @@
 //   switches              -> { read, write: { on, by, at }, epoch }; epoch goes up each time the write switch is turned ON
 //   log:<time>:<n>        -> one switch change
 //   problem:<id>          -> what the admin page lists: a claim that could not be written, or two rows for one player
-//   row:<BRAND|username>  -> the backup copy: [{ recordId, createdAt, fields, seenAt }]. Lark is the main copy.
-//   pass, counts          -> the nightly reading of both tables, and how many rows each one had
+//   pass, ids:<group>:<n> -> the reading of both tables that is going on, and the rows it saw
+//   copying, copiedAt     -> when its next step is due; when the last complete one began
+//   counts                -> how many rows each table had, and when
+//   catchUp               -> { from, to }: the write switch was OFF in this time, and no top-up was run since
+// SQL table rows: the backup copy of the two Lark tables, also what the admin page's player table shows. Lark is the main copy.
 //   link:<BRAND|username> -> { tg, lc: { url, at, saved } }; linkq:<...> -> a link that waits for the next batch
-import { PF, pickRow, playerOf } from "../../functions/_lib/player-profile.js";
+import { centsIn, COUNTERS, FILLED_AT, PF, pickRow, playerOf, toRm } from "../../functions/_lib/player-profile.js";
 import { toDisplay } from "../../functions/_lib/lark.js";
 
 export const LINKS_EVERY_MS = 5 * 60_000;
 export const ROWS_WARNING = 18_000;
 const PENDING_LISTED_MS = 10 * 60_000;
-const LOG_KEEP = 100;
+const LOG_KEEP = 200;
 const DAY_MS = 86_400_000;
 const COPY_AT_MS = 20.5 * 3_600_000; // 04:30 Malaysia time, in UTC
-const COPY_KEEP_MS = 120 * DAY_MS;
+// Read switch ON: both tables are read again within the hour (the reading itself takes a few minutes). Only the write
+// switch ON: once a night.
+export const COPY_EVERY_MS = 50 * 60_000;
+const COPY_STEP_MS = 5_000;
+const COPY_RETRY_MS = 10 * 60_000;
+const REFRESH_MS = 5 * 60_000; // the admin page's Refresh button starts a new reading at most this often
+const COPY_KEEP_MS = 120 * DAY_MS; // a row that is gone from Lark stays in the copy this long
+const LOOKUP_WAITS_MS = 60_000;
+export const PAGE_ROWS = 50;
 const GROUPS = ["TC", "ZYRA"];
 const OFF = { on: false, by: "", at: 0 };
 
+const COLUMNS = ["record_id", "player", "grp", "brand", "username", "name", "words", "tier", "vip", "former", "current", "total", "balance", "claims", "created_at", "gone_at", "fields"];
+const SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS rows (record_id TEXT PRIMARY KEY, player TEXT NOT NULL, grp TEXT NOT NULL, brand TEXT NOT NULL, username TEXT NOT NULL, name TEXT NOT NULL,
+    words TEXT NOT NULL, tier TEXT NOT NULL, vip TEXT NOT NULL, former TEXT NOT NULL, current INTEGER, total INTEGER, balance INTEGER, claims INTEGER,
+    created_at INTEGER NOT NULL, gone_at INTEGER NOT NULL, fields TEXT NOT NULL)`,
+  "CREATE INDEX IF NOT EXISTS rows_player ON rows (player)",
+];
+const text = (value) => toDisplay(value).trim();
+const amount = (value) => { try { return centsIn(value); } catch (_) { return null; } };
+// The same content is always the same text, so an unchanged row is not written again.
+const inOrder = (value) => (Array.isArray(value) ? value.map(inOrder) : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, inOrder(value[key])])) : value);
+const rm = (cents) => (cents === null ? null : toRm(cents));
+const SORTS = { username: "username COLLATE NOCASE", balance: "balance", claims: "claims" };
+
 export class ProfileHub {
-  constructor({ storage, lark, wake = async () => {}, now = () => Date.now() }) { Object.assign(this, { storage, lark, wake, now }); this.line = Promise.resolve(); }
+  constructor({ storage, sql = storage.sql, lark, wake = async () => {}, now = () => Date.now() }) {
+    Object.assign(this, { storage, sql, lark, wake, now });
+    this.line = Promise.resolve();
+    this.savedByApp = new Map(); // record id -> when the app itself last changed the row
+    for (const statement of SCHEMA) sql.exec(statement);
+  }
+  all(query, ...values) { return this.sql.exec(query, ...values).toArray(); }
   inLine(job) { const turn = this.line.then(job); this.line = turn.catch(() => {}); return turn; }
 
   // ---- switches ----
   async state() { return { read: OFF, write: OFF, epoch: 0, ...(await this.storage.get("switches")) }; }
   async switches() { const s = await this.state(); return { read: s.read.on === true, write: s.write.on === true, epoch: s.epoch }; }
-  async setSwitch({ name, on, by }) {
+  // What people did on the admin page: a switch changed, or a claim marked "fixed by hand".
+  async note(line) {
+    const at = this.now();
+    await this.storage.put(`log:${at}:${crypto.randomUUID().slice(0, 8)}`, { ...line, at });
+    const old = [...(await this.storage.list({ prefix: "log:" })).keys()].slice(0, -LOG_KEEP);
+    if (old.length) await this.storage.delete(old.slice(0, 100));
+  }
+  async setSwitch({ name, on, by, via = "" }) {
     if (!["read", "write"].includes(name) || typeof on !== "boolean") throw new Error("Unknown switch.");
     const state = await this.state();
     if (state[name].on !== on) {
@@ -36,10 +74,12 @@ export class ProfileHub {
       // The first time a switch goes ON, the copy of both tables is made right away.
       if (on && !(await this.storage.get("counts"))) await this.storage.put("copying", at);
       const next = { ...state, [name]: { on, by, at }, epoch: state.epoch + (name === "write" && on ? 1 : 0) };
-      await this.storage.put({ switches: next, [`log:${at}`]: { name, on, by, at } });
-      const old = [...(await this.storage.list({ prefix: "log:" })).keys()].slice(0, -LOG_KEEP);
-      if (old.length) await this.storage.delete(old.slice(0, 100));
+      await this.storage.put("switches", next);
+      await this.note({ what: "switch", name, on, by, via });
       if (name === "write" && on) {
+        // Claims saved while it was OFF are not in the profile yet. The first time: every claim since the totals were filled.
+        const from = (await this.storage.get("catchUp"))?.from ?? (state.write.at || FILLED_AT);
+        await this.storage.put("catchUp", { from, to: at });
         const players = new Map([...(await this.storage.list({ prefix: "problem:" })).values()].map((item) => [item.player.key, item.player]));
         for (const player of players.values()) await this.wake(player).catch(() => {});
       }
@@ -54,12 +94,15 @@ export class ProfileHub {
   async problem(id) { return (await this.storage.get(`problem:${id}`)) || null; }
   // The script saved every old claim as "already applied". Until then the write switch cannot go ON.
   async seeded({ claims }) { await this.storage.put("seeded", { at: this.now(), claims }); return {}; }
+  // A top-up ran to its end. `epoch`: the write switch was not turned OFF and ON again since it began.
+  async toppedUp({ epoch }) { const state = await this.state(); if (state.write.on && state.epoch === epoch) await this.storage.delete("catchUp"); return {}; }
   async overview() {
-    const [seeded, state, problems, log, counts] = await Promise.all([this.storage.get("seeded"), this.state(), this.storage.list({ prefix: "problem:" }), this.storage.list({ prefix: "log:" }), this.storage.get("counts")]);
+    const [catchUp, seeded, state, problems, log, counts] = await Promise.all([this.storage.get("catchUp"), this.storage.get("seeded"), this.state(), this.storage.list({ prefix: "problem:" }), this.storage.list({ prefix: "log:" }), this.storage.get("counts")]);
     const now = this.now();
     return {
       switches: { read: state.read, write: state.write },
       seeded: seeded || null,
+      catchUp: state.write.on ? catchUp || null : null,
       problems: [...problems.values()].filter((item) => item.code !== "pending" || now - item.since > PENDING_LISTED_MS)
         .sort((a, b) => a.since - b.since).map(({ id, caseId, player, code, message, since }) => ({ id, claimId: caseId, brand: player.brand, code, reason: message, since })),
       log: [...log.values()].reverse().slice(0, 20),
@@ -67,65 +110,132 @@ export class ProfileHub {
     };
   }
 
-  // ---- backup copy ----
-  keepRow(player, row) {
-    return this.inLine(async () => {
-      const key = `row:${player.key}`;
-      const rows = (await this.storage.get(key)) || [];
-      const known = rows.find((item) => item.recordId === row.recordId);
-      await this.storage.put(key, [...rows.filter((item) => item !== known), { ...known, ...row, createdAt: row.createdAt || known?.createdAt || 0, fields: { ...known?.fields, ...row.fields }, seenAt: this.now() }]);
-    });
+  // ---- the copy of the two tables ----
+  entry(player, { recordId, createdAt, fields }) {
+    const current = amount(fields[PF.current]), total = amount(fields[PF.total]) ?? 0, saved = amount(fields[PF.balance]);
+    const username = text(fields[PF.username]) || player.username, name = text(fields[PF.name]);
+    return {
+      record_id: recordId, player: player.key, grp: player.group, brand: player.brand, username, name, words: `${username}\n${name}`.toLowerCase(),
+      tier: text(fields[PF.tier]), vip: text(fields[PF.vip]), former: text(fields[PF.former]),
+      current, total, balance: current === null ? saved : current + total, claims: amount(fields[PF.count]) === null ? 0 : amount(fields[PF.count]) / 100,
+      created_at: createdAt || 0, gone_at: 0, fields: JSON.stringify(inOrder(fields)),
+    };
   }
-  // Lark has one row again: the others are taken out of the copy.
-  only(player, recordId) {
-    return this.inLine(async () => {
-      const rows = (await this.storage.get(`row:${player.key}`)) || [];
-      await this.storage.put(`row:${player.key}`, rows.filter((row) => row.recordId === recordId));
-      await this.clear(`two:${player.key}`);
-    });
+  saveEntry(entry, known) {
+    if (known && known.fields === entry.fields && known.gone_at === 0 && known.player === entry.player && known.created_at === entry.created_at) return;
+    this.sql.exec(`INSERT OR REPLACE INTO rows (${COLUMNS.join(", ")}) VALUES (${COLUMNS.map(() => "?").join(", ")})`, ...COLUMNS.map((column) => entry[column]));
+  }
+  // What the app wrote or read: `fields` may be a part of the row. A lookup's reading never goes over what the app just wrote.
+  keepRow(player, row, { lookup = false } = {}) {
+    if (lookup && this.now() - (this.savedByApp.get(row.recordId) || 0) < LOOKUP_WAITS_MS) return;
+    if (!lookup) { if (this.savedByApp.size > 5_000) this.savedByApp.clear(); this.savedByApp.set(row.recordId, this.now()); }
+    const [known] = this.all("SELECT player, created_at, gone_at, fields FROM rows WHERE record_id = ?", row.recordId);
+    this.saveEntry(this.entry(player, { recordId: row.recordId, createdAt: row.createdAt || known?.created_at || 0, fields: { ...(known ? JSON.parse(known.fields) : {}), ...row.fields } }), known);
+  }
+  // Lark has one row again: the others are marked as gone.
+  async only(player, recordId) {
+    this.sql.exec("UPDATE rows SET gone_at = ? WHERE player = ? AND record_id <> ? AND gone_at = 0", this.now(), player.key, recordId);
+    await this.clear(`two:${player.key}`);
   }
   async find(player) {
-    const rows = (await this.storage.get(`row:${player.key}`)) || [];
-    // A row the last complete reading did not see any more was removed in Lark.
-    const lastPass = (await this.storage.get("counts"))?.[player.group]?.startedAt || 0;
-    const { row, several } = pickRow(rows.filter((item) => item.seenAt >= lastPass).map((item) => ({ ...item, record_id: item.recordId })), player);
-    return several ? { several: several.map((item) => item.recordId) } : row ? { recordId: row.recordId, createdAt: row.createdAt, fields: row.fields } : null;
+    const rows = this.all("SELECT record_id, created_at, fields FROM rows WHERE player = ? AND gone_at = 0", player.key).map((row) => ({ ...row, fields: JSON.parse(row.fields) }));
+    const { row, several } = pickRow(rows, player);
+    return several ? { several: several.map((item) => item.record_id) } : row ? { recordId: row.record_id, createdAt: row.created_at, fields: row.fields } : null;
   }
   // Reads one page of the two tables into the copy; { done } after the last one.
   copyStep({ restart = false } = {}) {
     return this.inLine(async () => {
       let pass = restart ? null : await this.storage.get("pass");
-      pass ||= { group: GROUPS[0], pageToken: "", startedAt: this.now(), rows: 0 };
+      if (!pass) { pass = { group: GROUPS[0], pageToken: "", rows: 0, pages: 0 }; await this.storage.put("copiedAt", this.now()); }
+      const asked = this.now();
       const { rows, next } = await this.lark.page(pass.group, pass.pageToken);
-      const byKey = new Map();
+      const known = new Map();
+      for (let i = 0; i < rows.length; i += 90) {
+        const ids = rows.slice(i, i + 90).map((row) => row.recordId);
+        for (const row of this.all(`SELECT record_id, player, created_at, gone_at, fields FROM rows WHERE record_id IN (${ids.map(() => "?").join(", ")})`, ...ids)) known.set(row.record_id, row);
+      }
       for (const row of rows) {
-        const player = playerOf(toDisplay(row.fields[PF.username]), toDisplay(row.fields[PF.brand]));
-        if (player) byKey.set(player.key, { player, rows: [...(byKey.get(player.key)?.rows || []), row] });
+        const player = playerOf(text(row.fields[PF.username]), text(row.fields[PF.brand]));
+        // Changed by the app while this page was on its way: the app's version is newer.
+        if (player && (this.savedByApp.get(row.recordId) || 0) < asked) this.saveEntry(this.entry(player, row), known.get(row.recordId));
       }
-      const keys = [...byKey.keys()];
-      for (let i = 0; i < keys.length; i += 100) {
-        const part = keys.slice(i, i + 100);
-        const kept = await this.storage.get(part.map((key) => `row:${key}`));
-        const changes = {};
-        for (const key of part) {
-          const { player, rows: found } = byKey.get(key);
-          const others = (kept.get(`row:${key}`) || []).filter((item) => !found.some((row) => row.recordId === item.recordId) && this.now() - item.seenAt < COPY_KEEP_MS);
-          changes[`row:${key}`] = [...others, ...found.map((row) => ({ ...row, seenAt: this.now() }))];
-          const names = changes[`row:${key}`].filter((item) => item.seenAt >= pass.startedAt).map((item) => toDisplay(item.fields[PF.username]).trim());
-          if (new Set(names).size < names.length) await this.report({ id: `two:${key}`, caseId: "", player, since: this.now(), code: "duplicate", message: `There are 2 or more rows for this player. Rows: ${changes[`row:${key}`].map((item) => item.recordId).join(", ")}` });
-        }
-        await this.storage.put(changes);
-      }
-      pass = { ...pass, rows: pass.rows + rows.length, pageToken: next };
+      await this.storage.put(`ids:${pass.group}:${pass.pages}`, rows.map((row) => row.recordId));
+      pass = { ...pass, rows: pass.rows + rows.length, pages: pass.pages + 1, pageToken: next };
       if (!next) {
-        const counts = (await this.storage.get("counts")) || {};
-        await this.storage.put("counts", { ...counts, [pass.group]: { rows: pass.rows, at: this.now(), startedAt: pass.startedAt } });
+        await this.closeGroup(pass);
         const group = GROUPS[GROUPS.indexOf(pass.group) + 1];
-        pass = group ? { group, pageToken: "", startedAt: this.now(), rows: 0 } : null;
+        pass = group ? { group, pageToken: "", rows: 0, pages: 0 } : null;
       }
       if (pass) await this.storage.put("pass", pass); else await this.storage.delete("pass");
       return { done: !pass };
     });
+  }
+  // One table was read to its end: rows that were not in it are gone, and players with two rows are listed.
+  async closeGroup({ group, rows, pages }) {
+    const seen = new Set();
+    for (let page = 0; page < pages; page++) for (const id of (await this.storage.get(`ids:${group}:${page}`)) || []) seen.add(id);
+    for (let page = 0; page < pages; page++) await this.storage.delete(`ids:${group}:${page}`);
+    const started = await this.storage.get("copiedAt");
+    // An empty answer for a table that had rows is not believed.
+    if (rows) for (const { record_id: id } of this.all("SELECT record_id FROM rows WHERE grp = ? AND gone_at = 0", group)) {
+      if (!seen.has(id) && (this.savedByApp.get(id) || 0) < started) this.sql.exec("UPDATE rows SET gone_at = ? WHERE record_id = ?", this.now(), id);
+    }
+    this.sql.exec("DELETE FROM rows WHERE gone_at > 0 AND gone_at < ?", this.now() - COPY_KEEP_MS);
+    await this.storage.put("counts", { ...(await this.storage.get("counts")), [group]: { rows, at: this.now() } });
+    const several = this.all("SELECT player, brand, username, GROUP_CONCAT(record_id, ', ') AS ids FROM rows WHERE grp = ? AND gone_at = 0 GROUP BY player, username HAVING COUNT(*) > 1", group);
+    for (const { brand, username, ids } of several) {
+      const player = playerOf(username, brand), id = `two:${player.key}`;
+      if (!(await this.problem(id))) await this.report({ id, caseId: "", player, since: this.now(), code: "duplicate", message: `There are 2 or more rows for this player. Rows: ${ids}` });
+    }
+    for (const item of (await this.storage.list({ prefix: "problem:two:" })).values()) {
+      if (item.player.group === group && this.all("SELECT COUNT(*) AS n FROM rows WHERE player = ? AND gone_at = 0", item.player.key)[0].n < 2) await this.clear(item.id);
+    }
+  }
+
+  // ---- the admin page's player table (read switch ON) ----
+  async synced() {
+    const counts = (await this.storage.get("counts")) || {};
+    const times = GROUPS.map((group) => counts[group]?.at || 0);
+    return { syncedAt: Math.min(...times), syncing: !!(await this.storage.get("copying")) };
+  }
+  async players({ q = "", group = "", brand = "", tier = "", vip = "", former = "", sort = "username", down = false, page = 1 } = {}) {
+    if (!(await this.switches()).read) return { off: true };
+    const where = ["gone_at = 0"], values = [];
+    for (const [column, wanted] of [["grp", group], ["brand", brand], ["tier", tier], ["vip", vip], ["former", former]]) {
+      if (wanted) { where.push(`${column} = ?`); values.push(wanted === "(empty)" ? "" : String(wanted)); }
+    }
+    const words = String(q).trim().toLowerCase().slice(0, 100);
+    if (words) { where.push("INSTR(words, ?) > 0"); values.push(words); }
+    const total = this.all(`SELECT COUNT(*) AS n FROM rows WHERE ${where.join(" AND ")}`, ...values)[0].n;
+    const pages = Math.max(1, Math.ceil(total / PAGE_ROWS)), at = Math.min(Math.max(1, Math.floor(Number(page)) || 1), pages);
+    const by = SORTS[sort] || SORTS.username;
+    const rows = this.all(`SELECT record_id, username, name, brand, tier, vip, former, current, total, balance, claims FROM rows WHERE ${where.join(" AND ")}
+      ORDER BY ${by} IS NULL, ${by} ${down ? "DESC" : "ASC"}, username COLLATE NOCASE, record_id LIMIT ${PAGE_ROWS} OFFSET ${(at - 1) * PAGE_ROWS}`, ...values);
+    const kinds = this.all("SELECT grp, brand, tier, vip, former FROM rows WHERE gone_at = 0 GROUP BY grp, brand, tier, vip, former");
+    const each = (column) => [...new Set(kinds.map((kind) => kind[column] || "(empty)"))].sort((x, y) => x.localeCompare(y, "en", { numeric: true }));
+    return {
+      total, page: at, pages, ...(await this.synced()),
+      options: { tier: each("tier"), vip: each("vip"), former: each("former"), brand: GROUPS.flatMap((name) => [...new Set(kinds.filter((kind) => kind.grp === name).map((kind) => kind.brand))].sort().map((code) => ({ group: name, code }))) },
+      rows: rows.map(({ record_id: id, current, total: claimed, balance, ...row }) => ({ id, ...row, current: rm(current), total: rm(claimed), balance: rm(balance) })),
+    };
+  }
+  async player(id) {
+    const [row] = this.all("SELECT * FROM rows WHERE record_id = ? AND gone_at = 0", String(id));
+    if (!row) return null;
+    const fields = JSON.parse(row.fields);
+    const link = (value) => { const url = String(value?.link || text(value)); return /^https:\/\//.test(url) ? url : ""; };
+    return {
+      id: row.record_id, username: row.username, name: row.name, brand: row.brand, tier: row.tier, vip: row.vip, former: row.former, claims: row.claims,
+      wallet: { current: rm(row.current), total: rm(row.total), balance: rm(row.balance) },
+      counts: COUNTERS.map((name) => ({ name, count: (amount(fields[name]) || 0) / 100 })),
+      lastClaim: Number(fields[PF.lastClaim]) || 0, tg: link(fields[PF.tgLink]), lc: link(fields[PF.lcLink]),
+    };
+  }
+  // The Refresh button: both tables are read again in the background.
+  async refresh() {
+    if (!(await this.switches()).read) return { off: true };
+    if (!(await this.storage.get("copying")) && this.now() - ((await this.storage.get("copiedAt")) || 0) >= REFRESH_MS) { await this.storage.put("copying", this.now()); await this.plan(); }
+    return this.synced();
   }
 
   // ---- links: only the newest of each kind, one batch every 5 minutes ----
@@ -180,40 +290,43 @@ export class ProfileHub {
   async linkSaved({ key, player, links, recordId, fields }) {
     await this.storage.put(`link:${player.key}`, Object.fromEntries(Object.entries(links).map(([kind, link]) => [kind, { ...link, saved: true }])));
     await this.storage.delete(key);
-    const rows = (await this.storage.get(`row:${player.key}`)) || [];
-    await this.storage.put(`row:${player.key}`, rows.map((row) => (row.recordId === recordId ? { ...row, fields: { ...row.fields, ...fields } } : row)));
+    if (Object.keys(fields).length) this.keepRow(player, { recordId, fields });
   }
 
   // ---- the clock ----
-  async plan() {
+  // When the copy has something to do: the next page of a reading that is going on, or the next reading.
+  async copyDue() {
     const { read, write } = await this.switches();
-    const times = [];
+    if (!read && !write) return 0;
+    const step = await this.storage.get("copying");
+    if (step) return step;
+    const last = (await this.storage.get("copiedAt")) || 0;
+    if (read) return last + COPY_EVERY_MS;
+    const night = Math.floor(last / DAY_MS) * DAY_MS + COPY_AT_MS;
+    return night > last ? night : night + DAY_MS;
+  }
+  async plan() {
+    const times = [await this.copyDue()].filter(Boolean);
     const linksAt = await this.storage.get("linksAt");
-    if (linksAt && write) times.push(linksAt);
-    if (read || write) {
-      const today = Math.floor(this.now() / DAY_MS) * DAY_MS + COPY_AT_MS;
-      times.push((await this.storage.get("copying")) || (today > this.now() ? today : today + DAY_MS));
-    }
+    if (linksAt && (await this.switches()).write) times.push(linksAt);
     if (times.length) await this.storage.setAlarm(Math.max(this.now() + 1_000, Math.min(...times)));
     else await this.storage.deleteAlarm();
   }
   async alarm() {
-    const { read, write } = await this.switches();
     const linksAt = await this.storage.get("linksAt");
-    if (write && linksAt && linksAt <= this.now()) await this.flushLinks();
-    const copying = await this.storage.get("copying");
-    const sinceStart = (((this.now() - COPY_AT_MS) % DAY_MS) + DAY_MS) % DAY_MS;
-    if ((read || write) && (copying ? copying <= this.now() : sinceStart < 5 * 60_000)) {
+    if (linksAt && linksAt <= this.now() && (await this.switches()).write) await this.flushLinks();
+    const due = await this.copyDue();
+    if (due && due <= this.now()) {
       try {
         // One page at a time, a few seconds apart, so agents' lookups are never held up.
-        const { done } = await this.copyStep({ restart: !copying });
-        if (done) await this.storage.delete("copying"); else await this.storage.put("copying", this.now() + 5_000);
+        const { done } = await this.copyStep({ restart: !(await this.storage.get("copying")) });
+        if (done) await this.storage.delete("copying"); else await this.storage.put("copying", this.now() + COPY_STEP_MS);
       } catch (error) {
         console.warn("Profile copy stopped", String(error?.message || error).slice(0, 120));
-        // Tried again after 10 minutes, but not for longer than an hour.
-        if (sinceStart < 3_600_000) await this.storage.put("copying", this.now() + 10 * 60_000); else await this.storage.delete("copying");
+        // Begun again from the first page: an old page mark may not be valid any more.
+        await this.storage.delete("pass");
+        await this.storage.put("copying", this.now() + COPY_RETRY_MS);
       }
-      if (!(await this.storage.get("copying"))) { await this.storage.setAlarm(this.now() + 6 * 60_000); return; }
     }
     await this.plan();
   }

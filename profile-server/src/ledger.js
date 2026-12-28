@@ -200,11 +200,6 @@ export class PlayerLedger {
       return { name };
     });
   }
-  // The numbers after everything that is on its way has been written.
-  async wallet({ player }) {
-    await this.know(player);
-    return this.inLine(async () => ({ row: await this.hub.find(this.player), pending: [...this.cases.values()].some((entry) => entry.want) }));
-  }
 
   // ---- the admin page ----
   async retry({ caseId }) {

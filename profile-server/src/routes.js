@@ -18,6 +18,8 @@ const who = (input) => { const player = playerOf(input?.username, input?.brand);
 const each = async (players, job) => { if (!Array.isArray(players) || players.length > 50) throw bad("At most 50 players at a time."); return { answers: await Promise.all(players.map(job)) }; };
 const caseIdOf = (id) => { if (!/^rec[A-Za-z0-9]{4,40}$/.test(id || "")) throw bad("A claim ID is missing."); return id; };
 
+const person = ({ by, via }) => ({ by: String(by || "").slice(0, 120), via: String(via || "").slice(0, 40) });
+
 const routes = {
   switches: (env) => hubOf(env).switches(),
   prepare: (env, body) => ledgerOf(env, who(body.player)).ask("prepare", { player: who(body.player), caseId: caseIdOf(body.caseId) }),
@@ -39,28 +41,40 @@ const routes = {
   },
   // The copy of a player's row on this server.
   find: async (env, { player }) => ({ row: await hubOf(env).find(who(player)) }),
-  wallet: (env, { player }) => ledgerOf(env, who(player)).ask("wallet", { player: who(player) }),
   // A lookup: the row it read goes into the backup copy, and the chat's link is noted.
   async looked(env, { player, row, link }) {
     const hub = hubOf(env);
-    if (row) await hub.keepRow(who(player), row);
+    if (row) await hub.keepRow(who(player), row, { lookup: true });
     if (link) await hub.link({ player: who(player), ...link });
     return {};
   },
   overview: (env) => hubOf(env).overview(),
-  async switch(env, { name, on, by }) {
-    const answer = await hubOf(env).setSwitch({ name, on, by: String(by || "").slice(0, 120) });
+  async switch(env, { name, on, by, via }) {
+    const answer = await hubOf(env).setSwitch({ name, on, ...person({ by, via }) });
     if (answer.refused) throw bad(answer.refused);
     return answer;
   },
   // Retry, or "fixed by hand", for one line of the problem list.
-  async resolve(env, { id, how }) {
+  async resolve(env, { id, how, by, via }) {
     if (!["retry", "accept"].includes(how)) throw bad("Unknown action.");
     const item = await hubOf(env).problem(String(id || ""));
     const left = item ? await ledgerOf(env, item.player).ask(how, { caseId: item.caseId }) : {};
+    if (item && how === "accept") await hubOf(env).note({ what: "fixed", claimId: item.caseId, brand: item.player.brand, ...person({ by, via }) });
     return { ...(await hubOf(env).overview()), message: left.problem || "" };
   },
-  copy: (env, { restart }) => hubOf(env).copyStep({ restart: restart === true }),
+  // The admin page's player table: only from the copy, and only while the read switch is ON.
+  players: (env, query) => hubOf(env).players(query),
+  refresh: (env) => hubOf(env).refresh(),
+  async player(env, { id }) {
+    if (!(await hubOf(env).switches()).read) return { off: true };
+    return { player: await hubOf(env).player(String(id || "")) };
+  },
+  async rename(env, { id, name }) {
+    const row = await hubOf(env).player(String(id || ""));
+    if (!row) throw bad("This player's row was not found. Press Refresh.");
+    const saved = await routes.name(env, { player: row, name });
+    return saved.off ? saved : { player: await hubOf(env).player(row.id) };
+  },
   // For the script (scripts/profile-topup.mjs): pages to read, and a few players at a time.
   async scan(env, { what, group, table, pageToken }) {
     const lark = profileLark(env), from = String(pageToken || "");
@@ -74,6 +88,7 @@ const routes = {
   },
   known: (env, { players }) => each(players, async ({ player, caseIds }) => ledgerOf(env, who(player)).ask("known", { caseIds: caseIds.map(caseIdOf) })),
   seed: (env, { players }) => each(players, ({ player, claims }) => ledgerOf(env, who(player)).ask("seed", { player: who(player), claims: claims.map((claim) => ({ ...claim, caseId: caseIdOf(claim.caseId) })) })),
+  toppedup: (env, { epoch }) => hubOf(env).toppedUp({ epoch }),
   seeded: (env, { claims }) => hubOf(env).seeded({ claims: Number(claims) || 0 }),
   topup: (env, { players }) => each(players, ({ player, reports }) => ledgerOf(env, who(player)).ask("events", { player: who(player), reports: reports.map((report) => ({ ...report, caseId: caseIdOf(report.caseId), topup: true })) })),
 };

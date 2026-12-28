@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Bonus Setup</title>
   <link rel="stylesheet" href="style.css" />
-  <link rel="stylesheet" href="bonus-admin.css?v=20261228-1" />
+  <link rel="stylesheet" href="bonus-admin.css?v=20261228-7" />
   <link rel="stylesheet" href="pg-features.css?v=20261227-7" />
 </head>
 <body class="bonus-admin-page">
@@ -78,15 +78,32 @@
 
     <section class="bonus-admin-card" id="ppCard">
       <div class="bonus-admin-section-head"><h2>Player Profile</h2><button id="ppReload" class="secondary-btn" type="button">Refresh</button></div>
-      <p class="bonus-admin-help">Only LiveChat logins on the Player Profile admin list can open this section. Use the LiveChat sign-in at the top of this page.</p>
+      <p class="bonus-admin-help">Only LiveChat admins and Leaders can open this section. Use the LiveChat sign-in at the top of this page.</p>
       <p id="ppStatus" class="bonus-admin-status" role="status"></p>
       <div id="ppBody" hidden>
+        <div id="ppCatchUp"></div>
+        <h3>Players</h3>
+        <p id="ppOff" class="bonus-admin-help" hidden>Player Profile is OFF.</p>
+        <div id="ppPlayers" hidden>
+          <form id="ppFilters" class="pp-filters">
+            <label>Search<input id="ppSearch" class="input" type="search" maxlength="100" placeholder="Username or name" autocomplete="off"></label>
+            <label>Table<select id="ppGroup" class="input"><option value="">All</option><option>TC</option><option>ZYRA</option></select></label>
+            <label>Brand<select id="ppBrand" class="input" data-empty="All"></select></label>
+            <label>Tier<select id="ppTier" class="input" data-empty="All"></select></label>
+            <label>VIP Status<select id="ppVip" class="input" data-empty="All"></select></label>
+            <label>Former VVIP<select id="ppFormer" class="input" data-empty="All"></select></label>
+          </form>
+          <div class="pp-synced"><span id="ppSynced" role="status"></span><button id="ppSync" class="secondary-btn" type="button">Refresh table</button></div>
+          <div id="ppRows" class="pg-history"></div>
+          <div id="ppPages" class="pp-pages"></div>
+        </div>
+        <h3>Switches</h3>
         <div id="ppSwitches" class="pp-switches"></div>
         <div id="ppTables"></div>
         <h3>Problems</h3>
         <p class="bonus-admin-help">Changes waiting for more than 10 minutes, changes that failed 5 times, players with two rows, and totals that would go past their limit.</p>
         <div id="ppProblems" class="pg-history"></div>
-        <h3>Switch log</h3>
+        <h3>Log</h3>
         <div id="ppLog" class="pg-history"></div>
       </div>
     </section>
@@ -252,7 +269,7 @@ Active, Amount Eligible                           → Checkbox fields</pre>
   <script src="missed-chat-admin.js?v=20261224-4"></script>
   <script src="pg-features.js?v=20261228-4"></script>
   <script src="pg-admin.js?v=20261227-10"></script>
-  <script src="profile-admin.js?v=20261228-1"></script>
+  <script src="profile-admin.js?v=20261228-7"></script>
 
 </body>
 </html>

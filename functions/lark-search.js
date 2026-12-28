@@ -306,7 +306,7 @@ async function lookupHandler(event, hardEnd) {
         notVip: false,
       };
     }, { tier: "", customerName: "", notVip: false });
-    // Name and Secret Wallet from the Player Profile. Null (switch OFF, not found, not readable) = as before.
+    // The name from the Player Profile. Null (switch OFF, not found, not readable) = as before.
     const profileP = profileServerOn(event.env)
       ? readProfile(event.env, { username: uname, brand: brandVal, search }).catch((error) => { console.warn("Player Profile not read", String(error?.message || error).slice(0, 120)); return null; })
       : null;

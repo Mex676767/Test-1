@@ -439,13 +439,6 @@ body {
   display: inline-block; padding: 1px 8px; border: 1px solid var(--border); border-radius: 999px;
   background: var(--surface-2); color: var(--text); font-size: 11px; font-weight: 600; white-space: nowrap;
 }
-.player-info > .player-wallet {
-  grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px 12px; padding: 7px 10px;
-  border: 1px solid var(--border); border-radius: 7px; background: var(--surface-2);
-}
-.player-wallet .pi-value { font-variant-numeric: tabular-nums; }
-.player-wallet .wallet-balance .pi-value { font-weight: 700; }
-.player-wallet .wallet-note { grid-column: 1 / -1; color: var(--text-faint); font-size: 10.5px; }
 .player-name-line { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 5px; min-width: 0; overflow-wrap: anywhere; }
 .player-name-text { min-width: 0; }
 .player-name-edit {

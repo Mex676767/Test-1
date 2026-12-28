@@ -190,9 +190,15 @@ Worker **rtn-player-profile** (`profile-server/`): one Durable Object per player
 **Settings**
 - Worker, in `profile-server/wrangler.jsonc`: `LARK_TABLE_PNL`, `LARK_TABLE_PROFILE_TC`, `LARK_TABLE_PROFILE_ZYRA`, `LARK_QUEUE_PROTOCOL`; bindings `PROFILE_PLAYER`, `PROFILE_HUB`, `LARK_SEARCH_QUEUE` (the shared queue of `rtn-lark-rate-queue`, which must be in the same Cloudflare account).
 - Worker, with `npx wrangler secret put <NAME>`: `PROFILE_SECRET` (32 characters or more), `LARK_APP_ID`, `LARK_APP_SECRET`, `LARK_BASE_APP_TOKEN`, `LARK_TABLE_BONUS_CLAIM_LOG` (only the script needs this one).
-- Every site: `PROFILE_SERVER_URL`, `PROFILE_SECRET` (the same text), `LARK_TABLE_PROFILE_TC`, `LARK_TABLE_PROFILE_ZYRA`, `PROFILE_ADMIN_EMAILS` (LiveChat emails, with commas; empty = nobody). They also need the KV binding `UNKNOWN_TICKS` they have today.
+- Every site: `PROFILE_SERVER_URL`, `PROFILE_SECRET` (the same text), `LARK_TABLE_PROFILE_TC`, `LARK_TABLE_PROFILE_ZYRA`. They also need `LARK_TABLE_AGENT_LOGINS` and the KV binding `UNKNOWN_TICKS` they have today.
+- Cloudflare plan: it works on Workers Free, but one used-up daily limit of the free plan stops every Durable Object of the account until 08:00 Malaysia time, the Lark queue and the greeting server too. Use Workers Paid ($5 a month for the account).
+
+**Who may open the admin section:** a LiveChat owner, vice owner or admin (asked from LiveChat), or a person whose row in *Livechat App Agent Logins* has Role = Leader (found by LiveChat Account + LiveChat Login of the sign-in). `functions/_lib/profile-access.js` checks it on every action and keeps the answer 5 minutes. If one of the two cannot be read, the other decides; both unreadable = refused. Whoever can edit that table can give this access.
+
+**What agents see:** only the player's name and its edit button. Current SW, Total Claim, Balance SW and the bonus counts are never sent to the widget; they are on the admin page only.
 
 **Go live, in this order**
+0. Do not start before Mexha says that Balance SW of SPIN321, RM68 and ONG66 is corrected in Lark (after the P&L sync of 29/12/2026).
 1. Deploy the Worker: `cd profile-server`, then `npx wrangler deploy`; set the secrets; `<address>/health` answers `{"ok":true}`.
 2. Set the site settings on both sites and deploy the site. Both switches are OFF: nothing changes for agents.
 3. Dry run: `node scripts/profile-topup.mjs` (first set `PROFILE_SERVER_URL` and `PROFILE_SECRET`, and `CA_TABLES` when there is more than one Customer Approaching table). Look at the undecided claims it lists.
@@ -201,13 +207,15 @@ Worker **rtn-player-profile** (`profile-server/`): one Durable Object per player
 6. `node scripts/profile-topup.mjs --top-up`. Wait 5 minutes and do a dry run again: "Claims to add" must be 0. Solve what is on the problem list.
 7. Turn ON "Read name and SW from the profile".
 
-**Switch off:** turn the switch OFF on the admin page; sites notice within 15 seconds, without a deploy. After the write switch was OFF, run `--top-up` once more when it is ON again: it catches up claims, edits and undos from the time it was OFF, and counts nothing twice. If the Worker itself is the problem, remove `PROFILE_SERVER_URL` from the sites and redeploy.
+**Switch off:** turn the switch OFF on the admin page; sites notice within 15 seconds, without a deploy. After the write switch was OFF, the admin page says "Run the top-up to catch up", with the time it was OFF, until `--top-up` has run once more: it catches up claims, edits and undos from the time it was OFF, and counts nothing twice. If the Worker itself is the problem, remove `PROFILE_SERVER_URL` from the sites and redeploy.
 
 **How a claim counts once:** the save sends the case's whole state (amount, counter, Claim Secret). The player's object compares it with the amount it already applied and writes only the difference, as a final total. The write is stored before it is sent; without a clear answer the row is read again: the new total is there = done, the old total = write again, anything else = admin list. Tries: at once, then after 10 s, 30 s, 2 min, 10 min (listed after the 5th failure) and once more after 30 min. If the Worker cannot be reached, the change waits in KV `profile-out:<time>:<record id>` (90 days) and is sent with later saves and lookups.
 
 **Problem list:** `old` a claim from before the start time that was not saved; `start` the starting total could not be read before the claim; `time` not clear if the total includes the claim; `duplicate`; `limit`; `changed` or `gone` somebody changed or removed the row; `failed`; `pending` for more than 10 minutes. **Retry** tries again. **Fixed by hand** is for a row the admin corrected in Lark: the claim is taken as done and nothing is written.
 
-**Kept in the Worker:** claims 120 days after the last change, the last 100 switch changes, the newest links, and a backup copy of both tables (refreshed when a player is looked up or written, and completely every night at 04:30 Malaysia time, about one Lark call per 500 rows).
+**Kept in the Worker:** claims 120 days after the last change, the last 100 lines of the log (switch changes and "Fixed by hand": who, when, and if the access came from LiveChat admin or the Leader tag), the newest links, and a copy of both tables in the hub's own SQL database.
+
+**The player table on the admin page** reads that copy, so searching and sorting cost no Lark calls. What the app writes is in it straight away. With the read switch ON both tables are read again within every hour (one Lark call per 500 rows, one every 5 seconds; 10,000 rows = 20 calls an hour); **Refresh table** starts a reading at once, at most every 5 minutes. With only the write switch ON it is read once a night at 04:30 Malaysia time.
 
 **Limits:** claims changed by hand in Lark are not seen until a top-up run. A row the Google script adds in the same second as the app is found a minute later and listed.
 

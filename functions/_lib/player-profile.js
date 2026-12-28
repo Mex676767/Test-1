@@ -11,6 +11,7 @@ export const PROFILE_BRANDS = {
 export const PF = {
   username: "Username", brand: "Brand", name: "Name", total: "Total Claim", balance: "Balance SW", count: "Total Bonuses Claimed",
   tgLink: "Latest TG Link", lcLink: "Latest LC Link", lastClaim: "Last Claim Date", current: "Current SW",
+  tier: "Tier", vip: "VIP Status", former: "Former VVIP",
 };
 // A counter column has the same name as its Inquiry option.
 export const COUNTERS = ["TOP P&L", "TOP LTV", "Grace Period", "7D", "14D", "19D", "24D", "30D", "Birthday", "Telegram RM28", "Reload - Ang Pao", "Redeem Code", "Christmas Promotion"];
@@ -83,16 +84,6 @@ export function claimOf({ claimSecret, inquiry, amount } = {}) {
 export const FILLED_AT = Date.parse("2026-12-28T19:42:00+08:00");
 const FILLED_ROWS_UNTIL = Date.parse("2026-12-28T21:00:00+08:00");
 export const startOfRow = (createdAt) => (Number(createdAt) >= FILLED_ROWS_UNTIL ? Number(createdAt) : FILLED_AT);
-
-// The three numbers the widget shows. Current SW empty: the saved balance is shown with a note.
-export function walletFrom(fields) {
-  try {
-    const current = centsIn(fields?.[PF.current]);
-    const total = centsIn(fields?.[PF.total]) ?? 0;
-    const saved = centsIn(fields?.[PF.balance]);
-    return { current: current === null ? null : toRm(current), total: toRm(total), balance: current === null ? (saved === null ? null : toRm(saved)) : toRm(current + total) };
-  } catch (_) { return null; }
-}
 
 // ---- the claims that were there before the profile was switched on (dry run, saving old claims, top-up) ----
 // Bonus Claim Log lines { caseId, at, program, amount } -> each case's lines, oldest first.

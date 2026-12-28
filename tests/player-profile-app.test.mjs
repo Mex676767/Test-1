@@ -1,39 +1,39 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import vm from "node:vm";
+
 import { readFileSync } from "node:fs";
 import { AT, SECRET, T, world } from "./profile-world.mjs";
 import { handler as lookup } from "../functions/lark-search.js";
 import { handler as playerName } from "../functions/player-name.js";
-import { handler as wallet } from "../functions/player-profile.js";
 import { handler as admin } from "../functions/player-profile-admin.js";
-import { forgetAdminLogins } from "../functions/_lib/admin-login.js";
+import { forgetProfileAccess } from "../functions/_lib/profile-access.js";
 import { forgetSwitches } from "../functions/_lib/profile-server.js";
 import { lookupChatAccess } from "../functions/_lib/chat-access.js";
 import { isHiddenPath } from "../functions/_middleware.js";
 import { topUp } from "../scripts/profile-topup.mjs";
-import { LINKS_EVERY_MS, ROWS_WARNING } from "../profile-server/src/hub.js";
+import { COPY_EVERY_MS, LINKS_EVERY_MS, ROWS_WARNING } from "../profile-server/src/hub.js";
 
 const parse = (response) => ({ status: response.statusCode, ...JSON.parse(response.body) });
 const look = async (w, over = {}) => { const r = parse(await lookup(w.event({ username: "player1", brand: "RM", picName: "Amy", preview: true, ...over }))); await w.settle(); return r; };
 const rename = async (w, name, over = {}) => { const [pnl] = [...(w.tables[T.pnl]?.values() || [])]; const r = parse(await playerName(w.event({ recordId: pnl?.record_id || "", username: "player1", brand: "RM", expectedName: "Mr. Tan", name, ...over }))); await w.settle(); return r; };
 
 // ---- lookup and name ----
-test("read switch ON: name and the three wallet numbers come from the profile, with one extra Lark search", async (t) => {
+test("read switch ON: the name comes from the profile, with one extra Lark search, and no wallet or claim number is sent", async (t) => {
   const off = await world(t); off.inPnl(); off.player({ fields: { Name: "Mr. New" } }); await look(off);
   const before = off.calls.filter((c) => c.kind === "search").length;
   const w = await world(t, { read: true }); w.inPnl(); w.player({ fields: { Name: "Mr. New" } });
   const { row } = await look(w);
   assert.equal(row.customerName, "Mr. New");
-  assert.deepEqual(row.profile, { hasRow: true, name: "Mr. New", wallet: { current: 2000, total: -500, balance: 1500 } });
+  assert.deepEqual(row.profile, { hasRow: true, name: "Mr. New" });
+  assert.doesNotMatch(JSON.stringify(row), /wallet|Total Claim|Balance|Current SW|-500|1500|2000/i);
   assert.equal(w.calls.filter((c) => c.kind === "search").length - before, 1);
 });
-test("no Current SW: the saved balance; no row or no name: the P&L name; opening a chat never adds a row", async (t) => {
-  const w = await world(t, { read: true }); w.player();
-  assert.deepEqual((await look(w)).row.profile.wallet, { current: null, total: -500, balance: 1500 });
+test("no row or no name: the P&L name; opening a chat never adds a row", async (t) => {
+  const unnamed = await world(t, { read: true }); unnamed.inPnl(); unnamed.player();
+  assert.equal((await look(unnamed)).row.customerName, "Mr. Tan");
   const none = await world(t, { read: true }); none.inPnl();
   const { row } = await look(none);
-  assert.deepEqual([row.customerName, row.profile.hasRow, row.profile.wallet], ["Mr. Tan", false, null]);
+  assert.deepEqual([row.customerName, row.profile], ["Mr. Tan", { hasRow: false, name: "" }]);
   assert.equal(none.writes().length, 0);
 });
 test("both switches OFF, no profile server, a broken profile table or an unreadable switch: the lookup answers as today", async (t) => {
@@ -73,13 +73,6 @@ test("a name edit may add the player's row, with the starting total; a failed on
   assert.equal((await rename(w, "Mr. Y")).status, 502);
   assert.ok(!w.calls.some((c) => c.table === T.pnl && c.method === "PUT"));
 });
-test("the wallet is read again after a claim without a Lark call", async (t) => {
-  const w = await world(t, { read: true }); w.inPnl(); w.player(); const c = w.openCase(); await w.save(c); await w.settle();
-  const calls = w.calls.length;
-  assert.deepEqual(parse(await wallet(w.event({ username: "player1", brand: "RM" }))), { status: 200, ok: true, wallet: { current: 2000, total: -518, balance: 1482 }, pending: false });
-  assert.equal(w.calls.length, calls);
-  const off = await world(t); assert.equal(parse(await wallet(off.event({ username: "player1", brand: "RM" }))).wallet, null);
-});
 test("a claim costs 2 Lark calls more, and 4 more the first time a player is seen", async (t) => {
   const count = async (options, times) => { const w = await world(t, options); w.inPnl(); w.player(); for (let i = 0; i < times; i++) { await w.save(w.openCase()); await w.settle(); } return w.calls.length; };
   const first = await count({}, 1) - await count({ server: false, write: false }, 1), second = await count({}, 2) - await count({ server: false, write: false }, 2) - first;
@@ -113,40 +106,171 @@ test("a lookup hands over the chat's own link, the time the conversation started
   assert.deepEqual(w.sent.find((s) => s.what === "looked").body.link, { telegram: false, url, at: Date.parse("2026-12-30T01:00:00Z") });
 });
 
-// ---- backup copy ----
-test("the nightly copy reads both tables, counts rows, warns above 18,000 and lists two rows for one player", async (t) => {
-  const w = await world(t, { write: false, seeded: false }); w.player(); w.player(); w.player({ fields: { Username: "other" } });
+// ---- the copy of the two tables ----
+test("the copy: both tables read at once, then within every hour; unchanged rows are not written again; removed and double rows are noticed", async (t) => {
+  const w = await world(t, { write: false, seeded: false }); const gone = w.player({ fields: { Username: "leaves" } }); w.player(); w.player({ fields: { Username: "other" } });
   await w.hub.setSwitch({ name: "read", on: true, by: "a@x.test" }); await w.pass(60_000);
-  const seen = await w.hub.overview();
-  assert.deepEqual(seen.tables.map(({ group, rows, warning }) => [group, rows, warning]), [["TC", 0, false], ["ZYRA", 3, false]]);
-  assert.equal(seen.problems[0].code, "duplicate");
-  await w.hubStorage.put("counts", { ZYRA: { rows: ROWS_WARNING + 1, at: 1, startedAt: 0 } });
+  const names = async () => (await w.hub.players()).rows.map((row) => row.username);
+  assert.deepEqual(await names(), ["leaves", "other", "player1"]);
+  assert.deepEqual((await w.hub.overview()).tables.map(({ group, rows, warning }) => [group, rows, warning]), [["TC", 0, false], ["ZYRA", 3, false]]);
+  const written = w.hubStorage.sqlWrites, calls = w.calls.length;
+  await w.pass(3_600_000);
+  assert.equal(w.hubStorage.sqlWrites, written, "nothing changed in Lark, nothing written");
+  assert.equal(w.calls.length - calls, 2, "one page of 500 rows for each table");
+  w.tables[T.ZYRA].delete(gone); const twin = w.player(); [...w.tables[T.ZYRA].values()].find((row) => row.fields.Username === "other").fields.Tier = "Tier V";
+  await w.pass(3_600_000);
+  assert.deepEqual(await names(), ["other", "player1", "player1"]);
+  assert.equal((await w.hub.players({ q: "other" })).rows[0].tier, "Tier V", "a change from Lark is there within the hour");
+  assert.equal((await w.hub.overview()).problems[0].code, "duplicate");
+  w.tables[T.ZYRA].delete(twin); await w.pass(3_600_000);
+  assert.deepEqual((await w.hub.overview()).problems, [], "one row again: solved by itself");
+  await w.hubStorage.put("counts", { ZYRA: { rows: ROWS_WARNING + 1, at: 1 } });
   assert.equal((await w.hub.overview()).tables[1].warning, true);
   assert.equal(w.writes().length, 0);
 });
-
-// ---- admin ----
-const people = { boss: "Boss@x.test", agent: "agent@x.test" };
-const asAdmin = async (w, who, action, extra = {}) => { w.livechat = async (url, options) => { assert.match(url, /accounts\.livechat\.com\/v2\/info/); const email = people[String(options.headers.Authorization).slice(7)]; return new Response(JSON.stringify(email ? { account_id: "x", email } : { error: "bad" }), { status: email ? 200 : 401 }); }; return parse(await admin(w.event({ accountKey: "lc1", agentToken: who, action, email: "boss@x.test", ...extra }))); };
-test("admin section: only a login on the list, checked by the server; an empty list means nobody", async (t) => {
-  forgetAdminLogins();
-  const w = await world(t, { write: false }); w.env.PROFILE_ADMIN_EMAILS = "boss@x.test, second@x.test";
-  for (const action of ["list", "switch", "retry", "accept"]) assert.equal((await asAdmin(w, "agent", action, { name: "write", on: true, confirmed: true })).status, 403);
-  assert.equal((await asAdmin(w, "nobody", "list")).status, 401);
-  assert.equal((await w.hub.switches()).write, false);
-  assert.equal((await asAdmin(w, "boss", "list")).ok, true);
-  w.env.PROFILE_ADMIN_EMAILS = " "; assert.equal((await asAdmin(w, "boss", "list")).status, 403);
-  delete w.env.PROFILE_ADMIN_EMAILS; assert.equal((await asAdmin(w, "boss", "list")).status, 403);
+test("the copy: several pages; a page that was on its way does not go over what the app just wrote; an error starts again later; write switch only = once a night", async (t) => {
+  const w = await world(t, { read: true }); w.inPnl(); const id = w.player(); const c = w.openCase();
+  for (let i = 0; i < 1_100; i++) w.player({ fields: { Username: `many${i}` } });
+  let during = true, down = false;
+  w.onLark = async (call, run) => { if (call.kind !== "search" || call.table !== T.ZYRA || call.body.filter?.conditions?.length) return; if (down) throw new Error("no connection"); if (during) { during = false; const old = await run(); await w.save(c); await w.settle(); return old; } };
+  await w.pass(COPY_EVERY_MS + 60_000);
+  assert.equal(during, false); assert.equal(w.profile(id)["Total Claim"], -518);
+  assert.equal((await w.hub.players({ q: "player1" })).rows[0].total, -518);
+  assert.equal((await w.hub.players()).total, 1_101);
+  down = true; w.player({ fields: { Username: "late" } }); await w.pass(COPY_EVERY_MS + 60_000);
+  assert.equal((await w.hub.players()).total, 1_101, "nothing is lost while Lark is down");
+  down = false; await w.pass(15 * 60_000); assert.equal((await w.hub.players()).total, 1_102);
+  const night = await world(t); const calls = night.calls.length; await night.pass(86_400_000);
+  assert.equal(night.calls.length - calls, 2);
 });
-test("switches: OFF by default, ask for a confirmation, log who and when; write needs the old claims first", async (t) => {
-  forgetAdminLogins();
-  const w = await world(t, { write: false, seeded: false }); w.env.PROFILE_ADMIN_EMAILS = "boss@x.test";
-  const start = await asAdmin(w, "boss", "list"); assert.deepEqual([start.switches.read.on, start.switches.write.on], [false, false]);
-  assert.equal((await asAdmin(w, "boss", "switch", { name: "read", on: true })).status, 400);
-  const refused = await asAdmin(w, "boss", "switch", { name: "write", on: true, confirmed: true }); assert.equal(refused.status, 400); assert.match(refused.error, /old claims/);
+
+// ---- who may open the section ----
+const PEOPLE = {
+  owner: { login: "uOwner", email: "owner@x.test", role: "owner" }, vice: { login: "uVice", email: "vice@x.test", role: "viceowner" }, boss: { login: "uBoss", email: "boss@x.test", role: "administrator" },
+  leader: { login: "uLead", email: "lead@x.test", role: "normal", tag: "Leader" }, agent: { login: "uAgent", email: "agent@x.test", role: "normal", tag: "Agent" },
+  qa: { login: "uQa", email: "qa@x.test", role: "normal", tag: "QA" }, untagged: { login: "uNone", email: "none@x.test", role: "normal", tag: "" }, stranger: { login: "uNew", email: "new@x.test", role: "normal" },
+};
+const office = (w, account = "lc1") => {
+  w.asked = { roles: 0 }; w.liveChatDown = false;
+  for (const { login, email, tag } of Object.values(PEOPLE)) if (tag !== undefined) w.row(T.logins, { "LiveChat Account": account, "LiveChat Login": login, "Livechat Email": email, "Agent Name": `96 ${login}`, ...(tag ? { Role: tag } : {}) }, { id: `rec${login}00000` });
+  w.livechat = async (url, options) => {
+    const answer = (body, status = 200) => new Response(JSON.stringify(body), { status });
+    const byToken = PEOPLE[String(options.headers.Authorization).replace("Bearer ", "")];
+    if (url.endsWith("/v2/info")) return byToken ? answer({ account_id: byToken.login, email: byToken.email }) : answer({ error: "bad" }, 401);
+    assert.match(url, /configuration\/action\/get_agent$/); w.asked.roles += 1;
+    if (w.liveChatDown) return answer({ error: { message: "down" } }, 503);
+    const found = Object.values(PEOPLE).find((person) => person.email === JSON.parse(options.body).id);
+    return answer({ id: found.email, account_id: found.login, role: found.role });
+  };
+};
+const ask = async (w, who, action, extra = {}) => { const r = parse(await admin(w.event({ accountKey: "lc1", agentToken: who, action, ...extra }))); await w.settle(); return r; };
+const ACTIONS = [["list"], ["switch", { name: "write", on: true, confirmed: true }], ["retry", { id: "x" }], ["accept", { id: "x", confirmed: true }], ["players"], ["player", { id: "rec00000001" }], ["rename", { id: "rec00000001", name: "X" }], ["refresh"]];
+test("Player Profile: LiveChat owner, vice owner, admin and Leader may; agent, QA, no tag and no row are refused for every action", async (t) => {
+  const w = await world(t, { write: false, read: true }); office(w); w.player();
+  for (const who of ["owner", "vice", "boss", "leader"]) assert.equal((await ask(w, who, "list")).ok, true, who);
+  for (const who of ["agent", "qa", "untagged", "stranger"]) for (const [action, extra] of ACTIONS) {
+    const refused = await ask(w, who, action, { ...extra, role: "Leader", email: "boss@x.test", name: extra?.name || "96 uLead", login: "uLead", via: "LiveChat admin" });
+    assert.deepEqual([refused.status, refused.notAdmin, refused.rows, refused.player], [403, true, undefined, undefined], `${who} ${action}`);
+  }
+  assert.equal((await ask(w, "nobody", "list")).status, 401);
+  assert.equal((await w.hub.switches()).write, false);
+});
+test("Player Profile: a Leader only on the LiveChat account of their own row", async (t) => {
+  const w = await world(t); office(w, "lc2");
+  assert.equal((await ask(w, "leader", "list")).status, 403);
+  assert.equal((await ask(w, "leader", "list", { accountKey: "lc2" })).ok, true);
+});
+test("Player Profile: the answer is kept 5 minutes; a tag or a LiveChat role that was taken away stops working then", async (t) => {
+  const w = await world(t); office(w);
+  for (const who of ["leader", "boss"]) { await ask(w, who, "list"); await ask(w, who, "list"); }
+  assert.equal(w.asked.roles, 2, "LiveChat is asked once per person");
+  delete w.tables[T.logins].get("recuLead00000").fields.Role; PEOPLE.boss.role = "normal"; t.after(() => { PEOPLE.boss.role = "administrator"; });
+  w.offset += 5 * 60_000 + 1_000;
+  for (const who of ["leader", "boss"]) assert.equal((await ask(w, who, "list")).status, 403, who);
+});
+test("Player Profile: one source down = the other decides; both down = refused", async (t) => {
+  const w = await world(t); office(w); let larkDown = false;
+  w.onLark = (call) => { if (larkDown && call.table === T.logins) throw new Error("no connection"); };
+  w.liveChatDown = true;
+  assert.equal((await ask(w, "leader", "list")).ok, true); assert.equal((await ask(w, "boss", "list")).status, 403);
+  w.liveChatDown = false; assert.equal((await ask(w, "boss", "list")).ok, true, "a no while LiveChat was down is not kept");
+  forgetProfileAccess(); larkDown = true;
+  assert.equal((await ask(w, "boss", "list")).ok, true); assert.equal((await ask(w, "leader", "list")).status, 403);
+  forgetProfileAccess(); w.liveChatDown = true;
+  for (const who of ["boss", "leader"]) assert.equal((await ask(w, who, "list")).status, 503, who);
+});
+
+// ---- switches and the log ----
+test("switches: OFF by default, ask for a confirmation, log who, when and why they had access; write needs the old claims first", async (t) => {
+  const w = await world(t, { write: false, seeded: false }); office(w);
+  const start = await ask(w, "boss", "list"); assert.deepEqual([start.switches.read.on, start.switches.write.on, start.catchUp], [false, false, null]);
+  assert.equal((await ask(w, "boss", "switch", { name: "read", on: true })).status, 400);
+  const refused = await ask(w, "boss", "switch", { name: "write", on: true, confirmed: true }); assert.equal(refused.status, 400); assert.match(refused.error, /old claims/);
   await w.hub.seeded({ claims: 3 });
-  const on = await asAdmin(w, "boss", "switch", { name: "write", on: true, confirmed: true });
-  assert.equal(on.switches.write.on, true); assert.deepEqual([on.log[0].name, on.log[0].on, on.log[0].by], ["write", true, "boss@x.test"]); assert.ok(on.log[0].at >= AT);
+  const on = await ask(w, "boss", "switch", { name: "write", on: true, confirmed: true });
+  assert.deepEqual([on.switches.write.on, on.log[0].name, on.log[0].on, on.log[0].by, on.log[0].via], [true, "write", true, "boss@x.test", "LiveChat admin"]); assert.ok(on.log[0].at >= AT);
+  const off = await ask(w, "leader", "switch", { name: "write", on: false, confirmed: true });
+  assert.deepEqual([off.log[0].on, off.log[0].by, off.log[0].via, off.log.length], [false, "lead@x.test", "Leader", 2]);
+});
+test("write switch ON again: the page asks for the top-up with the time it was OFF, until a top-up ran", async (t) => {
+  const w = await world(t, { write: false }); office(w); const turn = (on) => ask(w, "boss", "switch", { name: "write", on, confirmed: true });
+  assert.equal((await turn(true)).catchUp.from, Date.parse("2026-12-28T19:42:00+08:00"), "the first time: since the totals were filled");
+  await w.hub.toppedUp({ epoch: (await w.hub.switches()).epoch }); assert.equal((await ask(w, "boss", "list")).catchUp, null);
+  const offAt = (await turn(false)).switches.write.at; assert.equal((await ask(w, "boss", "list")).catchUp, null, "nothing to catch up while it is OFF");
+  w.offset += 3_600_000; const again = await turn(true);
+  assert.deepEqual(again.catchUp, { from: offAt, to: again.switches.write.at });
+  const { epoch } = await w.hub.switches(); w.offset += 1_000; await turn(false); w.offset += 1_000; await turn(true);
+  await w.hub.toppedUp({ epoch }); assert.equal((await ask(w, "boss", "list")).catchUp.from, offAt, "a top-up from before it was OFF again does not count");
+});
+test("'Fixed by hand' asks for a confirmation and is logged with the person", async (t) => {
+  const w = await world(t); office(w); w.inPnl(); const id = w.player(); const c = w.openCase(); await w.save(c); await w.settle();
+  w.profile(id)["Total Claim"] = -5; await w.undo(c); await w.settle();
+  const [item] = (await ask(w, "leader", "list")).problems; assert.equal(item.claimId, c);
+  assert.equal((await ask(w, "leader", "accept", { id: item.id })).status, 400);
+  const done = await ask(w, "leader", "accept", { id: item.id, confirmed: true });
+  assert.deepEqual(done.problems, []);
+  const { at, ...line } = done.log[0]; assert.ok(at); assert.deepEqual(line, { what: "fixed", claimId: c, brand: "RM", by: "lead@x.test", via: "Leader" });
+});
+
+// ---- the player table ----
+const table = async (w, query = {}) => ask(w, "leader", "players", { query });
+test("player table: columns, search, filters, sorting and 50 rows per page, without a Lark call", async (t) => {
+  const w = await world(t, { read: true }); office(w); await ask(w, "leader", "list");
+  for (let i = 0; i < 120; i++) w.player({ fields: { Username: `p${String(i).padStart(3, "0")}`, Name: i === 7 ? "Ms. O'Neil 100%" : "", "Current SW": { type: 2, value: [1000 + i] }, "Total Claim": -i, "Total Bonuses Claimed": i % 10, Tier: { type: 1, value: [{ text: i % 2 ? "Tier 3" : "Tier V" }] }, "VIP Status": { type: 1, value: [{ text: "VVIP" }] }, ...(i === 5 ? { "Former VVIP": "Yes" } : {}) } });
+  w.player({ table: T.TC, fields: { Username: "0123", Brand: "JOM", "Balance SW": -40, "Total Claim": -90 } });
+  await w.pass(COPY_EVERY_MS + 60_000); const calls = w.calls.filter((c) => c.table !== T.logins).length;
+  const first = await table(w);
+  assert.deepEqual([first.total, first.pages, first.rows.length, first.rows[0].username, first.syncing], [121, 3, 50, "0123", false]); assert.ok(first.syncedAt > AT);
+  assert.deepEqual({ ...first.rows[2], id: "" }, { id: "", username: "p001", name: "", brand: "RM", tier: "Tier 3", vip: "VVIP", former: "", current: 1001, total: -1, balance: 1000, claims: 1 });
+  assert.deepEqual([(await table(w, { page: 3 })).rows.length, (await table(w, { page: 99 })).page], [21, 3]);
+  const names = async (query) => (await table(w, query)).rows.map((row) => row.username);
+  assert.deepEqual(await names({ q: "P01" }), Array.from({ length: 10 }, (_, i) => `p01${i}`)); assert.deepEqual(await names({ q: "o'neil 100%" }), ["p007"]); assert.deepEqual(await names({ q: "%" }), ["p007"]);
+  assert.deepEqual(await names({ group: "TC" }), ["0123"]); assert.deepEqual(await names({ brand: "JOM" }), ["0123"]); assert.deepEqual(await names({ former: "Yes" }), ["p005"]);
+  assert.deepEqual([(await table(w, { tier: "Tier V", vip: "VVIP" })).total, (await table(w, { tier: "(empty)" })).total], [60, 1]);
+  assert.deepEqual((await names({ sort: "balance" })).slice(0, 2), ["0123", "p000"]); assert.equal((await names({ sort: "claims", down: true }))[0], "0123");
+  assert.deepEqual((await table(w, { sort: "username; DROP TABLE rows", q: "'; DELETE FROM rows; --" })).total, 0); assert.equal((await table(w)).total, 121);
+  assert.deepEqual([first.options.tier, first.options.brand], [["(empty)", "Tier 3", "Tier V"], [{ group: "TC", code: "JOM" }, { group: "ZYRA", code: "RM" }]]);
+  assert.equal(w.calls.filter((c) => c.table !== T.logins).length, calls);
+});
+test("player table: one player opened, a claim shows straight away, the name can be edited; read switch OFF sends nothing", async (t) => {
+  const w = await world(t, { read: true }); office(w); w.inPnl(); const id = w.player({ fields: { "Latest TG Link": { link: "https://my.livechatinc.com/chats/A/B", text: "x" }, "Latest LC Link": { link: "javascript:alert(1)", text: "x" } } });
+  await w.pass(COPY_EVERY_MS + 60_000); await w.save(w.openCase()); await w.settle();
+  assert.deepEqual([(await table(w)).rows[0].total, (await table(w)).rows[0].claims], [-518, 11]);
+  const { player } = await ask(w, "leader", "player", { id });
+  assert.deepEqual([player.wallet, player.counts.length, player.counts.find((item) => item.name === "Grace Period").count, player.tg, player.lc], [{ current: 2000, total: -518, balance: 1482 }, 13, 5, "https://my.livechatinc.com/chats/A/B", ""]);
+  assert.ok(player.lastClaim > 0);
+  assert.equal((await ask(w, "leader", "rename", { id, name: " " })).status, 400);
+  assert.equal((await ask(w, "leader", "rename", { id, name: " Mr. New " })).player.name, "Mr. New");
+  assert.deepEqual([w.profile(id).Name, (await table(w, { q: "mr. new" })).total], ["Mr. New", 1]); assert.ok(!w.calls.some((c) => c.table === T.pnl && c.method === "PUT"));
+  await w.hub.setSwitch({ name: "read", on: false, by: "a@x.test" });
+  for (const [action, extra] of [["players"], ["player", { id }], ["rename", { id, name: "Z" }], ["refresh"]]) assert.deepEqual(await ask(w, "leader", action, extra), { status: 200, ok: true, off: true }, action);
+  assert.equal(w.profile(id).Name, "Mr. New");
+});
+test("player table: Refresh reads Lark again in the background, at most every 5 minutes", async (t) => {
+  const w = await world(t, { read: true }); office(w); w.player(); await w.pass(COPY_EVERY_MS + 60_000); const pages = () => w.calls.filter((c) => c.kind === "search" && !c.body.filter?.conditions?.length && [T.TC, T.ZYRA].includes(c.table)).length;
+  await w.pass(6 * 60_000); const before = pages();
+  assert.equal((await ask(w, "leader", "refresh")).syncing, true); await ask(w, "leader", "refresh"); await w.pass(60_000);
+  assert.equal(pages() - before, 2); assert.equal((await ask(w, "leader", "refresh")).syncing, false); await w.pass(60_000); assert.equal(pages() - before, 2);
 });
 test("the Worker refuses a request without the secret, and its folder is hidden on the site", async (t) => {
   const w = await world(t);
@@ -219,13 +343,9 @@ test("script: a row created later already includes older claims; no row: one is 
 });
 
 // ---- the widget ----
-const source = readFileSync(new URL("../app.js", import.meta.url), "utf8");
-const fn = (name) => source.match(new RegExp(`(?:async )?function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}`))[0];
-test("widget: the wallet view, nothing when it is not loaded, and the name shown as plain text", () => {
-  const api = vm.runInNewContext(`${fn("escapeHtml")}\n${fn("renderWallet")}\n({ renderWallet, escapeHtml })`);
-  const text = (html) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
-  assert.equal(text(api.renderWallet({ current: 2000, total: -518.5, balance: 1481.5 })), "Current SW RM2,000 Total Claim -RM518.50 Balance SW RM1,481.50");
-  assert.equal(text(api.renderWallet({ current: null, total: -18, balance: 40 })), "Current SW — Total Claim -RM18 Balance SW RM40 SW not in P&amp;L");
-  assert.equal(api.renderWallet(null), ""); assert.equal(api.renderWallet(undefined), "");
-  assert.equal(api.escapeHtml("<b>x</b>"), "&lt;b&gt;x&lt;/b&gt;");
+test("widget: no wallet view, and nothing in it asks for one", () => {
+  const read = (name) => readFileSync(new URL(`../${name}`, import.meta.url), "utf8");
+  assert.doesNotMatch(read("app.js"), /renderWallet|refreshWallet|Total Claim|Balance SW|Current SW|player-profile-admin/);
+  assert.doesNotMatch(read("style.css"), /wallet/i);
+  assert.throws(() => read("functions/player-profile.js"), /ENOENT/);
 });
