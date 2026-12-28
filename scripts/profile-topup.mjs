@@ -6,9 +6,10 @@
 //   node scripts/profile-topup.mjs --top-up      adds the claims made after the start time (write switch ON). A second run adds nothing.
 //
 // PowerShell: $env:PROFILE_SERVER_URL = "https://..." and $env:PROFILE_SECRET = "..." first. Several Customer Approaching tables:
-// $env:CA_TABLES = "tblAAA,tblBBB". It reads Lark through the profile Worker, so no Lark key is needed here.
+// $env:CA_TABLES = "tblAAA,tblBBB" (the table in use first). A case that is also in a backup copy counts once. It reads Lark through the profile Worker, so no Lark key is needed here.
 // It prints brands, claim IDs and amounts, never player names or links.
 import { pathToFileURL } from "node:url";
+import { readCaseTables } from "./case-tables.mjs";
 import { claimedAt, claimOf, FILLED_AT, linesByCase, pickRow, playerOf, sortClaim, startOfRow, toRm } from "../functions/_lib/player-profile.js";
 
 const CA_TABLE = "tblrvDBbsHjdJ5QX";
@@ -18,6 +19,7 @@ const REASONS = {
   duplicate: "2 or more profile rows for this player",
   value: "the amount is below 0 or not a number",
   player: "the case has a Secret Wallet claim but no username",
+  removed: "claimed before the start time, undone after it, and the case row is deleted: check this player by hand (the claim ID is in the Bonus Claim Log)",
 };
 const LISTED = 200;
 
@@ -46,8 +48,8 @@ export async function topUp({ url, secret, tables = [CA_TABLE], mode = "dry-run"
   };
   const inGroups = async (items, size, job, gap = 0) => { for (let i = 0; i < items.length; i += size) { await job(items.slice(i, i + size)); if (gap) await pause(gap); } };
 
-  const switches = mode === "top-up" ? await ask("switches") : null;
-  if (switches && !switches.write) throw new Error('The switch "Write claims and links to the profile" is OFF. Turn it ON first.');
+  const switches = await ask("switches");
+  if (mode === "top-up" && !switches.write) throw new Error('The switch "Write claims and links to the profile" is OFF. Turn it ON first.');
 
   const profiles = new Map();
   for (const group of ["TC", "ZYRA"]) for (const row of await readAll(`Player Profile ${group}`, { what: "profiles", group })) {
@@ -56,13 +58,20 @@ export async function topUp({ url, secret, tables = [CA_TABLE], mode = "dry-run"
   }
   const lines = await readAll("Bonus Claim Log", { what: "log" });
   const byCase = linesByCase(lines.filter((line) => line.caseId));
-  const cases = new Map();
-  for (const table of new Set(tables)) for (const row of await readAll(`Customer Approaching ${table}`, { what: "cases", table })) cases.set(row.caseId, row);
+  const { cases, twice, leftOut } = await readCaseTables({ tables, readAll, log });
 
   const brands = new Map(), problems = [], players = new Map();
   let skipped = 0;
   const brandLine = (brand) => { if (!brands.has(brand)) brands.set(brand, { old: 0, oldCents: 0, claims: 0, cents: 0, corrections: 0, newRows: 0, problems: 0 }); return brands.get(brand); };
   const problem = (row, why) => { brandLine(row.brand || "(no brand)").problems += 1; problems.push({ brand: row.brand || "(no brand)", caseId: row.caseId, why }); };
+
+  // A deleted case never lowers a total. Only an undo that nobody can see any more is shown: the claim is still in the total.
+  // Undone while the write switch was ON: the Worker heard about it at once.
+  for (const [caseId, logged] of byCase) {
+    const last = logged.at(-1);
+    if (cases.has(caseId) || !/^undo:/.test(last.program) || last.at <= FILLED_AT || logged[0].at > FILLED_AT || (switches.write && last.at >= switches.writeAt)) continue;
+    problem({ caseId, brand: last.brand }, "removed");
+  }
 
   for (const row of cases.values()) {
     let claim;
@@ -125,7 +134,7 @@ export async function topUp({ url, secret, tables = [CA_TABLE], mode = "dry-run"
     Brand: brand, "Old claims to save": line.old, "Old RM": toRm(line.oldCents), "Claims to add": line.claims, "RM to add": toRm(line.cents), "Edits/undos": line.corrections, "New rows": line.newRows, Problems: line.problems,
   }));
   const withoutId = lines.filter((line) => !line.caseId).length;
-  const result = { mode, table, problems, skipped, withoutId, notSaved, toAdd: reports.reduce((sum, item) => sum + item.reports.length, 0), saved: 0, sent: 0 };
+  const result = { mode, table, problems, skipped, twice, leftOut, withoutId, notSaved, toAdd: reports.reduce((sum, item) => sum + item.reports.length, 0), saved: 0, sent: 0 };
 
   if (mode === "save-old") {
     await inGroups(seeds, 25, async (part) => { for (const answer of (await ask("seed", { players: part })).answers) result.saved += answer.saved; });

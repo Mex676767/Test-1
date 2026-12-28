@@ -198,10 +198,10 @@ Worker **rtn-player-profile** (`profile-server/`): one Durable Object per player
 **What agents see:** only the player's name and its edit button. Current SW, Total Claim, Balance SW and the bonus counts are never sent to the widget; they are on the admin page only.
 
 **Go live, in this order**
-0. Do not start before Mexha says that Balance SW of SPIN321, RM68 and ONG66 is corrected in Lark (after the P&L sync of 29/12/2026).
+0. No need to wait for the correction of Balance SW of SPIN321, RM68 and ONG66 (29/12/2026): the app reads Current SW and Total Claim from Lark at every claim. Wait until old rows are no longer being deleted from Customer Approaching.
 1. Deploy the Worker: `cd profile-server`, then `npx wrangler deploy`; set the secrets; `<address>/health` answers `{"ok":true}`.
 2. Set the site settings on both sites and deploy the site. Both switches are OFF: nothing changes for agents.
-3. Dry run: `node scripts/profile-topup.mjs` (first set `PROFILE_SERVER_URL` and `PROFILE_SECRET`, and `CA_TABLES` when there is more than one Customer Approaching table). Look at the undecided claims it lists.
+3. Dry run: `node scripts/profile-topup.mjs` (first set `PROFILE_SERVER_URL` and `PROFILE_SECRET`, and `CA_TABLES` when there is more than one Customer Approaching table, the one in use first. A case that is also in a backup copy is used once; a copy whose rows were all made at the same moment is left out). Look at the undecided claims it lists.
 4. Off-peak: `node scripts/profile-topup.mjs --save-old`. Go straight on to step 5: a claim edited in between is listed for the admin.
 5. Admin page > Player Profile: turn ON "Write claims and links to the profile". The server refuses this before step 4 was done.
 6. `node scripts/profile-topup.mjs --top-up`. Wait 5 minutes and do a dry run again: "Claims to add" must be 0. Solve what is on the problem list.
@@ -216,6 +216,8 @@ Worker **rtn-player-profile** (`profile-server/`): one Durable Object per player
 **Kept in the Worker:** claims 120 days after the last change, the last 100 lines of the log (switch changes and "Fixed by hand": who, when, and if the access came from LiveChat admin or the Leader tag), the newest links, and a copy of both tables in the hub's own SQL database.
 
 **The player table on the admin page** reads that copy, so searching and sorting cost no Lark calls. What the app writes is in it straight away. With the read switch ON both tables are read again within every hour (one Lark call per 500 rows, one every 5 seconds; 10,000 rows = 20 calls an hour); **Refresh table** starts a reading at once, at most every 5 minutes. With only the write switch ON it is read once a night at 04:30 Malaysia time.
+
+**Balance SW:** every claim reads Current SW and Total Claim from Lark first and writes Balance SW = Current SW + the new Total Claim. The Worker keeps two copies that are never used for this: the starting total of a player without a row (only for Total Claim; the wallet is read again when the row is added), and the copy of both tables for the admin page (up to an hour old).
 
 **Limits:** claims changed by hand in Lark are not seen until a top-up run. A row the Google script adds in the same second as the app is found a minute later and listed.
 

@@ -300,7 +300,7 @@ test("script: the dry run writes nothing and shows claims, RM and the undecided 
   assert.deepEqual(result.table, [{ Brand: "RM", "Old claims to save": 1, "Old RM": 18, "Claims to add": 2, "RM to add": 27, "Edits/undos": 0, "New rows": 0, Problems: 3 }]);
   assert.deepEqual(result.problems.map((p) => [p.caseId, p.why]).sort(), [[edited, "changed"], [undone, "changed"], [unclear, "unclear"]].sort());
   assert.equal(result.withoutId, 1);
-  assert.ok(w.calls.every((c) => ["search", "get"].includes(c.kind))); assert.ok(w.sent.every((s) => ["scan", "known"].includes(s.what)));
+  assert.ok(w.calls.every((c) => ["search", "get"].includes(c.kind))); assert.ok(w.sent.every((s) => ["scan", "known", "switches"].includes(s.what)));
   assert.ok(!JSON.stringify(result).includes("player1"), "no player names");
 });
 test("script: go-live in order: old claims, switch, top-up; a second run adds nothing, an old case then only moves the difference", async (t) => {
@@ -340,6 +340,28 @@ test("script: a row created later already includes older claims; no row: one is 
   assert.equal(w.profile(id)["Total Claim"], -505);
   const added = w.profiles().find((f) => f.Username === "player2");
   assert.deepEqual([w.profiles().length, added["Total Claim"], added["Total Bonuses Claimed"], added.Name], [2, -15, 1, "Ms. Lee"]);
+});
+
+test("script: old case rows that were deleted lower nothing and stop nothing; an undo nobody can see any more is shown", async (t) => {
+  const { w, id, old, undone, unclear } = await goLive(t);
+  const keep = w.openCase({ Inquiry: ["Game Tips"] }, { createdAt: START - H });
+  w.tables[T.ca].delete(undone); w.tables[T.ca].delete(keep); w.tables[T.ca].delete(unclear);
+  assert.deepEqual((await run(w, "dry-run")).problems.find((p) => p.caseId === undone), { brand: "(no brand)", caseId: undone, why: "removed" });
+  await run(w, "save-old"); await w.hub.setSwitch({ name: "write", on: true, by: "a@x.test" }); await run(w, "top-up"); await w.settle();
+  assert.equal(w.profile(id)["Total Claim"], -527);
+  w.tables[T.ca].delete(old); await run(w, "top-up"); await w.settle(); assert.equal(w.profile(id)["Total Claim"], -527);
+  await w.save(w.openCase()); await w.settle(); assert.equal(w.profile(id)["Total Claim"], -545);
+});
+test("script: a backup copy with other record IDs counts nothing twice, also when a case was edited after it; a copy with its own times is left out", async (t) => {
+  const { w, id, fresh } = await goLive(t); const said = [];
+  for (const row of [...w.tables[T.ca].values()]) w.row("tblBackup001", row.fields, { createdAt: row.created_time, modifiedAt: row.last_modified_time });
+  w.tables[T.ca].get(fresh).fields["Released amount"] = 25;
+  for (let i = 0; i < 100; i++) w.row("tblBackup002", { Username: "player1", Brand: "RM", ...sw(18) }, { createdAt: START + 9 * H });
+  const tables = [T.ca, "tblBackup001", "tblBackup002"], log = (line) => said.push(line);
+  const dry = await run(w, "dry-run", { tables, log });
+  assert.deepEqual([dry.toAdd, dry.twice, dry.leftOut], [2, 6, ["tblBackup002"]]); assert.ok(said.some((line) => /LEFT OUT/.test(line)));
+  await run(w, "save-old", { tables }); await w.hub.setSwitch({ name: "write", on: true, by: "a@x.test" }); await run(w, "top-up", { tables }); await w.settle();
+  assert.equal(w.profile(id)["Total Claim"], -532);
 });
 
 // ---- the widget ----

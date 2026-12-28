@@ -57,7 +57,7 @@ export class ProfileHub {
 
   // ---- switches ----
   async state() { return { read: OFF, write: OFF, epoch: 0, ...(await this.storage.get("switches")) }; }
-  async switches() { const s = await this.state(); return { read: s.read.on === true, write: s.write.on === true, epoch: s.epoch }; }
+  async switches() { const s = await this.state(); return { read: s.read.on === true, write: s.write.on === true, writeAt: s.write.at, epoch: s.epoch }; }
   // What people did on the admin page: a switch changed, or a claim marked "fixed by hand".
   async note(line) {
     const at = this.now();

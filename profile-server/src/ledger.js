@@ -394,17 +394,21 @@ export class PlayerLedger {
     // Checked again right before adding, so there is never a second row for one player.
     this.row = null;
     if (await this.findRow()) return false;
+    // Total Claim starts from the number read before the claim, but the wallet can have changed since (a P&L sync): read now.
+    const wallet = await this.walletNow(start);
     const target = {
       [PF.username]: start.username || this.player.username, [PF.brand]: this.player.brand, ...(name ? { [PF.name]: name } : {}),
       [PF.total]: toRm(cents), [PF.count]: counter ? 1 : 0, ...Object.fromEntries(COUNTERS.map((item) => [item, item === counter ? 1 : 0])),
       ...(claimAt ? { [PF.lastClaim]: malaysiaMidnight(claimAt) } : {}),
       // A player who is not in P&L has no Current SW. For the others Lark fills it in, and the next claim uses it.
-      [PF.balance]: toRm(cents + (start.wallet || 0)),
+      [PF.balance]: toRm(cents + wallet),
     };
-    await this.keep({ write: { caseId, wantAt, create: true, startAt: start.at, startEnd: start.end, token: `${this.player.key}|${start.at}`, target: checkWritable(target, { newRow: true }), next } });
+    await this.keep({ write: { caseId, wantAt, create: true, startAt: start.at, startEnd: start.end, inPnl: start.inPnl, token: `${this.player.key}|${start.at}`, target: checkWritable(target, { newRow: true }), next } });
     await this.send(null);
     return true;
   }
+
+  async walletNow({ inPnl }) { return inPnl ? (await this.lark.startTotal(this.player)).wallet || 0 : 0; }
 
   async send(row) {
     const { create, recordId, target, token } = this.write;
@@ -437,7 +441,10 @@ export class PlayerLedger {
       const { row, several } = await this.lark.find(this.player);
       if (several) throw problem("duplicate");
       // Not there: asked again with the same token, for which Lark never makes a second row.
-      if (!row) return this.send(null);
+      if (!row) {
+        await this.keep({ write: { ...this.write, target: { ...target, [PF.balance]: toRm(centsIn(target[PF.total]) + await this.walletNow(this.write)) } } });
+        return this.send(null);
+      }
       if (same(row.fields, target)) return this.finish(row);
       // Somebody else's row (the Google script): start again from that one.
       await this.keep({ write: null, row: { recordId: row.recordId, ours: false, startAt: startOfRow(row.createdAt) } });

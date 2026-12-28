@@ -5,6 +5,7 @@ import { centsIn, checkWritable, cleanName, PF, pickRow } from "../../functions/
 
 const TIMEOUT_MS = 20_000;
 const LEFT = "Left Secret Wallet", WALLET = "Secret Wallet";
+export const isMissing = (error) => Number(error?.code) === 1254043 || /RecordIdNotFound/i.test(`${error?.larkMsg || ""} ${error?.message || ""}`);
 const rowOf = (record) => ({ recordId: record.record_id, createdAt: Number(record.created_time) || 0, fields: record.fields || {} });
 
 export function profileLark(env) {
@@ -49,11 +50,14 @@ export function profileLark(env) {
     }),
     claimLog: (pageToken) => call(async () => {
       if (!env.LARK_TABLE_BONUS_CLAIM_LOG) throw new Error("LARK_TABLE_BONUS_CLAIM_LOG is not set in the profile Worker.");
-      const { items, next } = await searchPage(env.LARK_TABLE_BONUS_CLAIM_LOG, [], { pageSize: 500, pageToken, fieldNames: ["CA Record ID", "Claim Time", "Program", "Amount"] });
-      return { next, rows: items.map(({ fields: f = {} }) => ({ caseId: toDisplay(f["CA Record ID"]).trim(), at: Number(toDisplay(f["Claim Time"])) || 0, program: toDisplay(f.Program).trim(), amount: Number(toDisplay(f.Amount)) || 0 })) };
+      const { items, next } = await searchPage(env.LARK_TABLE_BONUS_CLAIM_LOG, [], { pageSize: 500, pageToken, fieldNames: ["CA Record ID", "Claim Time", "Program", "Amount", "Brand"] });
+      return { next, rows: items.map(({ fields: f = {} }) => ({ caseId: toDisplay(f["CA Record ID"]).trim(), at: Number(toDisplay(f["Claim Time"])) || 0, program: toDisplay(f.Program).trim(), brand: toDisplay(f.Brand).trim(), amount: Number(toDisplay(f.Amount)) || 0 })) };
     }),
-    // When a Customer Approaching row was made.
-    caseCreatedAt: (table, recordId) => call(async () => Number((await getRecord(table, recordId, { automaticFields: true }))?.created_time) || 0),
+    // When a Customer Approaching row was made; 0 when the row is deleted.
+    caseCreatedAt: (table, recordId) => call(async () => {
+      try { return Number((await getRecord(table, recordId, { automaticFields: true }))?.created_time) || 0; }
+      catch (error) { if (isMissing(error)) return 0; throw error; }
+    }),
     page: (group, pageToken) => call(async () => {
       const { items, next } = await searchPage(tableOf(group), [], { pageSize: 500, pageToken, automaticFields: true });
       return { rows: items.map(rowOf), next };

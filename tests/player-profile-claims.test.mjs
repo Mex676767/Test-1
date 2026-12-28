@@ -123,7 +123,8 @@ test("a new row fails, then retries: the kept starting total is used, the claim 
     await w.pass(5 * 60_000);
     assert.equal(w.profiles().length, 1);
     assert.equal(w.profiles()[0]["Total Claim"], -18, saved ? "it had been saved" : "it had not been saved");
-    assert.equal(w.calls.filter((call) => call.table === T.pnl).length, reads, "P&L is not read again");
+    // The kept Total Claim is used; P&L is only read again for the wallet, right before the row is really asked for again.
+    assert.equal(w.calls.filter((call) => call.table === T.pnl).length - reads, saved ? 0 : 2);
   }
 });
 test("the starting total could not be read before the claim: nothing is guessed, it is listed", async (t) => {
@@ -169,6 +170,25 @@ test("Current SW empty: the saved balance moves by the same difference; Current 
   await w.save(c); await w.settle(); assert.equal(w.profile(id)["Balance SW"], 22);
   await w.undo(c); await w.settle(); assert.equal(w.profile(id)["Balance SW"], 40);
   w.inPnl(); await w.save(c); await w.settle(); assert.equal(w.profile(id)["Balance SW"], 1482);
+});
+test("Balance SW always comes from Lark's own Current SW and Total Claim, also after both were corrected by hand", async (t) => {
+  const w = await world(t, { read: true }); w.inPnl({ "Secret Wallet": 900 }); const id = w.player(); await w.pass(3_700_000);
+  Object.assign(w.profile(id), { "Current SW": { type: 2, value: [2500] }, "Total Claim": -600, "Balance SW": 1900 });
+  await w.save(w.openCase()); await w.settle();
+  assert.deepEqual([w.profile(id)["Total Claim"], w.profile(id)["Balance SW"]], [-618, 1882]);
+});
+test("a new row's Balance SW uses the wallet of now, not the one read before the claim", async (t) => {
+  const w = await world(t); w.inPnl(); let fail = true;
+  w.onLark = (call) => { if (call.kind === "create" && fail) { fail = false; [...w.tables[T.pnl].values()][0].fields["Secret Wallet"] = 3000; throw new Error("no connection"); } };
+  const early = w.openCase(); await w.save(early, { status: "x" }); await w.settle(); await w.pass(60_000);
+  assert.deepEqual([w.profiles()[0]["Total Claim"], w.profiles()[0]["Balance SW"], w.profiles().length], [-18, 2982, 1]);
+});
+test("an old claim whose case row is deleted: listed once, never the full amount, never tried for ever", async (t) => {
+  const w = await world(t); w.inPnl(); const id = w.player();
+  const c = w.openCase({ Inquiry: ["Grace Period"], "Released amount": 18, "Claim Secret": true }, { createdAt: Date.parse("2026-12-28T10:00:00+08:00") });
+  w.onLark = (call) => { if (call.kind === "update" && call.table === T.ca) setImmediate(() => w.tables[T.ca].delete(c)); };
+  await w.save(c, { releasedAmount: "RM28" }); await w.settle();
+  assert.equal((await w.hub.overview()).problems[0].code, "old"); assert.equal(w.profile(id)["Total Claim"], -500);
 });
 test("the last claim date only moves forward, and stays after an undo", async (t) => {
   const w = await world(t); const later = malaysiaMidnight(AT + 5 * 86_400_000); const id = w.player({ fields: { "Last Claim Date": later } });
