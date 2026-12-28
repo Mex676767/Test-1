@@ -60,7 +60,9 @@ export async function world(t, { write = true, read = false, seeded = true, serv
   const shown = (table, row) => {
     const { fields } = row; const out = { ...fields };
     const claims = (username, brand) => [...(w.tables[T.ca]?.values() || [])].filter(({ fields: f }) => f["Claim Secret"] && f.Username === username && f.Brand === brand).reduce((sum, { fields: f }) => sum + (f["Released amount"] || 0), 0);
-    if (table === T.pnl) out["Left Secret Wallet"] = Math.round((fields["Secret Wallet"] - claims(String(fields.Username).toLowerCase(), fields.Brand)) * 100) / 100;
+    // w.newFormula: from the day the owner changes it, it is the wallet plus the Total Claim of the profile rows.
+    if (table === T.pnl && w.newFormula) out["Left Secret Wallet"] = Math.round((fields["Secret Wallet"] + [T.TC, T.ZYRA].flatMap((name) => [...(w.tables[name]?.values() || [])]).filter(({ fields: p }) => String(p.Username).toLowerCase() === String(fields.Username).toLowerCase() && p.Brand === fields.Brand).reduce((sum, { fields: p }) => sum + (p["Total Claim"] || 0), 0)) * 100) / 100;
+    else if (table === T.pnl) out["Left Secret Wallet"] = Math.round((fields["Secret Wallet"] - claims(String(fields.Username).toLowerCase(), fields.Brand)) * 100) / 100;
     if (table === T.TC || table === T.ZYRA) {
       const pnl = [...(w.tables[T.pnl]?.values() || [])].find(({ fields: p }) => String(p.Username).toLowerCase() === String(fields.Username).toLowerCase() && p.Brand === fields.Brand);
       if (pnl && !("Current SW" in fields)) out["Current SW"] = { type: 2, value: [pnl.fields["Secret Wallet"]] };

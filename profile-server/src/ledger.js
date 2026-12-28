@@ -14,6 +14,8 @@ import { checkWritable, centsIn, COUNTERS, numberIn, PF, startOfRow, toRm } from
 import { malaysiaMidnight } from "../../functions/_lib/lark.js";
 
 export const RETRY_MS = [10_000, 30_000, 2 * 60_000, 10 * 60_000, 30 * 60_000];
+// After that every hour, for as long as it takes: P&L's "Left Secret Wallet" only knows the claims that are in the profile.
+export const RETRY_LATER_MS = 60 * 60_000;
 export const KEEP_MS = 120 * 86_400_000;
 const LISTED_AFTER = 5; // failed tries
 const DUPLICATE_CHECK_MS = 60_000;
@@ -34,6 +36,9 @@ const PROBLEMS = {
   unreadable: "A number on the profile row or in P&L could not be read.",
 };
 const problem = (code) => new Problem(code, PROBLEMS[code]);
+// Can a total (0 or below) have this claim in it? A total of -10 cannot have a claim of 18. P&L's "Left Secret Wallet" is first
+// counted from the cases and later from the profile, where a player without a row has 0: this is right for both.
+const canHave = (total, cents) => total <= -cents;
 const holds = (entry) => entry?.state === "applied" || entry?.state === "base";
 const missing = (error) => Number(error?.code) === 1254043 || /RecordIdNotFound/i.test(`${error?.larkMsg || ""} ${error?.message || ""}`);
 // Lark said no: the write did not happen. Everything else is unclear (no answer, a timeout, a busy server).
@@ -267,8 +272,8 @@ export class PlayerLedger {
       const waits = !!this.write && this.write.caseId !== caseId; // another write of this player is not settled
       const listed = error?.problem && !waits ? { code: error.code, message: error.message }
         : waits && tries >= LISTED_AFTER ? { code: "waiting", message: "Another claim of this player has to be solved first." }
-        : tries >= LISTED_AFTER ? { code: "failed", message: `Lark did not take the change after ${tries} tries.` } : null;
-      const wait = error?.problem && !waits ? null : RETRY_MS[tries - 1];
+        : tries >= LISTED_AFTER ? { code: "failed", message: `Lark did not take the change after ${tries} tries. It is tried again every hour.` } : null;
+      const wait = error?.problem && !waits ? null : RETRY_MS[tries - 1] ?? RETRY_LATER_MS;
       const told = await this.tell(caseId, entry, listed);
       // The list on the admin page must have it: when it could not be told, the next try tells it again.
       const nextAt = wait ? this.now() + wait : told ? null : this.now() + RETRY_MS[2];
@@ -316,12 +321,16 @@ export class PlayerLedger {
       if (entry.state === "base") {
         // An old claim of a player without a row. P&L follows Customer Approaching by itself; only a starting total that was
         // already read has to follow too.
-        const behind = this.start?.inPnl && !this.includes(this.start, from, until);
+        const behind = this.start?.inPnl && canHave(this.start.cents, entry.cents) && !this.includes(this.start, from, until);
         return settle(undefined, "base", behind ? { start: { ...this.start, cents: this.start.cents + entry.cents - (after?.cents || 0) } } : {});
       }
-      if (!topup && !(this.start?.epoch === epoch)) throw problem("start");
+      if (!topup && !(this.start?.epoch === epoch)) {
+        // P&L was not read before the claim. Read now, a total that cannot have the claim in it is still a good start.
+        const late = await this.lark.startTotal(this.player);
+        if (late.found && after.cents > 0 && canHave(late.cents, after.cents)) throw problem("start");
+      }
       const start = await this.needStart(epoch);
-      const cents = this.includes(start, from, until) && start.inPnl ? 0 : after.cents;
+      const cents = start.inPnl && canHave(start.cents, after.cents) && this.includes(start, from, until) ? 0 : after.cents;
       const next = { [`case:${caseId}`]: this.entryFor({ ...entry, state: "applied" }, after, at, !!after.counter) };
       if (await this.addRow({ start, name: start.name, minus: cents, counter: after.counter, claimAt, caseId, next, wantAt: at })) return;
       return this.apply(caseId, epoch); // the Google script added the row a moment ago
@@ -335,12 +344,13 @@ export class PlayerLedger {
       if (!(createdAt > (this.row.startEnd || this.row.startAt))) throw problem("old");
       if (!after) return settle(false);
     } else if (!holds(entry)) {
-      included = this.includes({ at: this.row.startAt, end: this.row.startEnd || this.row.startAt }, from, until);
+      // The total the row began with: read from P&L for a row the app added; for the others what is there now, without what the app added.
+      const began = ours ? (this.start?.inPnl ? this.start.cents : 1) : this.totalOf(row) + [...this.cases.values()].reduce((sum, item) => sum + (item.state === "applied" ? item.cents : 0), 0);
+      included = canHave(began, after.cents) && this.includes({ at: this.row.startAt, end: this.row.startEnd || this.row.startAt }, from, until);
       // A row the Google script added after this claim: its totals and its counters have the claim already.
       if (included && !ours) return settle(undefined, "base");
-      if (included && !this.start?.inPnl) included = false; // that player's total started from 0
-    } else if (entry.state === "base" && ours && !this.start?.inPnl) {
-      throw problem("old"); // the total started from 0, without this old claim
+    } else if (entry.state === "base" && ours && !(this.start?.inPnl && (this.start.cents < 0 || entry.cents === 0))) {
+      throw problem("old"); // the total started without this old claim
     }
 
     const wasCounted = holds(entry) && !!entry.counter && (entry.counted ?? !ours);
@@ -374,6 +384,8 @@ export class PlayerLedger {
     await this.keep({ write: { caseId, wantAt: at, recordId: row.recordId, createdAt: row.createdAt || 0, target: checkWritable(target), before, next } });
     await this.send(row);
   }
+
+  totalOf(row) { try { return centsIn(row.fields[PF.total]) ?? 0; } catch (_) { throw problem("unreadable"); } }
 
   // The agent changed the case again while this was being written: that change is next.
   withNewer(caseId, settled, at) {

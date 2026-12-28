@@ -108,6 +108,32 @@ node scripts/profile-topup.mjs
 
 After about 10 minutes the player table on the admin page shows all players.
 
+### 7. Change "Left Secret Wallet" in P&L
+Do this only when step 6 is finished: "Claims to add" is 0, and the page says "All claims the app saved are in the Player Profile".
+
+**First look at the P&L CHECK** at the end of the last dry run. It compares today's "Left Secret Wallet" with Secret Wallet + Total Claim, player by player:
+
+| It says | What to do before you change the formula |
+|---|---|
+| 0 players | Nothing. Go on. |
+| no Player Profile row | Do not go on: their earlier claims would not be taken off any more. Send Claude the number. |
+| 2 or more Player Profile rows | Keep one row, or both are taken off. |
+| this brand has no Player Profile table | Brand AS: the new formula takes off nothing. Go on only if that is OK. |
+| the profile has another Total Claim | Check a few by hand. A claim row that was deleted in Lark is one reason; then the profile is right. |
+
+**Then change the formula** to Secret Wallet + Total Claim from both Player Profile tables (TC and ZYRA), matched by Username + Brand. Use plus: Total Claim is already a minus number. Keep the field's name. Keep a copy of the old formula.
+
+Wait until Lark has worked it out, then run the dry run again:
+```powershell
+node scripts/profile-topup.mjs
+```
+**You should see:** "P&L CHECK: 0 of (number) players".
+**If it is wrong:** put the old formula back and send Claude the lines.
+
+**Do not remove the old monthly columns yet.** You need them for the emergency stop. Remove them when Part 1 has worked well for some weeks, and first make sure your Google script and Lark views do not use them.
+
+**From now on:** a claim changed by hand in Lark is not in the profile by itself. Change claims in the app. If somebody did it in Lark, run `--top-up` (step 6). A deleted claim row gives nothing back: undo the claim in the app first.
+
 ---
 
 ## Part 2: Player Inquiry
@@ -187,6 +213,7 @@ Look at the problem list on the admin page and at the Inquiry report.
 ## Emergency stop
 
 There is no OFF button. If the app writes something wrong:
+0. If you already changed "Left Secret Wallet" (Part 1, step 7), put the old formula back first. Otherwise new claims are not taken off.
 1. In Cloudflare, delete the setting `PROFILE_SERVER_URL` on **both** sites and deploy them again. Agents work as before Part 1.
 2. Tell Claude what is wrong.
 3. When it is solved, add the setting again, deploy, and run both commands. They catch up what was missed, and nothing counts twice:
@@ -196,5 +223,6 @@ node scripts/profile-topup.mjs --top-up
 ```powershell
 node scripts/inquiry-import.mjs --add
 ```
+4. Do Part 1, step 7 again to go back to the new formula.
 
 **January table:** set `CA_TABLES` with the new table first before you run a script.

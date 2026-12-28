@@ -53,6 +53,15 @@ export function profileLark(env) {
       const { items, next } = await searchPage(env.LARK_TABLE_BONUS_CLAIM_LOG, [], { pageSize: 500, pageToken, fieldNames: ["CA Record ID", "Claim Time", "Program", "Amount", "Brand"] });
       return { next, rows: items.map(({ fields: f = {} }) => ({ caseId: toDisplay(f["CA Record ID"]).trim(), at: Number(toDisplay(f["Claim Time"])) || 0, program: toDisplay(f.Program).trim(), brand: toDisplay(f.Brand).trim(), amount: Number(toDisplay(f.Amount)) || 0 })) };
     }),
+    // P&L for the script's check: what "Left Secret Wallet" takes off for each player, in cents. null: empty; bad: not a number.
+    wallets: (pageToken) => call(async () => {
+      const { items, next } = await searchPage(env.LARK_TABLE_PNL, [], { pageSize: 500, pageToken, fieldNames: ["Username", "Brand", WALLET, LEFT] });
+      return { next, rows: items.map(({ record_id: recordId, fields: f = {} }) => {
+        const row = { recordId, username: toDisplay(f.Username).trim(), brand: toDisplay(f.Brand).trim(), taken: null };
+        try { const left = centsIn(f[LEFT]), wallet = centsIn(f[WALLET]); if (left !== null || wallet !== null) row.taken = (left ?? 0) - (wallet ?? 0); if ((left === null) !== (wallet === null)) row.bad = true; } catch (_) { row.bad = true; }
+        return row;
+      }) };
+    }),
     // When a Customer Approaching row was made; 0 when the row is deleted.
     caseCreatedAt: (table, recordId) => call(async () => {
       try { return Number((await getRecord(table, recordId, { automaticFields: true }))?.created_time) || 0; }

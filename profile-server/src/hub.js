@@ -106,6 +106,8 @@ export class ProfileHub {
       switches: { read: state.read, write: state.write },
       seeded: seeded || null,
       catchUp: state.write.on ? catchUp || null : null,
+      // Claims that are not in the profile yet, also the ones that only wait for the next try.
+      unwritten: [...problems.values()].filter((item) => item.caseId).length,
       problems: [...problems.values()].filter((item) => item.code !== "pending" || now - item.since > PENDING_LISTED_MS)
         .sort((a, b) => a.since - b.since).map(({ id, caseId, player, code, message, since }) => ({ id, claimId: caseId, brand: player.brand, code, reason: message, since })),
       log: [...log.values()].reverse().slice(0, 20),

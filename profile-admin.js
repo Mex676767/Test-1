@@ -46,7 +46,11 @@
     el("ppBody").hidden = !data;
     if (!data) { list = null; return; }
     el("ppCatchUp").innerHTML = data.catchUp ? `<p class="pp-catchup"><strong>Run the top-up to catch up.</strong> Claims were not written to the profile from ${dateTime(data.catchUp.from)} to ${dateTime(data.catchUp.to)}. Command: <span class="mono">node scripts/profile-topup.mjs --top-up</span></p>` : "";
-    el("ppTables").innerHTML = `<p class="bonus-admin-help">Old claims saved as already applied: ${data.seeded ? `${data.seeded.claims}, ${dateTime(data.seeded.at)}` : "not yet"}.${data.waiting ? ` ${data.waiting} change(s) wait to be sent to the profile server.` : ""}</p>`
+    el("ppTables").innerHTML = `<p class="bonus-admin-help">Old claims saved as already applied: ${data.seeded ? `${data.seeded.claims}, ${dateTime(data.seeded.at)}` : "not yet"}.</p>`
+      // "Left Secret Wallet" in P&L only takes off what is in the profile, so a claim that is not there yet is shown in red.
+      + (data.unwritten ? `<p class="bonus-admin-help pp-warning">${data.unwritten} claim(s) are not written to the Player Profile yet, so "Left Secret Wallet" is too high for these players. The app keeps trying; see Problems.</p>` : "")
+      + (data.waiting ? `<p class="bonus-admin-help pp-warning">${data.waiting}${data.waiting >= 100 ? " or more" : ""} change(s) could not be sent to the profile server yet. They are sent again with the next saves and lookups.</p>` : "")
+      + (data.switches.write.on && !data.unwritten && !data.waiting ? '<p class="bonus-admin-help">All claims the app saved are in the Player Profile.</p>' : "")
       + data.tables.map((table) => `<p class="bonus-admin-help${table.warning ? " pp-warning" : ""}">${TABLES[table.group]}: ${table.rows === null ? "not counted yet" : `${table.rows.toLocaleString("en-US")} rows, counted ${dateTime(table.at)}`}${table.warning ? ". More than 18,000 rows: Lark stops at 20,000." : ""}</p>`).join("");
     el("ppProblems").innerHTML = data.problems.length ? `<table class="tc-table"><thead><tr><th>Brand</th><th>Claim ID</th><th>Reason</th><th>Since</th><th></th></tr></thead><tbody>${data.problems.map((item) => `<tr>
       <td>${esc(item.brand)}</td><td class="mono">${esc(item.claimId || "—")}</td><td>${esc(item.reason)}</td><td>${dateTime(item.since)}</td>
