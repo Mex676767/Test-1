@@ -547,7 +547,7 @@ export class InquiryBook {
   // what is already counted; "add" counts the rest too, and catches up changes.
   async cases({ players, mode }) {
     const counts = (await this.storage.get("counts")) || {};
-    if (!counts.TC?.at || !counts.ZYRA?.at) throw Object.assign(new Error("The copy of the two Player Profile tables is not complete yet. Turn a Player Profile switch ON (Part 1), wait 10 minutes and try again."), { status: 400 });
+    if (!counts.TC?.at || !counts.ZYRA?.at) throw Object.assign(new Error("The copy of the two Player Profile tables is not complete yet. Player Profile (Part 1) must be live for 10 minutes. Try again later."), { status: 400 });
     if (mode === "add" && !(await this.on())) return { off: true };
     return this.inLine(async () => {
       const answers = [];

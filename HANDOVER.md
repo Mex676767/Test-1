@@ -200,9 +200,9 @@ Worker **rtn-player-profile** (`profile-server/`): one Durable Object per player
 **Go live, in this order** (the short version with every command: `GO-LIVE-GUIDE.md`)
 0. No need to wait for the correction of Balance SW of SPIN321, RM68 and ONG66 (29/12/2026): the app reads Current SW and Total Claim from Lark at every claim. Wait until old rows are no longer being deleted from Customer Approaching.
 1. Deploy the Worker: `cd profile-server`, then `npx wrangler deploy`; set the secrets; `<address>/health` answers `{"ok":true}`.
-2. Set the site settings on both sites and deploy the site. Nothing is ON yet: nothing changes for agents.
+2. Set the site settings on both sites and deploy the site. Nothing is ON yet: a save or lookup only asks the Worker if it is ON (kept 15 seconds; a Worker that does not answer holds up one request in 15 seconds, by 2 seconds at most) and then does what it did before.
 3. Dry run: `node scripts/profile-topup.mjs` (first set `PROFILE_SERVER_URL` and `PROFILE_SECRET`, and `CA_TABLES` when there is more than one Customer Approaching table, the one in use first. A case that is also in a backup copy is used once; a copy whose rows were all made at the same moment is left out). Look at the undecided claims it lists.
-4. Off-peak: `node scripts/profile-topup.mjs --save-old`. It turns reading and writing ON at its end.
+4. Off-peak: `node scripts/profile-topup.mjs --save-old`. It refuses without a dry run of the last 60 minutes, shows the numbers of that dry run and asks to type YES. Its very last request (`golive`, one write in the hub) turns reading and writing ON together. When it stops earlier nothing is ON, and it can be run again.
 5. `node scripts/profile-topup.mjs --top-up`. Wait 5 minutes and do a dry run again: "Claims to add" must be 0. Solve what is on the problem list.
 
 **Emergency stop:** remove `PROFILE_SERVER_URL` from both sites and redeploy. Afterwards put it back, redeploy and run `--top-up`: it catches up claims, edits and undos from that time and counts nothing twice.
@@ -221,7 +221,7 @@ Worker **rtn-player-profile** (`profile-server/`): one Durable Object per player
 
 ## 15. Player inquiries
 
-The same Worker counts every player inquiry. **The main copy is the hub's own SQL database** (SQLite in a Durable Object: at most 10 GB, about 60 to 100 MB for a year of 19,000 inquiries a month, never expires). Lark gets the results: the table *Player Inquiry* (one row per player) and the Lark Sheet *VIP RTN - Player Inquiry Detail (all records)* (one row per inquiry). Off until `inquiry-import.mjs --mark-old` has run, then always on (no button). Go live and emergency stop: `GO-LIVE-GUIDE.md`.
+The same Worker counts every player inquiry. **The main copy is the hub's own SQL database** (SQLite in a Durable Object: at most 10 GB, about 60 to 100 MB for a year of 19,000 inquiries a month, never expires). Lark gets the results: the table *Player Inquiry* (one row per player) and the Lark Sheet *VIP RTN - Player Inquiry Detail (all records)* (one row per inquiry). Off until `inquiry-import.mjs --mark-old` has run (it needs a dry run of the last 60 minutes and a typed YES; its last request `inquirygolive` turns it on), then always on (no button). Go live and emergency stop: `GO-LIVE-GUIDE.md`.
 
 **Settings (Worker only):** `LARK_TABLE_PLAYER_INQUIRY`, `LARK_SHEET_INQUIRY_TAB` (in `wrangler.jsonc`), `LARK_SHEET_INQUIRY_TOKEN` (`npx wrangler secret put`). The Lark app needs the scope "View, comment, edit, and manage Sheets" and must be added to the sheet with edit rights. **Cloudflare:** the import writes about 370,000 database rows; Workers Free stops all Durable Objects of the account at 100,000 a day, so Workers Paid is needed before it.
 

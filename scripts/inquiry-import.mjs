@@ -5,6 +5,7 @@
 //   node scripts/inquiry-import.mjs --test-row   writes ONE test row with the username 0123 at the end of the sheet. Delete it after looking.
 //   node scripts/inquiry-import.mjs              dry run: compares the cases with the old rows. Writes nothing.
 //   node scripts/inquiry-import.mjs --mark-old   marks the old cases as already counted (only in the app's database), then turns the counting ON.
+//                                                Only after a dry run of the last 60 minutes, and after you typed YES.
 //   node scripts/inquiry-import.mjs --add        after --mark-old: counts every case that is not counted yet. A second run adds nothing.
 //
 // PowerShell: $env:PROFILE_SERVER_URL = "https://..." and $env:PROFILE_SECRET = "..." first. Several Customer Approaching tables:
@@ -13,6 +14,7 @@
 // It prints brands, case IDs, inquiries and numbers, never player names.
 import { pathToFileURL } from "node:url";
 import { readCaseTables } from "./case-tables.mjs";
+import { goLiveCheck, writeThenTurnOn } from "./go-live-check.mjs";
 import { inquiriesOf } from "../functions/_lib/inquiry-groups.js";
 import { playerOf } from "../functions/_lib/player-profile.js";
 import { COUNTED_UNTIL } from "../profile-server/src/inquiries.js";
@@ -28,10 +30,12 @@ const VERDICTS = {
 };
 const time = (ms) => new Date(ms + 8 * 3_600_000).toISOString().slice(0, 16).replace("T", " ");
 
-export async function inquiryImport({ url, secret, tables = [CA_TABLE], mode = "check", sheetIsRight = false, expected = EXPECTED, fetcher = fetch, pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = console.log }) {
+export async function inquiryImport({ url, secret, tables = [CA_TABLE], mode = "check", sheetIsRight = false, expected = EXPECTED, fetcher = fetch, pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = console.log, dryRuns, question, now }) {
   if (!url || String(secret || "").length < 32) throw new Error("Set PROFILE_SERVER_URL and PROFILE_SECRET first.");
   const { protocol, hostname } = new URL(url);
   if (protocol !== "https:" && !(protocol === "http:" && ["127.0.0.1", "localhost"].includes(hostname))) throw new Error("PROFILE_SERVER_URL must start with https://");
+  const lastCheck = goLiveCheck({ part: "inquiries", url, tables, dryRuns, question, now, log });
+  const dryRun = mode === "mark" ? lastCheck.dryRun() : null;
   const ask = async (what, body = {}) => {
     for (let attempt = 0; ; attempt++) {
       let response, data;
@@ -106,31 +110,50 @@ export async function inquiryImport({ url, secret, tables = [CA_TABLE], mode = "
   };
   const { cases, twice, leftOut } = await readCaseTables({ tables, readAll, log });
 
-  const players = new Map(), nameless = new Map(), brands = new Map();
+  const players = new Map(), nameless = new Map();
+  let brands = new Map(), totals, listed, names, added;
+  const outside = new Map(); // cases that are not sent to the server
   const count = (brand, verdict, cases = 1, added = 0) => { const line = brands.get(brand) || {}; line[verdict] = (line[verdict] || 0) + cases; line.added = (line.added || 0) + added; brands.set(brand, line); };
+  const leave = (row, verdict) => { const line = outside.get(row.brand || "(no brand)") || {}; line[verdict] = (line[verdict] || 0) + 1; outside.set(row.brand || "(no brand)", line); };
   for (const row of cases.values()) {
-    if (!row.inquiry?.length) { count(row.brand || "(no brand)", "none"); continue; }
+    if (!row.inquiry?.length) { leave(row, "none"); continue; }
     const player = playerOf(row.username, row.brand);
     if (player) { players.set(player.key, { player: { username: player.username, brand: player.brand }, cases: [...(players.get(player.key)?.cases || []), row] }); continue; }
     if (!row.username && row.createdAt < COUNTED_UNTIL && inquiriesOf(row.inquiry).length) nameless.set(row.brand || "(no brand)", [...(nameless.get(row.brand || "(no brand)") || []), row.caseId]);
-    else count(row.brand || "(no brand)", "skip");
+    else leave(row, "skip");
   }
-  const totals = Object.fromEntries(Object.keys(VERDICTS).map((verdict) => [verdict, 0])), listed = [], names = new Set();
-  let added = 0;
   const all = [...players.values()];
-  for (let i = 0; i < all.length; i += PLAYERS) {
-    const some = all.slice(i, i + PLAYERS);
-    const answer = await ask("inquirycases", { mode, players: some.map(({ player, cases: list }) => ({ player, cases: list.map(({ caseId, createdAt, modifiedAt, inquiry, table }) => ({ caseId, createdAt, modifiedAt, inquiry, table })) })) });
-    if (answer.off) throw new Error("Inquiries were turned OFF meanwhile. Run --mark-old, then this again.");
-    some.forEach(({ player, cases: list }, p) => list.forEach((row, c) => {
-      const { verdict, added: n = 0, names: unknown = [] } = answer.answers[p][c];
-      count(player.brand, verdict, 1, n); added += n; unknown.forEach((name) => names.add(name));
-      if (["missing", "changed", "several", "edited"].includes(verdict)) listed.push({ verdict, brand: player.brand, caseId: row.caseId, at: row.createdAt, inquiry: inquiriesOf(row.inquiry).map((item) => item.name) });
-    }));
-  }
-  for (const line of brands.values()) for (const verdict of Object.keys(totals)) totals[verdict] += line[verdict] || 0;
+  // mode "check" writes nothing. --mark-old goes through the cases twice: to look, and after the YES to mark them.
+  const goThrough = async (how) => {
+    brands = new Map([...outside].map(([brand, line]) => [brand, { ...line }])); totals = Object.fromEntries(Object.keys(VERDICTS).map((verdict) => [verdict, 0])); listed = []; names = new Set(); added = 0;
+    for (let i = 0; i < all.length; i += PLAYERS) {
+      const some = all.slice(i, i + PLAYERS);
+      const answer = await ask("inquirycases", { mode: how, players: some.map(({ player, cases: list }) => ({ player, cases: list.map(({ caseId, createdAt, modifiedAt, inquiry, table }) => ({ caseId, createdAt, modifiedAt, inquiry, table })) })) });
+      if (answer.off) throw new Error("Inquiries were turned OFF meanwhile. Run --mark-old, then this again.");
+      some.forEach(({ player, cases: list }, p) => list.forEach((row, c) => {
+        const { verdict, added: n = 0, names: unknown = [] } = answer.answers[p][c];
+        count(player.brand, verdict, 1, n); added += n; unknown.forEach((name) => names.add(name));
+        if (["missing", "changed", "several", "edited"].includes(verdict)) listed.push({ verdict, brand: player.brand, caseId: row.caseId, at: row.createdAt, inquiry: inquiriesOf(row.inquiry).map((item) => item.name) });
+      }));
+    }
+    for (const line of brands.values()) for (const verdict of Object.keys(totals)) totals[verdict] += line[verdict] || 0;
+  };
+  const numbers = () => [
+    ...Object.entries(VERDICTS).filter(([verdict]) => totals[verdict]).map(([verdict, words]) => `${totals[verdict]}  ${words}`),
+    ...(namelessCount ? [`${namelessCount}  older, with an inquiry but no username: admin list`] : []), `${added}  inquiries to add with --add`,
+  ];
   const namelessCount = [...nameless.values()].flat().length;
-  if (mode === "mark") { for (const [brand, caseIds] of nameless) await ask("inquirynameless", { brand, caseIds }); await ask("inquirymarked"); await ask("switch", { name: "inquiries", on: true, by: "Go-live script", via: "script" }); }
+  await goThrough(mode === "add" ? "add" : "check");
+  if (mode === "check") lastCheck.remember(numbers());
+  if (mode === "mark") {
+    await lastCheck.confirm(dryRun, numbers(), "This marks the old cases as already counted (nothing in Lark changes) and then turns the counting of inquiries ON for good, on both sites.");
+    await writeThenTurnOn({
+      isOn: async () => (await ask("switches")).inquiries,
+      write: async () => { await goThrough("mark"); for (const [brand, caseIds] of nameless) await ask("inquirynameless", { brand, caseIds }); },
+      // The last request, and the only one that turns anything ON.
+      turnOn: () => ask("inquirygolive", { by: "Go-live script", via: "script" }),
+    });
+  }
   if (mode === "add") await ask("inquiryadded", { epoch: switches.inquiryEpoch });
 
   log(`\n${{ check: "DRY RUN: nothing was written.", mark: "The old cases are marked. Nothing in Lark was changed. Inquiries are saved from now on. Run --add next.", add: "Done. The table and the sheet follow within 5 minutes." }[mode]}`);

@@ -33,15 +33,17 @@ export async function askProfileServer(env, what, body = {}, timeout = 5_000) {
   } catch (_) { return null; }
 }
 
-// A switch that cannot be read is OFF.
-let known = { at: 0, address: "", read: false, write: false };
-export function forgetSwitches() { known = { at: 0, address: "", read: false, write: false }; outboxAt = 0; }
+// A switch that cannot be read is OFF. `answered`: the Worker said so itself; `wasOn`: its last answer was that writing is ON.
+// No answer is remembered as well, so a Worker that is down holds up one request in 15 seconds, not each of them.
+const NOTHING = { at: 0, address: "", read: false, write: false, inquiries: false, answered: false, wasOn: false };
+let known = NOTHING;
+export function forgetSwitches() { known = NOTHING; outboxAt = 0; }
 export async function profileSwitches(env, timeout = 2_000) {
-  if (!profileServerOn(env)) return { read: false, write: false };
+  if (!profileServerOn(env)) return NOTHING;
   if (known.address === address(env) && Date.now() - known.at < SWITCHES_TTL_MS) return known;
   const answer = await askProfileServer(env, "switches", {}, timeout);
-  if (!answer || answer.refused) return { read: false, write: false };
-  known = { at: Date.now(), address: address(env), read: answer.read === true, write: answer.write === true };
+  const answered = !!answer && !answer.refused, write = answered && answer.write === true;
+  known = { at: Date.now(), address: address(env), read: answered && answer.read === true, write, inquiries: answered && answer.inquiries === true, answered, wasOn: answered ? write : known.address === address(env) && known.wasOn };
   return known;
 }
 
@@ -55,21 +57,26 @@ export function claimWatch(event, recordId, body, row, createdAt = 0) {
   if (!profileServerOn(env) || isTrainingRecord(recordId)) return { before: async () => {}, after: () => {} };
   const username = toDisplay(row?.[CA.username]).trim() || String(body.username || "").trim();
   const was = { username, brand: toDisplay(row?.[CA.brand]).trim() || String(body.brand || "").trim() };
-  let held = null, unreadable = false, from = 0;
+  // Asked now, beside the rest of the save. Not live yet: nothing is prepared and nothing is sent; --top-up adds those claims.
+  const switches = profileSwitches(env);
+  let held = null, unreadable = false, from = 0, live = false;
   try { held = claimIn(row); } catch (_) { unreadable = true; }
   const wanted = (fields) => ({ player: { username, brand: CA.brand in fields ? fields[CA.brand] : was.brand }, after: claimIn(fields) });
   return {
     // A new claim: the starting total of a player without a profile row is read now, before the claim is in the table.
     async before(fields) {
       try {
+        const { write, inquiries, answered, wasOn } = await switches;
+        live = write || inquiries || !answered;
         const { player, after } = wanted(fields);
         const known = playerOf(player.username, player.brand);
         const moved = known?.key !== playerOf(was.username, was.brand)?.key;
-        if (after && !unreadable && known && (!held || moved)) await askProfileServer(env, "prepare", { player, caseId: recordId }, PREPARE_MS);
+        if ((write || wasOn) && after && !unreadable && known && (!held || moved)) await askProfileServer(env, "prepare", { player, caseId: recordId }, PREPARE_MS);
       } catch (error) { console.warn("Profile not prepared", String(error?.message || error).slice(0, 120)); }
       from = Date.now();
     },
     after(fields) {
+      if (!live) return;
       try {
         const until = Date.now();
         const { player, after } = wanted(fields);

@@ -52,6 +52,26 @@ test("both switches OFF: saving, editing and undoing a claim sends Lark exactly 
   };
   assert.deepEqual(await sent({ write: false }), await sent({ write: false, server: false }));
 });
+test("merged but not live yet: every answer and every Lark call is the one of today, and nothing reaches the profile server but the question if it is ON", async (t) => {
+  const day = async (options, setup) => {
+    const w = await world(t, { write: false, seeded: false, ...options }); w.inPnl(); w.player({ fields: { Name: "Other Name" } }); setup?.(w); forgetSwitches();
+    const c = w.openCase(), answers = [await look(w, { preview: false }), await w.save(c), await w.save(c, { releasedAmount: "RM28" }), await w.undo(c), await w.save(w.openCase({ Username: "player2" })), await rename(w, "Mr. X")];
+    await w.settle(); await w.pass(2 * 86_400_000);
+    // The claim columns and the time a case was made are read in the same call; everything else must be equal.
+    const calls = w.calls.map(({ table, method, rest, body }) => ({ table, method, rest, body: { ...body, field_names: undefined, automatic_fields: undefined } })).map((call) => JSON.stringify(call)).sort();
+    return { w, calls, answers: JSON.parse(JSON.stringify(answers, (key, value) => (/^(created|last_modified)_time$/.test(key) ? undefined : value))) };
+  };
+  await day({ server: false }); // Lark's column list is kept from the first time on
+  const today = await day({ server: false }), merged = await day({});
+  assert.deepEqual(merged.answers, today.answers); assert.deepEqual(merged.calls, today.calls); assert.ok(today.calls.length > 10);
+  assert.deepEqual([...new Set(merged.w.sent.map((s) => s.what))], ["switches"]);
+  assert.deepEqual([merged.w.writes().length, merged.w.kv.map.size], [0, today.w.kv.map.size]);
+  // The new server hangs: one save in 15 seconds waits 2 seconds, no other one does.
+  const hangs = await day({}, (w) => { w.serverHangs = true; }); assert.deepEqual(hangs.answers, today.answers);
+  const again = performance.now(); await hangs.w.save(hangs.w.openCase()); const first = performance.now() - again;
+  const more = performance.now(); await hangs.w.save(hangs.w.openCase()); const second = performance.now() - more;
+  assert.ok(first < 3_000, `first ${first}`); assert.ok(second < 500, `second ${second}`);
+});
 test("name edit: read ON writes only the profile and survives a P&L sync; read OFF writes P&L as today", async (t) => {
   const w = await world(t, { read: true }); w.inPnl(); const id = w.player();
   assert.deepEqual(await rename(w, "  <b>Mr. X</b> "), { status: 200, ok: true, customerName: "<b>Mr. X</b>", savedTo: "profile" });
@@ -205,10 +225,10 @@ test("nothing is ON before go-live, the admin page cannot turn anything ON or OF
   const w = await world(t, { write: false, seeded: false }); office(w);
   const start = await ask(w, "boss", "list"); assert.deepEqual([start.switches.read.on, start.switches.write.on, start.catchUp], [false, false, null]);
   await assert.rejects(w.hub.setSwitch({ name: "write", on: true, by: "x" }), /old claims/);
-  await w.hub.seeded({ claims: 3 }); await w.hub.setSwitch({ name: "write", on: true, by: "Go-live script", via: "script" });
+  await w.hub.goLive({ claims: 3, by: "Go-live script", via: "script" });
   for (const who of ["boss", "leader"]) assert.equal((await ask(w, who, "switch", { name: "write", on: false, confirmed: true })).status, 400, who);
   const on = await ask(w, "boss", "list");
-  assert.deepEqual([on.switches.write.on, on.log.length, on.log[0].name, on.log[0].on, on.log[0].by, on.log[0].via], [true, 1, "write", true, "Go-live script", "script"]); assert.ok(on.log[0].at >= AT);
+  assert.deepEqual([on.switches.write.on, on.switches.read.on, on.seeded.claims, on.log.map((line) => line.name).sort(), on.log[0].on, on.log[0].by, on.log[0].via], [true, true, 3, ["read", "write"], true, "Go-live script", "script"]); assert.ok(on.log[0].at >= AT);
 });
 test("write switch ON again: the page asks for the top-up with the time it was OFF, until a top-up ran", async (t) => {
   const w = await world(t, { write: false }); office(w); const turn = (on) => w.hub.setSwitch({ name: "write", on, by: "x" });
@@ -279,7 +299,10 @@ test("the Worker refuses a request without the secret, and its folder is hidden 
 
 // ---- the script ----
 const START = Date.parse("2026-12-28T19:42:00+08:00"), H = 3_600_000;
-const run = (w, mode, over = {}) => topUp({ url: "https://profile.test", secret: SECRET, tables: [T.ca], mode, pause: async () => {}, log: () => {}, ...over });
+const start = (w, mode, over = {}) => topUp({ url: "https://profile.test", secret: SECRET, tables: [T.ca], mode, pause: async () => {}, log: () => {}, dryRuns: w.dryRuns ||= memory(), question: async () => "YES", ...over });
+const memory = () => { const kept = {}; return { kept, read: (part) => kept[part] || null, write: (part, value) => { kept[part] = JSON.parse(JSON.stringify(value)); } }; };
+// As in the guide: a dry run before the old claims are saved.
+const run = async (w, mode, over = {}) => { if (mode === "save-old") await start(w, "dry-run", over); return start(w, mode, over); };
 const sw = (amount, over = {}) => ({ Inquiry: ["Grace Period"], "Released amount": amount, "Claim Secret": true, ...over });
 const logLine = (w, caseId, at, amount, program = "gracePeriod") => w.row(T.log, { "CA Record ID": caseId, "Claim Time": at, Program: program, Amount: amount });
 async function goLive(t) {
@@ -316,7 +339,7 @@ test("script: go-live in order: old claims (that turns everything ON), top-up; a
 });
 test("script: the top-up stops when old claims are not saved; what changed while the switch was OFF is caught up", async (t) => {
   const { w, id, old, fresh } = await goLive(t);
-  await w.hub.seeded({ claims: 0 }); await w.hub.setSwitch({ name: "write", on: true, by: "a@x.test" });
+  await w.hub.goLive({ claims: 0, by: "a@x.test" });
   await assert.rejects(run(w, "top-up"), /--save-old/); assert.equal(w.writes().length, 0);
   await run(w, "save-old"); await run(w, "top-up"); await w.settle();
   await w.hub.setSwitch({ name: "write", on: false, by: "a@x.test" }); w.offset += H;
@@ -325,6 +348,49 @@ test("script: the top-up stops when old claims are not saved; what changed while
   assert.equal((await run(w, "dry-run")).table[0]["Edits/undos"], 2);
   await run(w, "top-up"); await w.settle();
   assert.deepEqual([w.profile(id)["Total Claim"], w.profile(id)["Total Bonuses Claimed"]], [-508, 11]);
+});
+test("--save-old refuses without a dry run of the last 60 minutes with the same tables, shows its numbers and needs YES", async (t) => {
+  const { w } = await goLive(t); const shown = [], log = (text) => shown.push(text); let asked = 0;
+  const nothing = async () => { const { read, write } = await w.hub.switches(); assert.deepEqual([read, write, await w.hubStorage.get("seeded"), w.sent.some((s) => ["seed", "golive"].includes(s.what))], [false, false, undefined, false]); };
+  const sentBefore = w.sent.length;
+  await assert.rejects(start(w, "save-old"), /no dry run in the last 60 minutes/); assert.equal(w.sent.length, sentBefore, "not even read");
+  await start(w, "dry-run"); w.offset += 61 * 60_000;
+  await assert.rejects(start(w, "save-old"), /no dry run in the last 60 minutes/);
+  await start(w, "dry-run"); w.offset += 59 * 60_000;
+  await assert.rejects(start(w, "save-old", { tables: ["tblOther0001"] }), /other tables/);
+  for (const answer of ["", "yes", "y", "NO", undefined]) await assert.rejects(start(w, "save-old", { log, question: async () => { asked++; return answer; } }), /Not confirmed/);
+  assert.equal(asked, 5); await nothing();
+  assert.match(shown.join("\n"), /RM: old claims 1 \(RM18\), to add 2 \(RM27\).*not decided 3/); assert.match(shown.join("\n"), /the same numbers/);
+  assert.ok(!shown.join("\n").includes("player1") && !JSON.stringify(w.dryRuns.kept).includes("player1"), "no player names");
+  w.openCase(sw(5), { createdAt: START + H }); shown.length = 0;
+  await start(w, "save-old", { log, question: async () => { await nothing(); return " YES "; } });
+  assert.match(shown.join("\n"), /CHANGED since the dry run/); assert.match(shown.join("\n"), /to add 3 \(RM32\)/);
+  assert.equal((await w.hub.switches()).write, true);
+});
+test("--save-old that stops at any request turns nothing ON; run again it ends the same, and the top-up counts nothing twice", async (t) => {
+  const whole = await goLive(t); let requests = 0;
+  for (let i = 0; i < 30; i++) whole.w.openCase({ Username: `many${i}`, ...sw(3) }, { createdAt: START - H });
+  await start(whole.w, "dry-run"); await start(whole.w, "save-old", { fetcher: (...args) => { requests++; return fetch(...args); } });
+  await run(whole.w, "top-up"); await whole.w.settle();
+  const right = whole.w.profile(whole.id)["Total Claim"], claims = (await whole.w.hub.overview()).seeded.claims;
+  assert.ok(requests > 8); assert.equal(claims, 31);
+  for (let stopAt = 1; stopAt <= requests; stopAt++) {
+    const { w, id } = await goLive(t); let n = 0;
+    for (let i = 0; i < 30; i++) w.openCase({ Username: `many${i}`, ...sw(3) }, { createdAt: START - H });
+    await start(w, "dry-run");
+    await assert.rejects(start(w, "save-old", { fetcher: async (...args) => { if (++n >= stopAt) throw new TypeError("cable out"); return fetch(...args); } }), /no answer/, `request ${stopAt}`);
+    const { read, write } = await w.hub.switches(); assert.deepEqual([read, write, w.writes().length], [false, false, 0], `request ${stopAt}`);
+    await start(w, "save-old"); await run(w, "top-up"); await w.settle();
+    assert.deepEqual([w.profile(id)["Total Claim"], (await w.hub.overview()).seeded.claims], [right, claims], `request ${stopAt}`);
+  }
+});
+test("--save-old: an old claim edited after it stopped halfway moves only the difference; a lost last answer is not taken for a stop", async (t) => {
+  const { w, id, old } = await goLive(t); await start(w, "dry-run");
+  await assert.rejects(start(w, "save-old", { fetcher: (url, options) => (String(url).endsWith("/golive") ? Promise.reject(new TypeError("cable out")) : fetch(url, options)) }), /Nothing was turned ON/);
+  await w.save(old, { releasedAmount: "RM20" }); await w.settle(); assert.equal(w.writes().length, 0);
+  await start(w, "save-old", { fetcher: async (url, options) => { const answer = await fetch(url, options); if (String(url).endsWith("/golive")) throw new TypeError("answer lost"); return answer; } });
+  assert.equal((await w.hub.switches()).write, true);
+  await run(w, "top-up"); await w.settle(); assert.equal(w.profile(id)["Total Claim"], -529);
 });
 test("script: a row created later already includes older claims; no row: one is added; several tables", async (t) => {
   const w = await world(t, { write: false, seeded: false }); w.inPnl(); const id = w.player({ createdAt: START + 5 * H });

@@ -13,7 +13,10 @@ const start = async (t, options) => { const w = await world(t, { write: false, i
 const say = async (w, id, inquiry, over = {}) => { const answer = await w.save(id, { inquiry: [].concat(inquiry), status: "Done", releasedAmount: "", claimSecret: false, ...over }); assert.equal(answer.ok, true); await w.settle(); };
 const batch = (w) => w.pass(6 * MIN);
 const lines = (w, title) => w.sheet.rows(title).map(([, , , , inquiry, count, id]) => [inquiry, count, id]);
-const script = (w, mode, over = {}) => inquiryImport({ url: "https://profile.test", secret: SECRET, tables: [T.ca], mode, pause: async () => {}, log: () => {}, ...over });
+const memory = () => { const kept = {}; return { kept, read: (part) => kept[part] || null, write: (part, value) => { kept[part] = JSON.parse(JSON.stringify(value)); } }; };
+const only = (w, mode, over = {}) => inquiryImport({ url: "https://profile.test", secret: SECRET, tables: [T.ca], mode, pause: async () => {}, log: () => {}, dryRuns: w.dryRuns ||= memory(), question: async () => "YES", ...over });
+// As in the guide: a dry run before the old cases are marked.
+const script = async (w, mode, over = {}) => { if (mode === "mark") await only(w, "check", over); return only(w, mode, over); };
 const problems = async (w) => (await w.hub.overview()).problems.map((item) => `${item.id.split(":").slice(0, 2).join(":")}:${item.code}`);
 
 test("the 30 columns: every option of the owner's list, capital letters ignored, internal bonuses keep their name", () => {
@@ -247,6 +250,36 @@ test("a backup copy with other record IDs, or the new month's table with the sam
   const tables = [T.ca, "tblBackup001"]; await script(w, "mark", { tables }); await w.hub.setSwitch({ name: "inquiries", on: true, by: "a" });
   assert.equal((await script(w, "add", { tables })).added, 2); const alone = await script(w, "add", { tables: ["tblBackup001"] }); assert.deepEqual([alone.added, alone.totals.copy], [0, 2]);
   await batch(w); assert.equal(w.inquiryRow()["Total Inquiries"], 8);
+});
+test("--mark-old refuses without a dry run of the last 60 minutes, shows its numbers and needs YES", async (t) => {
+  const w = await old(t); await only(w, "import"); w.openCase({ Inquiry: ["TOP P&L"] }, { createdAt: OLD }); const shown = [], log = (text) => shown.push(text);
+  const nothing = async () => assert.deepEqual([(await w.hub.switches()).inquiries, await w.hubStorage.get("inquiriesReady"), w.hub.all("SELECT COUNT(*) AS n FROM cases")[0].n], [false, undefined, 0]);
+  await assert.rejects(only(w, "mark"), /no dry run in the last 60 minutes/);
+  await only(w, "check"); w.offset += 61 * MIN; await assert.rejects(only(w, "mark"), /no dry run in the last 60 minutes/);
+  await only(w, "check"); await assert.rejects(only(w, "mark", { tables: ["tblOther0001"] }), /other tables/);
+  for (const answer of ["", "yes", "no"]) await assert.rejects(only(w, "mark", { log, question: async () => answer }), /Not confirmed/);
+  await nothing(); assert.match(shown.join("\n"), /1  already in the old data/); assert.match(shown.join("\n"), /the same numbers/); assert.ok(!shown.join("\n").includes("player1"));
+  w.openCase({ Inquiry: ["KYC"] }, { createdAt: ms("2026-12-29T10:00:05") }); shown.length = 0;
+  await only(w, "mark", { log, question: async () => { await nothing(); return "YES"; } }); assert.match(shown.join("\n"), /CHANGED since the dry run/);
+  assert.equal((await w.hub.switches()).inquiries, true);
+});
+test("--mark-old that stops at any request turns nothing ON; run again and --add gives the same totals, also when a case changed in between", async (t) => {
+  const day = async (stopAt) => {
+    const w = await old(t); await only(w, "import"); let n = 0;
+    const found = w.openCase({ Inquiry: ["TOP P&L"] }, { createdAt: OLD }); w.openCase({ Inquiry: ["Feedback"] }, { createdAt: ms("2026-12-26T11:00:00") }); w.openCase({ Inquiry: ["KYC"], Username: "" }, { createdAt: OLD });
+    w.openCase({ Inquiry: ["Game Tips"], Username: "0123", Brand: "VS" }, { createdAt: ms("2026-12-27T14:05:10") }); w.openCase({ Inquiry: ["KYC"] }, { createdAt: ms("2026-12-29T10:00:05") });
+    await only(w, "check");
+    const counting = { fetcher: async (...args) => { if (++n >= stopAt) throw new TypeError("cable out"); return fetch(...args); } };
+    if (stopAt < Infinity) {
+      await assert.rejects(only(w, "mark", counting), /no answer/); assert.deepEqual([(await w.hub.switches()).inquiries, await w.hubStorage.get("inquiriesReady")], [false, undefined], `request ${stopAt}`);
+    }
+    await say(w, found, "KYC"); // changed before the counting is ON
+    if (stopAt < Infinity) await only(w, "mark"); else await only(w, "mark", counting);
+    await only(w, "add"); await batch(w); await only(w, "add"); await batch(w);
+    return { requests: n, totals: [w.inquiryRow(), w.inquiryRow("0123"), w.sheet.rows().map((row) => row[4]).sort()] };
+  };
+  const whole = await day(Infinity); assert.ok(whole.requests > 7); assert.equal(whole.totals[0]["Total Inquiries"], 8);
+  for (let stopAt = 1; stopAt <= whole.requests; stopAt++) assert.deepEqual((await day(stopAt)).totals, whole.totals, `request ${stopAt}`);
 });
 test("the table and the sheet differ: marking stops, unless the sheet is said to be right", async (t) => {
   const w = await old(t); [...w.tables[T.inquiry].values()][0].fields.KYC = 5; await script(w, "import");

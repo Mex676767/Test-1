@@ -31,10 +31,8 @@ export class ProfileHubObject extends DurableObject {
     });
   }
   switches() { return this.hub.switches(); }
-  // An error loses its fields on the way out of a Durable Object, so a refusal is an answer.
-  setSwitch(input) { return this.hub.setSwitch(input).catch((error) => { if (error?.status === 400) return { refused: error.message }; throw error; }); }
+  goLive(input) { return this.hub.goLive(input); }
   overview() { return this.hub.overview(); }
-  seeded(input) { return this.hub.seeded(input); }
   toppedUp(input) { return this.hub.toppedUp(input); }
   note(line) { return this.hub.note(line); }
   problem(id) { return this.hub.problem(id); }
@@ -49,7 +47,7 @@ export class ProfileHubObject extends DurableObject {
   link(input) { return this.hub.link(input); }
   // Inquiries: saved cases, the report, and the script's steps. A refusal is an answer here too.
   async inquiries(what, ...input) { try { return await this.hub.book[what](...input); } catch (error) { if (error?.status === 400) return { refused: error.message }; throw error; } }
-  inquiriesMarked() { return this.hub.inquiriesMarked(); }
+  inquiriesGoLive(input) { return this.hub.inquiriesGoLive(input); }
   inquiriesAdded(input) { return this.hub.inquiriesAdded(input); }
   inquiryReport(query) { return this.hub.reportOf(query); }
   inquiryDetail(query, how) { return this.hub.detail(query, how); }

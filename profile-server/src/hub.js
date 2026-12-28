@@ -73,30 +73,34 @@ export class ProfileHub {
   }
   async setSwitch({ name, on, by, via = "" }) {
     if (!["read", "write", "inquiries"].includes(name) || typeof on !== "boolean") throw new Error("Unknown switch.");
-    const state = await this.state();
-    if (state[name].on !== on) {
-      if (name === "write" && on && !(await this.storage.get("seeded"))) throw Object.assign(new Error("The old claims are not saved yet. Run the script with --save-old first."), { status: 400 });
-      if (name === "inquiries" && on && !(await this.storage.get("inquiriesReady"))) throw Object.assign(new Error("The old cases are not marked as counted yet. Run the inquiry script with --import and --mark-old first."), { status: 400 });
-      const at = this.now();
+    return this.turn([name], on, { by, via });
+  }
+  // The end of the script's --save-old: every old claim is saved as "already applied". Writing and reading go ON together, with
+  // that fact, in one single write: all of it or nothing.
+  goLive({ claims, by, via = "" }) { return this.turn(["write", "read"], true, { by, via, facts: { seeded: { at: this.now(), claims } } }); }
+  // The end of --mark-old, in the same way.
+  inquiriesGoLive({ by, via = "" }) { return this.turn(["inquiries"], true, { by, via, facts: { inquiriesReady: { at: this.now() } } }); }
+  async turn(names, on, { by, via, facts = {} }) {
+    const state = await this.state(), at = this.now(), changed = names.filter((name) => state[name].on !== on), put = { ...facts };
+    const writeOn = on && changed.includes("write"), inquiriesOn = on && changed.includes("inquiries");
+    if (writeOn && !facts.seeded && !(await this.storage.get("seeded"))) throw Object.assign(new Error("The old claims are not saved yet. Run the script with --save-old first."), { status: 400 });
+    if (inquiriesOn && !facts.inquiriesReady && !(await this.storage.get("inquiriesReady"))) throw Object.assign(new Error("The old cases are not marked as counted yet. Run the inquiry script with --import and --mark-old first."), { status: 400 });
+    if (changed.length) {
       // The first time a switch goes ON, the copy of both tables is made right away.
-      if (on && !(await this.storage.get("counts"))) await this.storage.put("copying", at);
-      const next = { ...state, [name]: { on, by, at }, epoch: state.epoch + (name === "write" && on ? 1 : 0), inquiryEpoch: state.inquiryEpoch + (name === "inquiries" && on ? 1 : 0) };
-      await this.storage.put("switches", next);
-      await this.note({ what: "switch", name, on, by, via });
-      if (name === "write" && on) {
-        // Claims saved while it was OFF are not in the profile yet. The first time: every claim since the totals were filled.
-        const from = (await this.storage.get("catchUp"))?.from ?? (state.write.at || FILLED_AT);
-        await this.storage.put("catchUp", { from, to: at });
-        const players = new Map([...(await this.storage.list({ prefix: "problem:" })).values()].filter((item) => item.kind !== "inquiry").map((item) => [item.player.key, item.player]));
-        for (const player of players.values()) await this.wake(player).catch(() => {});
-      }
-      if (name === "inquiries" && on) {
-        const from = (await this.storage.get("inquiryCatchUp"))?.from ?? (state.inquiries.at || COUNTED_UNTIL);
-        await this.storage.put("inquiryCatchUp", { from, to: at });
-        await this.book.later();
-      }
-      await this.plan();
+      if (on && !(await this.storage.get("counts"))) put.copying = at;
+      put.switches = { ...state, ...Object.fromEntries(changed.map((name) => [name, { on, by, at }])), epoch: state.epoch + (writeOn ? 1 : 0), inquiryEpoch: state.inquiryEpoch + (inquiriesOn ? 1 : 0) };
+      // Claims saved while it was OFF are not in the profile yet. The first time: every claim since the totals were filled.
+      if (writeOn) put.catchUp = { from: (await this.storage.get("catchUp"))?.from ?? (state.write.at || FILLED_AT), to: at };
+      if (inquiriesOn) put.inquiryCatchUp = { from: (await this.storage.get("inquiryCatchUp"))?.from ?? (state.inquiries.at || COUNTED_UNTIL), to: at };
     }
+    if (Object.keys(put).length) await this.storage.put(put);
+    for (const name of changed) await this.note({ what: "switch", name, on, by, via });
+    if (writeOn) {
+      const players = new Map([...(await this.storage.list({ prefix: "problem:" })).values()].filter((item) => item.kind !== "inquiry").map((item) => [item.player.key, item.player]));
+      for (const player of players.values()) await this.wake(player).catch(() => {});
+    }
+    if (inquiriesOn) await this.book.later();
+    await this.plan();
     return this.overview();
   }
 
@@ -104,12 +108,9 @@ export class ProfileHub {
   async report(item) { await this.storage.put(`problem:${item.id}`, item); return true; }
   async clear(id) { await this.storage.delete(`problem:${id}`); }
   async problem(id) { return (await this.storage.get(`problem:${id}`)) || null; }
-  // The script saved every old claim as "already applied". Until then the write switch cannot go ON.
-  async seeded({ claims }) { await this.storage.put("seeded", { at: this.now(), claims }); return {}; }
   // A top-up ran to its end. `epoch`: the write switch was not turned OFF and ON again since it began.
   async toppedUp({ epoch }) { const state = await this.state(); if (state.write.on && state.epoch === epoch) await this.storage.delete("catchUp"); return {}; }
   async inquiriesAdded({ epoch }) { const state = await this.state(); if (state.inquiries.on && state.inquiryEpoch === epoch) await this.storage.delete("inquiryCatchUp"); return {}; }
-  async inquiriesMarked() { await this.storage.put("inquiriesReady", { at: this.now() }); return {}; }
   async overview() {
     const inquiryCatchUp = await this.storage.get("inquiryCatchUp"), inquiries = await this.book.status();
     const [catchUp, seeded, state, problems, log, counts] = await Promise.all([this.storage.get("catchUp"), this.storage.get("seeded"), this.state(), this.storage.list({ prefix: "problem:" }), this.storage.list({ prefix: "log:" }), this.storage.get("counts")]);

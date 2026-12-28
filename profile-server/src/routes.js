@@ -50,11 +50,6 @@ const routes = {
     return {};
   },
   overview: (env) => hubOf(env).overview(),
-  async switch(env, { name, on, by, via }) {
-    const answer = await hubOf(env).setSwitch({ name, on, ...person({ by, via }) });
-    if (answer.refused) throw bad(answer.refused);
-    return answer;
-  },
   // Retry, or "fixed by hand", for one line of the problem list.
   async resolve(env, { id, how, by, via }) {
     if (!["retry", "accept"].includes(how)) throw bad("Unknown action.");
@@ -114,10 +109,11 @@ const routes = {
   inquirynameless: (env, { brand, caseIds }) => asked(hubOf(env).inquiries("nameless", { brand: String(brand || "").slice(0, 20), caseIds: [].concat(caseIds || []).map(caseIdOf) })),
   inquirystatus: (env) => asked(hubOf(env).inquiries("status")),
   inquirytestrow: (env) => asked(hubOf(env).inquiries("testRow")),
-  inquirymarked: (env) => hubOf(env).inquiriesMarked(),
+  inquirygolive: (env, { by, via }) => hubOf(env).inquiriesGoLive(person({ by, via })),
   inquiryadded: (env, { epoch }) => hubOf(env).inquiriesAdded({ epoch }),
   toppedup: (env, { epoch }) => hubOf(env).toppedUp({ epoch }),
-  seeded: (env, { claims }) => hubOf(env).seeded({ claims: Number(claims) || 0 }),
+  // Only this one and `inquirygolive` turn anything ON: the last request of --save-old and of --mark-old. None turns it OFF.
+  golive: (env, { claims, by, via }) => hubOf(env).goLive({ claims: Number(claims) || 0, ...person({ by, via }) }),
   topup: (env, { players }) => each(players, ({ player, reports }) => ledgerOf(env, who(player)).ask("events", { player: who(player), reports: reports.map((report) => ({ ...report, caseId: caseIdOf(report.caseId), topup: true })) })),
 };
 

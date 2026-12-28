@@ -3,6 +3,7 @@
 //   node scripts/profile-topup.mjs               dry run: counts, new rows and problems per brand
 //   node scripts/profile-topup.mjs --save-old    saves every claim from before the start time in the profile Worker as "already
 //                                                applied". The profile tables are not touched. Then Player Profile is turned ON.
+//                                                Only after a dry run of the last 60 minutes, and after you typed YES.
 //   node scripts/profile-topup.mjs --top-up      adds the claims made after the start time (after --save-old). A second run adds nothing.
 //
 // PowerShell: $env:PROFILE_SERVER_URL = "https://..." and $env:PROFILE_SECRET = "..." first. Several Customer Approaching tables:
@@ -10,6 +11,7 @@
 // It prints brands, claim IDs and amounts, never player names or links.
 import { pathToFileURL } from "node:url";
 import { readCaseTables } from "./case-tables.mjs";
+import { goLiveCheck, writeThenTurnOn } from "./go-live-check.mjs";
 import { claimedAt, claimOf, FILLED_AT, linesByCase, pickRow, playerOf, sortClaim, startOfRow, toRm } from "../functions/_lib/player-profile.js";
 
 const CA_TABLE = "tblrvDBbsHjdJ5QX";
@@ -22,10 +24,13 @@ const REASONS = {
   removed: "claimed before the start time, undone after it, and the case row is deleted: check this player by hand (the claim ID is in the Bonus Claim Log)",
 };
 const LISTED = 200;
+const SITES_HEAR_IT_MS = 20_000; // a site keeps the last answer for 15 seconds
 
-export async function topUp({ url, secret, tables = [CA_TABLE], mode = "dry-run", fetcher = fetch, pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = console.log }) {
+export async function topUp({ url, secret, tables = [CA_TABLE], mode = "dry-run", fetcher = fetch, pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = console.log, dryRuns, question, now }) {
   if (!url || String(secret || "").length < 32) throw new Error("Set PROFILE_SERVER_URL and PROFILE_SECRET first.");
   if (!/^https:$|^http:$/.test(new URL(url).protocol) || (new URL(url).protocol === "http:" && !["127.0.0.1", "localhost"].includes(new URL(url).hostname))) throw new Error("PROFILE_SERVER_URL must start with https://");
+  const check = goLiveCheck({ part: "profile", url, tables, dryRuns, question, now, log });
+  const dryRun = mode === "save-old" ? check.dryRun() : null;
   const ask = async (what, body = {}) => {
     for (let attempt = 0; ; attempt++) {
       let response, data;
@@ -136,11 +141,21 @@ export async function topUp({ url, secret, tables = [CA_TABLE], mode = "dry-run"
   const withoutId = lines.filter((line) => !line.caseId).length;
   const result = { mode, table, problems, skipped, twice, leftOut, withoutId, notSaved, toAdd: reports.reduce((sum, item) => sum + item.reports.length, 0), saved: 0, sent: 0 };
 
+  const numbers = [
+    `Together: ${notSaved} old claims to save, ${result.toAdd} claims, edits and undos to add afterwards with --top-up, ${problems.length} not decided`,
+    ...table.map((line) => `${line.Brand}: old claims ${line["Old claims to save"]} (RM${line["Old RM"]}), to add ${line["Claims to add"]} (RM${line["RM to add"]}), edits/undos ${line["Edits/undos"]}, new rows ${line["New rows"]}, not decided ${line.Problems}`),
+  ];
+  if (mode === "dry-run") check.remember(numbers);
   if (mode === "save-old") {
-    await inGroups(seeds, 25, async (part) => { for (const answer of (await ask("seed", { players: part })).answers) result.saved += answer.saved; });
-    await ask("seeded", { claims: all.reduce((sum, item) => sum + Object.values(item.known).filter((known) => known.state === "base").length, 0) + result.saved });
-    // From here on everything is ON for good; there is no button for it on the admin page.
-    for (const name of ["write", "read"]) await ask("switch", { name, on: true, by: "Go-live script", via: "script" });
+    await check.confirm(dryRun, numbers, `This saves ${notSaved} old claims as already applied (the Lark tables do not change) and then turns Player Profile ON for good, on both sites.`);
+    await writeThenTurnOn({
+      isOn: async () => (await ask("switches")).write,
+      write: () => inGroups(seeds, 25, async (part) => { for (const answer of (await ask("seed", { players: part })).answers) result.saved += answer.saved; }),
+      // The last request, and the only one that turns anything ON. There is no button for it on the admin page.
+      turnOn: () => ask("golive", { claims: all.reduce((sum, item) => sum + Object.values(item.known).filter((known) => known.state === "base").length, 0) + result.saved, by: "Go-live script", via: "script" }),
+    });
+    log("Player Profile is ON. Waiting 20 seconds, until both sites know it.");
+    await pause(SITES_HEAR_IT_MS);
   }
   if (mode === "top-up") {
     if (notSaved) throw new Error(`${notSaved} old claims are not saved yet. Run --save-old first, then --top-up again. Nothing was added.`);
