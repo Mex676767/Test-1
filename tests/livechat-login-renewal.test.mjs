@@ -104,7 +104,7 @@ function world(t, { rotate = true, clientSecret = '', giveRefresh = true, switch
       fetch: async (path, init) => { const text = init?.body; const send_ = async () => { if (path === '/agent-login') { const who = w.valid(JSON.parse(text).agentToken); return who ? { ok: true, bound: true, name: who } : { ok: false, loginExpired: true, error: 'expired' }; } return w.site(path, text && JSON.parse(text)); }; const data = await send_(); return { json: async () => data }; },
       CONFIGURED_LIVECHAT_ACCOUNT: 'lc1', logDiagnostic: (m) => w.logs.push(m), escapeHtml: String, updateAgentBadge() { },
       agentLoginPanel: (html) => { tab.panels.push(html); return { querySelector: (sel) => ({ addEventListener: (_e, f) => { tab.handlers[sel] = f; } }) }; },
-      detectDepartment: async () => '', detectQaRole: async () => false, applyBoundAgent: (name, key) => tab.bound.push([name, key]),
+      detectDepartment: async () => '', detectQaRole: async () => false, leaderView: false, applyBoundAgent: (name, key) => tab.bound.push([name, key]),
       applyCustomerServiceAgent() { }, applyQaAgent() { }, pickAgentName: async () => { },
     });
     vm.runInContext(['let agentSigningIn = false; const LOGIN_POPUP_POLL_MS = 5; const LOGIN_POPUP_GRACE_MS = 5;', constLine('LAST_LIVECHAT_ACCOUNT_KEY'), constLine('LIVECHAT_LOGIN_BACKUP'), loginCode,

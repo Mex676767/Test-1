@@ -19,7 +19,7 @@ What agents use it for:
 - **Blast.** A tab that sends one message and an image to many past chats at once from a pasted list of links. It keeps a journal so a reload never sends anything twice, and it closes any chat it had to reopen.
 - **Extras.** Escalation tickets (external ticket system), a knowledge assistant, an admin page for custom bonus rules.
 
-Chat logging to Lark is automatic only while the agent is on the **Retention** tab; any other tab (Blast, Tickets, Knowledge, future ones) pauses it, and a chat closed meanwhile is recorded later by the background sweep.
+Chat logging to Lark is automatic only while the agent is on the **Retention** tab; any other tab (Blast, Tickets, Knowledge, future ones) pauses it, and a chat closed meanwhile is recorded later by the background sweep. One exception: a **Leader** (Role in Livechat App Agent Logins) works like any agent and also has the QA tab, and their own chats are logged on the QA tab too. QA and Leader are checked in one place, `functions/_lib/agent-role.js`.
 
 ## How it is built
 - **Widget:** plain HTML / JavaScript / CSS. Main code `app.js`; Blast in `blast/`; `deployment-refresh.js` only shows a "new version available" notice (agents click ⟳ to update).

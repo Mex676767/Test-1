@@ -10,7 +10,7 @@ function pauseContext() {
   const consts = app.match(/const LOGGING_TABS = [^\n]*/)[0];
   const fn = app.match(/function isLoggingPaused\(\)[^\n]*/)[0];
   const context = vm.createContext({});
-  vm.runInContext(`let activeMainTab = 'customer'; let blastRunInProgress = false; let blastLoggingLock = false; ${consts} ${fn}`, context);
+  vm.runInContext(`let activeMainTab = 'customer'; let blastRunInProgress = false; let blastLoggingLock = false; let leaderView = false; ${consts} ${fn}`, context);
   return { paused: () => vm.runInContext('isLoggingPaused()', context), set: (code) => vm.runInContext(code, context) };
 }
 
@@ -23,6 +23,18 @@ test('logging is on for the Retention tab only', () => {
   }
   c.set(`activeMainTab = 'customer'`);
   assert.equal(c.paused(), false, 'back on Retention it resumes by itself');
+});
+
+test('a Leader on the QA tab: their own chats are still logged; every other tab and a running Blast still pause', () => {
+  const c = pauseContext();
+  c.set(`activeMainTab = 'unknownChats'`);
+  assert.equal(c.paused(), true, 'QA: as before');
+  c.set('leaderView = true');
+  assert.equal(c.paused(), false, 'Leader');
+  c.set('blastRunInProgress = true');
+  assert.equal(c.paused(), true);
+  c.set('blastRunInProgress = false');
+  for (const tab of ['blast', 'tickets', 'knowledge']) { c.set(`activeMainTab = '${tab}'`); assert.equal(c.paused(), true, tab); }
 });
 
 test('an active Blast pauses logging even if the agent is looking at Retention', () => {

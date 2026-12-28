@@ -47,7 +47,7 @@ async function resumeLogin() {
   const tokens = ["lc1", "lc2"].map((account) => [account, storedToken(account)]).filter(([, token]) => token);
   if (!tokens.length) { loginProblem = "Sign in with LiveChat in Settings (⚙) first."; return showChat(chatThread); }
   for (const [account, token] of tokens) {
-    try { await acceptLogin({ account, token }); return; } catch (error) { loginProblem = error.status === 403 ? "This LiveChat login is not marked QA." : error.message; }
+    try { await acceptLogin({ account, token }); return; } catch (error) { loginProblem = error.status === 403 ? "This LiveChat login is not marked QA or Leader." : error.message; }
   }
   showChat(chatThread);
 }

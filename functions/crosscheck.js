@@ -3,6 +3,7 @@ import { chatExclusion, exclusionItem, EXCLUSION_PREFIX } from "./_lib/exclusion
 import { LIVECHAT_ACCOUNTS } from "./_lib/livechat.js";
 import { identifyAgent } from "./_lib/livechat-identity.js";
 import { searchPage, searchRecords, searchAllRecords, createRecord, toDisplay, TABLE_CUSTOMER_APPROACHING, TABLE_UNRECORDED, TABLE_AGENT_LOGINS } from "./_lib/lark.js";
+import { canUseQaTab, readRoles } from "./_lib/agent-role.js";
 import { CA, CA_SUMMARY_FIELDS, linkUrl, parseChatLink, summarizeRow } from "./_lib/ca-row.js";
 import { agentWroteIn } from "./livechat-agent-wrote.js";
 import { findLastUsername } from "./lark-last-username.js";
@@ -18,7 +19,6 @@ function sameKey(a, b) {
   return diff === 0;
 }
 
-const ROLE_QA = /(^|[\s,;/|])qa($|[\s,;/|])/i;
 const QA_CACHE_MS = 5 * 60_000;
 const qaCache = new Map();
 export function resetQaCache() { qaCache.clear(); }
@@ -36,19 +36,7 @@ export async function checkQaLogin(env, accountKey, token) {
     if (!who.ok) {
       result = { ok: false, error: who.error };
     } else {
-      const identities = new Set(who.identities);
-      let qa = false;
-      let pageToken = "";
-      do {
-        const page = await searchPage(TABLE_AGENT_LOGINS, [], { pageSize: 500, pageToken });
-        for (const item of page.items) {
-          const fields = item.fields || {};
-          if (!ROLE_QA.test(clean(toDisplay(fields["Role"])))) continue;
-          if (identities.has(clean(toDisplay(fields["Livechat Email"])).toLowerCase()) || identities.has(clean(toDisplay(fields["LiveChat Login"])).toLowerCase())) qa = true;
-        }
-        pageToken = page.next;
-      } while (pageToken && !qa);
-      result = { ok: true, qa };
+      result = { ok: true, ...(await readRoles(accountKey, who)) };
     }
   }
   if (qaCache.size > 200) qaCache.clear();
@@ -128,10 +116,10 @@ export async function handler(event) {
       if (!token) return reply(401, { ok: false, error: "Sign in with LiveChat (or send the scan key)." });
       const check = await checkQaLogin(event.env, clean(event.headers?.["x-livechat-account"]).toLowerCase(), token);
       if (!check.ok) return reply(401, { ok: false, loginExpired: true, error: check.error });
-      if (!check.qa) return reply(403, { ok: false, error: "This LiveChat login is not marked QA in the tracker." });
+      if (!canUseQaTab(check)) return reply(403, { ok: false, error: "This LiveChat login is not marked QA or Leader in the tracker." });
     }
     const body = JSON.parse(event.body || "{}");
-    if (!isAdmin && (body.step === "existing" || body.step === "write")) return reply(403, { ok: false, error: "QA can only read." });
+    if (!isAdmin && (body.step === "existing" || body.step === "write")) return reply(403, { ok: false, error: "QA and Leaders can only read." });
 
     if (body.step === "recorded") {
       const fromMs = Number(body.fromMs) || 0;

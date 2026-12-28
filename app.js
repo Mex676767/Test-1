@@ -79,6 +79,8 @@ window.fetch = function trainingAwareFetch(input, init) {
 const QA_VIEW_LIVE = new URLSearchParams(location.search).get("qaView") !== "0";
 const QA_VIEW_ALSO_KNOWLEDGE = true;
 let qaView = !IS_EMBEDDED_APP && new URLSearchParams(location.search).get("department") === "qa";
+// Role = Leader: an ordinary agent in everything, plus the QA tab. Their own chats are logged on the QA tab too.
+let leaderView = false;
 
 const root = document.documentElement;
 const themeToggle = document.getElementById("themeToggle");
@@ -130,7 +132,7 @@ function saveBlastMessages(messages) {
 const LOGGING_TABS = new Set(["customer"]);
 let blastLoggingLock = false;
 let blastRunInProgress = false;
-function isLoggingPaused() { return blastRunInProgress || blastLoggingLock || !LOGGING_TABS.has(activeMainTab); }
+function isLoggingPaused() { return blastRunInProgress || blastLoggingLock || !(LOGGING_TABS.has(activeMainTab) || (activeMainTab === "unknownChats" && leaderView)); }
 try { localStorage.removeItem("rc-logging-paused"); localStorage.removeItem("rc-blast-logging-previous"); } catch (_) {}
 
 async function fetchAgentOptions({ fresh = false } = {}) {
@@ -274,7 +276,7 @@ function openSettingsPanel() {
       </div>
       ${customerService ? `<div class="settings-card"><div class="settings-section-title"><span class="settings-section-icon">${SETTINGS_ICONS.user}</span><span>Account</span></div><div class="settings-identity"><span class="settings-avatar">${escapeHtml(accountInitial)}</span><div class="settings-identity-text"><strong>${selectedAgent ? escapeHtml(selectedAgent) : "No agent name yet"}</strong><span class="settings-role">${accountRole}</span></div></div><div class="settings-chips" aria-label="Tabs available to you">${accountTabs.map((tab) => `<span>${tab}</span>`).join("")}</div><p class="settings-hint">${qaView ? (selectedAgent ? "Signed in with LiveChat as QA. Chats you take on Retention are recorded under this name." : "Signed in with LiveChat as QA. To record chats you cover on Retention you need an agent name: choose it with the button below.") : "Signed in with LiveChat as Customer Service."}</p>${qaView && !selectedAgent ? `<button type="button" class="secondary-btn" id="settingsQaName">Choose my agent name</button>` : ""}${AGENT_LOGIN_LIVE ? `<button type="button" class="secondary-btn settings-signout" id="settingsSignOut">Sign out of LiveChat</button>` : ""}</div>` : `
       <div class="settings-card">
-        <div class="settings-section-title"><span class="settings-section-icon">${SETTINGS_ICONS.user}</span><span>Agent</span>${AGENT_LOGIN_LIVE && agentLocked ? `<span class="settings-role settings-role-end">Retention</span>` : ""}</div>${AGENT_LOGIN_LIVE && agentLocked ? `<div class="settings-chips" aria-label="Tabs available to you">${(BLAST_LIVE ? ["Retention", "Blast"] : ["Retention"]).map((tab) => `<span>${tab}</span>`).join("")}</div>` : ""}
+        <div class="settings-section-title"><span class="settings-section-icon">${SETTINGS_ICONS.user}</span><span>Agent</span>${AGENT_LOGIN_LIVE && agentLocked ? `<span class="settings-role settings-role-end">${leaderView ? "Leader" : "Retention"}</span>` : ""}</div>${AGENT_LOGIN_LIVE && agentLocked ? `<div class="settings-chips" aria-label="Tabs available to you">${["Retention", ...(BLAST_LIVE ? ["Blast"] : []), ...(leaderView ? ["QA"] : [])].map((tab) => `<span>${tab}</span>`).join("")}</div>` : ""}
         <p class="settings-hint">${AGENT_LOGIN_LIVE ? (agentLocked ? "Your name comes from your LiveChat login and can't be changed here." : "Your name comes from your LiveChat login. It appears here as soon as the sign-in finishes.") : "Choose the name recorded on every submitted case."}</p>
         ${AGENT_LOGIN_LIVE
           ? `<div class="input settings-text" id="agentLockedName"${agentLocked ? ` data-initial="${escapeHtml(accountInitial)}"` : ""}>${agentLocked ? escapeHtml(selectedAgent) : "Signing in with LiveChat…"}</div>${agentLocked ? `<button type="button" class="secondary-btn settings-signout" id="settingsSignOut">Sign out of LiveChat</button>` : ""}`
@@ -1070,7 +1072,7 @@ async function signOutLiveChat() {
   if (!confirm("Sign out of LiveChat in this widget? Nothing can be recorded until you sign in again.")) return;
   for (const accountKey of ["lc1", "lc2"]) { endLiveChatRenewal(accountKey); forgetLiveChatLogin(accountKey); }
   try { localStorage.removeItem(AGENT_KEY); } catch (_) { }
-  if (qaView && IS_EMBEDDED_APP) { qaView = false; syncMainTabs(); }
+  if ((qaView || leaderView) && IS_EMBEDDED_APP) { qaView = false; leaderView = false; syncMainTabs(); }
   selectedAgent = "";
   agentLocked = false;
   staleRecords = [];
@@ -1131,6 +1133,7 @@ function applyCustomerServiceAgent(accountKey) {
   logDiagnostic("Signed in with LiveChat as Customer Service (Tickets and Knowledge).", "success");
 }
 
+// true = QA, "leader" = Leader (also for somebody marked both), false = neither.
 async function detectQaRole(accountKey, token) {
   if (!QA_VIEW_LIVE || !IS_EMBEDDED_APP) return false;
   try {
@@ -1141,7 +1144,7 @@ async function detectQaRole(accountKey, token) {
       ...(typeof AbortSignal !== "undefined" && AbortSignal.timeout ? { signal: AbortSignal.timeout(8_000) } : {}),
     });
     const data = await response.json();
-    return Boolean(data.ok && data.qa);
+    return data.ok && data.leader ? "leader" : Boolean(data.ok && data.qa);
   } catch (_) { return false; }
 }
 
@@ -1170,7 +1173,7 @@ async function chooseQaAgentName() {
 
 let qaOpenChat = "";
 function postQaChat() {
-  if (!qaView) return;
+  if (!qaView && !leaderView) return;
   try { document.querySelector("#unknownChatsView iframe")?.contentWindow?.postMessage({ source: "ca-qa-chat", threadId: qaOpenChat }, location.origin); } catch (_) { }
 }
 function reportQaChat(profile) {
@@ -1219,7 +1222,9 @@ async function requireAgentLogin(accountKey = "") {
       const qaCheck = detectQaRole(key, tokens[key]);
       let data;
       try { data = await postAgentLogin(key, tokens[key]); } catch (_) { failure = "Couldn't reach the server — check your connection."; hiccup = true; continue; }
-      if (await qaCheck) {
+      const role = await qaCheck;
+      if (leaderView !== (role === "leader")) { leaderView = !leaderView; syncMainTabs(); }
+      if (role === true) {
         if (data.ok && data.bound) applyBoundAgent(data.name, key);
         else if (data.ok) await pickAgentName(key, tokens[key], Array.isArray(data.available) ? data.available : [], { skippable: true });
         applyQaAgent(key);
@@ -1678,7 +1683,7 @@ function syncMainTabs() {
   if (qaView) Object.assign(available, { customer: true, blast: BLAST_LIVE, tickets: ESCALATION_TICKET_ENABLED, knowledge: QA_VIEW_ALSO_KNOWLEDGE });
   const { tickets: ticketsAvailable, blast: blastAvailable, knowledge: knowledgeAvailable } = available;
   if (blastRunInProgress && blastAvailable) activeMainTab = "blast";
-  const unknownChatsAvailable = previewMode || qaView;
+  const unknownChatsAvailable = previewMode || qaView || leaderView;
   if (!available[activeMainTab] && !(activeMainTab === "unknownChats" && unknownChatsAvailable)) {
     activeMainTab = qaView ? "unknownChats" : ticketsAvailable ? "tickets" : knowledgeAvailable ? "knowledge" : available.customer ? "customer" : "blast";
   }
