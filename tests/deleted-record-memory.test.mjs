@@ -122,6 +122,34 @@ test('it stays hidden only for a real reason: completed here a moment ago, writt
   assert.equal(staleList({ stale: lark, local: { caRecordId: 'rec1', chatOpen: true } }), '');
 });
 
+test('an empty row of an ended chat shows although this browser still thinks the chat is open (28 December 2026: a follow-up opened a newer chat)', () => {
+  const ended = [{ ...lark[0], chatEnded: true }];
+  const open = { caRecordId: 'rec1', chatOpen: true, inquiry: [], status: '', username: 'u', brand: 'EZ' };
+  assert.equal(staleList({ stale: ended, local: open }), 'rec1');
+  for (const reason of [{ isUnknown: true }, { attentionIgnored: true }, { notVipResult: true, generalSupportIdentity: { username: 'u', brand: 'EZ' } }, { logged: true, inquiry: ['PG Maintenance'], status: 'Unsolved' }]) {
+    assert.equal(staleList({ stale: ended, local: { ...open, ...reason } }), '', JSON.stringify(reason));
+  }
+});
+
+test('the widget takes "this chat has ended" over a newer open chat of the customer, after the usual two checks', async () => {
+  const run = async (answer) => {
+    let recorded = 0;
+    const clock = { now: 1_000_000 };
+    const context = vm.createContext({
+      Date: { now: () => clock.now }, JSON, state: { T1: { chatOpen: true, chatUrl: 'https://my.livechatinc.com/chats/C1/T1', liveChatAccount: 'lc1' } }, activeChats: [], chatStatusPausedUntil: 0,
+      CHAT_STATUS_POLL_MS: 5000, CLOSE_STATUS_CONFIRMATIONS: 2, firstCheckLoggedFor: new Set(), errorLoggedFor: new Set(), rawStatusDebugLoggedFor: new Set(), closeStatusEvidenceByChat: new Map(),
+      fetch: async () => Response.json({ ok: true, isTelegram: null, chatUrl: 'https://my.livechatinc.com/chats/C1/T1', ...answer }),
+      setCurrentLiveChatAccount() {}, saveLinkToRecord() {}, checkLastUsername() {}, logDiagnostic() {}, renderChats() {}, stopChatStatusPolling() {}, renderNeedsAttentionPanel() {}, submitRecord: async () => { recorded += 1; },
+    });
+    vm.runInContext(fn('checkChatStatus'), context);
+    const open = [];
+    for (let i = 0; i < 2; i += 1) { await context.checkChatStatus('T1'); open.push(context.state.T1.chatOpen); clock.now += 15_000; }
+    return [open, recorded];
+  };
+  assert.deepEqual(await run({ isActive: true, threadEnded: true }), [[true, false], 1]);
+  assert.deepEqual(await run({ isActive: true }), [[true, true], 0], 'an open chat stays open');
+});
+
 test('Non-VVIP and Unknown chats are not listed; an empty row is, also when its chat is logged under another row', () => {
   const closed = { caRecordId: 'rec1', chatOpen: false, username: 'u', brand: 'EZ' };
   assert.equal(staleList({ stale: lark, local: closed }), 'rec1');

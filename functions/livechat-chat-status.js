@@ -95,11 +95,15 @@ export async function handler(event) {
           const data = await getChatFor(pat, body.realChatId);
           if (!data || !data.thread) continue;
           const chatUrl = `https://my.livechatinc.com/chats/${body.realChatId}/${threadId}`;
+          // LiveChat answers with the customer's newest thread. Another one than asked for: the asked one has ended, however
+          // open the new one is (a follow-up, a customer who came back). isActive stays the chat's own, for Blast.
+          const threadEnded = !!data.thread.id && String(data.thread.id) !== String(threadId) && String(threadId) !== String(body.realChatId);
           return {
             statusCode: 200,
             body: JSON.stringify({
               ok: true,
               isActive: typeof data.thread.active === "boolean" ? data.thread.active : null,
+              ...(threadEnded ? { threadEnded } : {}),
               isTelegram: detectTelegram(data.users, data.properties, data.thread.properties),
               chatId: body.realChatId,
               threadId,

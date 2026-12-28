@@ -2600,6 +2600,8 @@ async function checkChatStatus(chatId) {
     });
     const data = await res.json();
     if (!data.ok) return;
+    // A newer chat with this customer is open; the one this case belongs to has ended.
+    if (data.threadEnded) data.isActive = false;
     if (data.limited) chatStatusPausedUntil = Date.now() + CHAT_STATUS_LIMITED_PAUSE_MS;
     if (data.accountKey) setCurrentLiveChatAccount(data.accountKey, chatId);
 
@@ -10253,7 +10255,8 @@ function getStaleLarkRecords() {
       if (noLogNeeded(local)) return false;
       if (local.attentionIgnored) return false;
       if (local.logged && (local.inquiry || []).length && local.status) return false;
-      return local.chatOpen === false;
+      // Asked of LiveChat for exactly this chat, so it counts more than what this browser last saw.
+      return local.chatOpen === false || !!r.chatEnded;
     })
     .map((r) => {
       const local = localByRecord.get(r.recordId);
