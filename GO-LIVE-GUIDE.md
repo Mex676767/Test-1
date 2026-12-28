@@ -1,6 +1,6 @@
 # Go-live guide: Player Profile (Part 1) and Player Inquiry (Part 2)
 
-Run the commands in PowerShell, one at a time. Nothing is on until you run the go-live scripts. They turn each part ON by themselves, and it stays ON; there are no ON/OFF buttons. Do Part 1 first. Do Part 2 when Part 1 has worked well.
+Run the commands in PowerShell, one at a time. Nothing is on until you run the go-live scripts. They turn each part ON by themselves, and it stays ON; there are no ON/OFF buttons. Both of these scripts need a dry run of the last 60 minutes, show its numbers again, and wait until you type YES. Do Part 1 first. Do Part 2 when Part 1 has worked well.
 
 **Before you start**
 - Choose a quiet time.
@@ -57,13 +57,16 @@ In Cloudflare, on **both** sites (test-1 and live-chat-widget.96ghq.com), add th
 | `LARK_TABLE_PROFILE_TC` | `tblO1cEAauDvqN6q` |
 | `LARK_TABLE_PROFILE_ZYRA` | `tbll61ZM9rgj2QoA` |
 
-Then tell Claude to merge Part 1. The sites deploy.
-**You should see:** nothing changes for agents. The admin page has a section "Player Profile" that says "Not live yet".
+Then tell Claude that steps 1 to 3 are done on both sites. Claude merges Part 1 into `main`, and the sites deploy.
+**You should see:** agents get the "New version available" notice once, and then work as before. People with the role Leader also get the QA tab. The admin page has a section "Player Profile" that says "Not live yet". **Check this on both sites.** If the second site still shows the old version, deploy it by hand.
 **If it is wrong:** "server is not set up yet" means a setting is missing, or the site was not deployed after you added it.
 
 ### 4. Dry run
 ```powershell
 cd "C:\Users\Mexha\Documents\ChatGPT\Livechat App"
+```
+```powershell
+git switch feat/player-profile
 ```
 ```powershell
 $env:PROFILE_SERVER_URL = Read-Host "Worker address"
@@ -78,15 +81,19 @@ $env:CA_TABLES = "tblNEW,tblrvDBbsHjdJ5QX"
 ```powershell
 node scripts/profile-topup.mjs
 ```
-**You should see:** "DRY RUN: nothing was written", a table per brand, and a list of claims that are not decided.
+**You should see:** "DRY RUN: nothing was written", a table per brand, a list of claims that are not decided, and "This dry run is good for 60 minutes, until (time)".
 **If it is wrong:** "LEFT OUT: ... is a copy" means that table is a backup copy and cannot be used. Take it out of `CA_TABLES`. Any other stop: send the text to Claude (it has no player names).
 
 ### 5. Save the old claims (this turns Player Profile ON)
 ```powershell
 node scripts/profile-topup.mjs --save-old
 ```
-**You should see:** "Saved as already applied: (number)" and "Player Profile is ON now". From now on new claims are written to the profile. Go straight on to step 6.
-**If it is wrong:** when it stops with an error, nothing is ON yet. Run the same command again; nothing counts twice.
+It reads everything again and changes nothing yet. Then it shows the numbers of your dry run, and the new numbers if something changed. Compare them. Type `YES` in capital letters to go on. Any other answer stops it, and nothing is written.
+**You should see:** "Player Profile is ON. Waiting 20 seconds", and then "Saved as already applied: (number)". From now on new claims are written to the profile. Go straight on to step 6.
+**If it is wrong:**
+- "There was no dry run in the last 60 minutes": do step 4 again.
+- "Stopped halfway. Nothing was turned ON": run the same command again. Nothing counts twice.
+- "it is not certain if it is ON": the internet connection was lost at the last moment. Run the same command again.
 
 ### 6. Add the claims made since 28/12
 ```powershell
@@ -151,15 +158,16 @@ node scripts/inquiry-import.mjs --test-row
 ```powershell
 node scripts/inquiry-import.mjs
 ```
-**You should see:** "DRY RUN: nothing was written", how many cases are already in the old data, which older cases are missing there, and how many inquiries will be added.
+**You should see:** "DRY RUN: nothing was written", how many cases are already in the old data, which older cases are missing there, and how many inquiries will be added, and "This dry run is good for 60 minutes, until (time)".
 **If it is wrong:** if hundreds of cases are "NOT in the old data", stop and ask Claude first.
 
 ### 6. Mark the old cases (this turns the counting ON)
 ```powershell
 node scripts/inquiry-import.mjs --mark-old
 ```
+It reads everything again and changes nothing yet. Then it shows the numbers of your dry run, and the new numbers if something changed. Type `YES` in capital letters to go on. Any other answer stops it, and nothing is written.
 **You should see:** "The old cases are marked" and "Inquiries are saved from now on". Go straight on to step 7.
-**If it is wrong:** "are not the same" means a player's row in Player Inquiry differs from the sheet. Correct that row, or, if the sheet is right:
+**If it is wrong:** "There was no dry run in the last 60 minutes": do step 5 again. "Stopped halfway. Nothing was turned ON": run the same command again; nothing counts twice. "are not the same" means a player's row in Player Inquiry differs from the sheet. Correct that row, or, if the sheet is right:
 ```powershell
 node scripts/inquiry-import.mjs --mark-old --sheet-is-right
 ```

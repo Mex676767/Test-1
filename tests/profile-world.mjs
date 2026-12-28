@@ -123,7 +123,7 @@ export async function world(t, { write = true, read = false, seeded = true, serv
     objects.set(key, { ledger, storage });
     return ledger;
   };
-  const hubStub = new Proxy({}, { get: (_, name) => (name === "setSwitch" ? (input) => w.hub.setSwitch(input).catch((error) => { if (error.status === 400) return { refused: error.message }; throw error; }) : (...args) => w.hub[name](...args)) });
+  const hubStub = new Proxy({}, { get: (_, name) => (...args) => w.hub[name](...args) });
   Object.assign(workerEnv, { PROFILE_HUB: { idFromName: (n) => n, get: () => hubStub }, PROFILE_PLAYER: { idFromName: (n) => n, get: (key) => ({ ask: async (what, input) => structuredClone(await ledgerFor(key)[what](input)) }) } });
 
   w.livechat = null;
@@ -131,6 +131,7 @@ export async function world(t, { write = true, read = false, seeded = true, serv
     url = String(url);
     if (url.startsWith(SERVER)) {
       if (w.serverDown) throw new TypeError("fetch failed");
+      if (w.serverHangs) return new Promise((_, reject) => options.signal.addEventListener("abort", () => reject(options.signal.reason)));
       w.sent.push({ what: url.slice(SERVER.length + 1), body: JSON.parse(options.body || "{}") });
       return handleRequest(new Request(url, options), workerEnv);
     }

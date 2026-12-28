@@ -200,9 +200,9 @@ Worker **rtn-player-profile** (`profile-server/`): one Durable Object per player
 **Go live, in this order**
 0. No need to wait for the correction of Balance SW of SPIN321, RM68 and ONG66 (29/12/2026): the app reads Current SW and Total Claim from Lark at every claim. Wait until old rows are no longer being deleted from Customer Approaching.
 1. Deploy the Worker: `cd profile-server`, then `npx wrangler deploy`; set the secrets; `<address>/health` answers `{"ok":true}`.
-2. Set the site settings on both sites and deploy the site. Nothing is ON yet: nothing changes for agents.
+2. Set the site settings on both sites and deploy the site. Nothing is ON yet: a save or lookup only asks the Worker if it is ON (kept 15 seconds; a Worker that does not answer holds up one request in 15 seconds, by 2 seconds at most) and then does what it did before.
 3. Dry run: `node scripts/profile-topup.mjs` (first set `PROFILE_SERVER_URL` and `PROFILE_SECRET`, and `CA_TABLES` when there is more than one Customer Approaching table, the one in use first. A case that is also in a backup copy is used once; a copy whose rows were all made at the same moment is left out). Look at the undecided claims it lists.
-4. Off-peak: `node scripts/profile-topup.mjs --save-old`. It turns reading and writing ON at its end.
+4. Off-peak: `node scripts/profile-topup.mjs --save-old`. It refuses without a dry run of the last 60 minutes, shows the numbers of that dry run and asks to type YES. Its very last request (`golive`, one write in the hub) turns reading and writing ON together. When it stops earlier nothing is ON, and it can be run again.
 5. `node scripts/profile-topup.mjs --top-up`. Wait 5 minutes and do a dry run again: "Claims to add" must be 0. Solve what is on the problem list.
 
 **Emergency stop:** remove `PROFILE_SERVER_URL` from both sites and redeploy. Afterwards put it back, redeploy and run `--top-up`: it catches up claims, edits and undos from that time and counts nothing twice.

@@ -27,10 +27,8 @@ export class ProfileHubObject extends DurableObject {
     this.hub = new ProfileHub({ storage: ctx.storage, lark: profileLark(env), wake: (player) => ledgerOf(env, player).ask("run") });
   }
   switches() { return this.hub.switches(); }
-  // An error loses its fields on the way out of a Durable Object, so a refusal is an answer.
-  setSwitch(input) { return this.hub.setSwitch(input).catch((error) => { if (error?.status === 400) return { refused: error.message }; throw error; }); }
+  goLive(input) { return this.hub.goLive(input); }
   overview() { return this.hub.overview(); }
-  seeded(input) { return this.hub.seeded(input); }
   toppedUp(input) { return this.hub.toppedUp(input); }
   note(line) { return this.hub.note(line); }
   problem(id) { return this.hub.problem(id); }

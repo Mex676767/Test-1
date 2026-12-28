@@ -34,16 +34,16 @@ try {
   await check((await post("overview", {}, "wrong")).status === 401, "a wrong secret must be refused");
   const start = await post("switches");
   await check(start.ok && start.read === false && start.write === false, `the switches must start OFF: ${JSON.stringify(start)}`);
-  const early = await post("switch", { name: "write", on: true, by: "smoke" });
-  await check(early.status === 400 && /old claims/.test(early.error), `write ON before the old claims were saved: ${JSON.stringify(early)}`);
+  for (const what of ["switch", "seeded"]) await check((await post(what, { name: "write", on: true })).status === 404, `${what}: only "golive" may turn anything ON`);
   const player = { username: "smokeplayer", brand: "RM" }, old = "recSmokeOld1";
   const seeded = await post("seed", { players: [{ player, claims: [{ caseId: old, cents: 1800, counter: "Grace Period", at: 1 }] }] });
   await check(seeded.answers?.[0].saved === 1, `seed: ${JSON.stringify(seeded)}`);
   const known = await post("known", { players: [{ player, caseIds: [old] }] });
   await check(known.answers?.[0][old]?.state === "base" && known.answers[0][old].cents === 1800, `known: ${JSON.stringify(known)}`);
-  await post("seeded", { claims: 1 });
-  const on = await post("switch", { name: "write", on: true, by: "smoke" });
-  await check(on.switches?.write.on === true && on.log?.[0].by === "smoke", `write ON: ${JSON.stringify(on)}`);
+  await check((await post("switches")).write === false, "saving old claims must not turn anything ON");
+  await check((await post("players")).off === true, "not live: no players are sent");
+  const on = await post("golive", { claims: 1, by: "smoke" });
+  await check(on.switches?.write.on === true && on.switches.read.on === true && on.seeded?.claims === 1 && on.log?.length === 2 && on.log[0].by === "smoke", `go live: ${JSON.stringify(on)}`);
   // Without Lark keys the change cannot be written: it must be kept and wait, and the caller must not notice.
   const now = Date.now();
   const claim = await post("claim", { player, was: player, caseId: "recSmokeNew1", before: null, after: { cents: 500, counter: "TOP LTV" }, at: now, from: now, until: now });
@@ -53,12 +53,9 @@ try {
   await check(kept.answers?.[0].recSmokeNew1?.pending === true, `the change must be kept: ${JSON.stringify(kept)}`);
   await check((await post("claim", { player: { username: "x", brand: "AS" }, was: null, caseId: "recSmokeNew2", after: null })).ok === true, "a brand without a table is skipped");
   // The player table runs on the object's own SQL database; a lookup puts a row into it.
-  await check((await post("players")).off === true, "read switch OFF must send no players");
-  await post("switch", { name: "read", on: true, by: "smoke", via: "test" });
   await post("looked", { player, row: { recordId: "recSmokeRow1", createdAt: 1, fields: { Username: "smokeplayer", Brand: "RM", Name: "Smoke", "Total Claim": -18, "Current SW": 100, "Total Bonuses Claimed": 2 } } });
   const list = await post("players", { q: "SMOKE", brand: "RM", sort: "balance", down: true });
   await check(list.total === 1 && list.rows[0].balance === 82 && list.rows[0].claims === 2, `players: ${JSON.stringify(list)}`);
   await check((await post("player", { id: "recSmokeRow1" })).player?.wallet.total === -18, "one player");
-  await check((await post("switch", { name: "write", on: false, by: "smoke" })).switches?.write.on === false, "write OFF");
   await finish(0, "profile server smoke ok: secret, switches, old claims and a waiting change and the player table in the real runtime");
 } catch (error) { await finish(1, error.stack || error.message); }

@@ -49,11 +49,6 @@ const routes = {
     return {};
   },
   overview: (env) => hubOf(env).overview(),
-  async switch(env, { name, on, by, via }) {
-    const answer = await hubOf(env).setSwitch({ name, on, ...person({ by, via }) });
-    if (answer.refused) throw bad(answer.refused);
-    return answer;
-  },
   // Retry, or "fixed by hand", for one line of the problem list.
   async resolve(env, { id, how, by, via }) {
     if (!["retry", "accept"].includes(how)) throw bad("Unknown action.");
@@ -89,7 +84,8 @@ const routes = {
   known: (env, { players }) => each(players, async ({ player, caseIds }) => ledgerOf(env, who(player)).ask("known", { caseIds: caseIds.map(caseIdOf) })),
   seed: (env, { players }) => each(players, ({ player, claims }) => ledgerOf(env, who(player)).ask("seed", { player: who(player), claims: claims.map((claim) => ({ ...claim, caseId: caseIdOf(claim.caseId) })) })),
   toppedup: (env, { epoch }) => hubOf(env).toppedUp({ epoch }),
-  seeded: (env, { claims }) => hubOf(env).seeded({ claims: Number(claims) || 0 }),
+  // The only request that turns anything ON, and the last one of --save-old. There is none that turns it OFF.
+  golive: (env, { claims, by, via }) => hubOf(env).goLive({ claims: Number(claims) || 0, ...person({ by, via }) }),
   topup: (env, { players }) => each(players, ({ player, reports }) => ledgerOf(env, who(player)).ask("events", { player: who(player), reports: reports.map((report) => ({ ...report, caseId: caseIdOf(report.caseId), topup: true })) })),
 };
 
