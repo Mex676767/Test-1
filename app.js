@@ -7236,6 +7236,24 @@ globalThis.PgLive = globalThis.PgFeatures && document.getElementById("pgBanner")
   return live;
 })() : null;
 
+// Puts the inquiry and status a PG ticket stands for on its case, as if the agent had picked them.
+function fillCase(chatId, wanted) {
+  if (!wanted?.changed) return "";
+  const s = state[chatId];
+  s.inquiry = [...wanted.inquiry];
+  s.status = wanted.status;
+  logCaseOrigin(chatId, "inquiry and status filled in by the PG ticket");
+  const card = chatListEl.querySelector(`.chat-card[data-chat-id="${chatId}"]`);
+  if (card?.querySelector(".inquiry-chips")) {
+    refreshInquiryChips(card, chatId);
+    card.querySelector(".inquiry-dropdown").innerHTML = renderInquiryDropdown(chatId, "");
+    refreshStatusChip(card, chatId);
+    card.querySelector(".status-dropdown").innerHTML = renderStatusDropdown(chatId, "");
+  }
+  saveState();
+  return ` Case set to ${s.inquiry.join(" + ")}, ${s.status}.`;
+}
+
 // Everything about the player is taken now: opening another chat while the popup is open does not change this ticket.
 async function openPgTicket(chatId, button) {
   if (quickTicketPopup || quickTicketOpening) return;
@@ -7248,6 +7266,13 @@ async function openPgTicket(chatId, button) {
   const ticketEmail = s.escalation.ticketEmail || storedTicketEmail(account);
   const training = !!s.training;
   const amount = s.escalation.amount;
+  // The case this ticket belongs to, unless the chat has moved on to another player or case meanwhile.
+  const caseId = s.caRecordId || "";
+  const itsCase = () => {
+    const now = state[chatId];
+    return now && !now.lookupReadOnly && !now.followUpRef && !now.training && now.username === player.memberId && (now.caRecordId || "") === caseId ? now : null;
+  };
+  const caseWith = (kind) => { const now = itsCase(); return now ? PgFeatures.caseAfterTicket({ kind, inquiry: now.inquiry, status: now.status }) : null; };
   let popup;
   try {
     if (button) { button.disabled = true; button.textContent = "Opening…"; }
@@ -7279,7 +7304,7 @@ async function openPgTicket(chatId, button) {
         const same = (value) => String(value ?? "").trim().toLowerCase() === transactionId.toLowerCase();
         return (data.tickets || []).filter((ticket) => same(ticket.fields?.[key])).map((ticket) => ticket.ref);
       },
-      create: async ({ values, files, ticketEmail: entered }) => {
+      create: async ({ values, kind, files, ticketEmail: entered }) => {
         if (previewMode) return { ok: false, error: "Admin preview: no ticket was created." };
         if (training) return { ok: false, error: "Training player: no ticket was created. In a real chat this button creates the ticket." };
         const { fields, error } = PgFeatures.buildTicketFields({ specs: TICKET_FIELD_SPECS, fieldFor: ticketFieldFor, values, departments: ticketConfigLive.departments, markets: ticketConfigLive.markets });
@@ -7287,12 +7312,15 @@ async function openPgTicket(chatId, button) {
         if (ticketCreateInFlight.has(chatId)) return { ok: false, error: "Another ticket for this chat is being created. Try again in a moment." };
         ticketCreateInFlight.add(chatId);
         try {
-          const data = await postNewTicket({ fields, files, author: author(entered), ...context });
+          const planned = caseWith(kind);
+          const tracking = context.tracking && planned ? { ...context.tracking, inquiry: planned.inquiry } : context.tracking;
+          const data = await postNewTicket({ fields, files, author: author(entered), ...context, tracking });
           if (!data.ok) return data;
           noteTicketAccountUsed(data);
           if (entered) storeTicketEmail(account, entered);
           ticketSearchResultsByChat.delete(chatId);
-          setStatus(data.warning || `Ticket ${data.ref} created for ${player.memberId}.`, data.warning ? "error" : "success");
+          const filled = fillCase(chatId, caseWith(kind));
+          setStatus(data.warning || `Ticket ${data.ref} created for ${player.memberId}.${filled}`, data.warning ? "error" : "success");
           return data;
         } finally { ticketCreateInFlight.delete(chatId); }
       },

@@ -460,8 +460,58 @@ test('admin page: the Go live switches are gone, and every element its script us
   for (const [, id] of script.matchAll(/\bel\("([A-Za-z]+)"\)/g)) assert.ok(page.includes(`id="${id}"`), id);
 });
 
-test('the inquiry is never filled in by these features, and nothing goes to the customer', () => {
-  const block = app.slice(app.indexOf('// ---- PG maintenance banner'), app.indexOf('// The training player also sees every custom bonus'));
+test('a WD Delay or Cancel Withdrawal ticket makes the case PG Maintenance, Unsolved; what is already set stays', () => {
+  const after = (kind, inquiry, status) => { const got = plain(Pg.caseAfterTicket({ kind, inquiry, status })); return [got.inquiry, got.status, got.changed]; };
+  for (const kind of ['delay', 'cancel']) {
+    assert.deepEqual(after(kind, [], ''), [['PG Maintenance'], 'Unsolved', true]);
+    assert.deepEqual(after(kind, ['Feedback'], ''), [['Feedback', 'PG Maintenance'], 'Unsolved', true], 'the one pair that may go together');
+    assert.deepEqual(after(kind, ['PG Maintenance'], ''), [['PG Maintenance'], 'Unsolved', true]);
+    assert.deepEqual(after(kind, [], 'Solved'), [['PG Maintenance'], 'Solved', true]);
+    assert.deepEqual(after(kind, ['PG Maintenance'], 'Solved'), [['PG Maintenance'], 'Solved', false]);
+    assert.deepEqual(after(kind, ['Free Spin'], 'Given'), [['Free Spin'], 'Given', false], 'a claimed bonus is never overwritten');
+    assert.deepEqual(after(kind, ['Complain'], ''), [['Complain'], '', false]);
+  }
+  for (const kind of ['others', '', undefined]) assert.deepEqual(after(kind, [], ''), [[], '', false]);
+});
+
+test('the case is filled in only after the ticket exists, and only if it is still the same player and case', async () => {
+  const run = async ({ kind = 'delay', result = { ok: true, ref: 'TK-1' }, during = () => {}, before = {} } = {}) => {
+    const s = { username: 'fakeplayer', brand: 'EZ96', caRecordId: 'recA', inquiry: [], status: '', escalation: {}, ...before };
+    const posted = []; let create; let saves = 0; const notes = [];
+    const sandbox = vm.createContext({
+      state: { A: s }, quickTicketPopup: null, quickTicketOpening: false, currentLiveChatAccount: 'lc1', previewMode: false, activeChats: [{ chatId: 'A' }],
+      ticketFields: [{}], ticketConfigLive: { departments: [{}], markets: [] }, TICKET_FIELD_SPECS: [], ticketFieldFor: () => null, ticketCreateInFlight: new Set(), ticketSearchResultsByChat: new Map(),
+      isConfirmedNonVvip: () => false, ticketChatContext: () => ({ tracking: { inquiry: [...s.inquiry] } }), storedTicketEmail: () => '', loadDefaultMarket: async () => ({ code: 'MYR' }), compressPicture: null,
+      liveChatAgentTokens: () => ({}), noteTicketAccountUsed() {}, storeTicketEmail() {}, setStatus: (text) => notes.push(text), logCaseOrigin() {}, saveState: () => { saves += 1; }, chatListEl: { querySelector: () => null },
+      postNewTicket: async (sent) => { posted.push(plain(sent.tracking.inquiry)); during(sandbox.state, s); return result; },
+      PgFeatures: { ...Pg, buildTicketFields: () => ({ fields: {} }), openQuickTicket: (options) => { create = options.create; return { chatChanged() {} }; } },
+    });
+    vm.runInContext(`${fn('fillCase')}\n${fn('openPgTicket')}`, sandbox);
+    await sandbox.openPgTicket('A');
+    await create({ values: {}, kind, files: [] });
+    return { case: [plain(s.inquiry), s.status], tracked: posted[0], saves, note: notes.at(-1) };
+  };
+  const good = await run();
+  assert.deepEqual(good.case, [['PG Maintenance'], 'Unsolved']);
+  assert.deepEqual(good.tracked, ['PG Maintenance'], 'the tracking table gets its row with the ticket');
+  assert.equal(good.saves, 1);
+  assert.match(good.note, /TK-1 created for fakeplayer\. Case set to PG Maintenance, Unsolved\./);
+  assert.deepEqual((await run({ result: { ok: false, error: 'no' } })).case, [[], ''], 'no ticket, no change');
+  const others = await run({ kind: 'others' });
+  assert.deepEqual([others.case, others.tracked, others.saves], [[[], ''], [], 0]);
+  assert.deepEqual((await run({ before: { inquiry: ['Free Spin'], status: 'Given' } })).case, [['Free Spin'], 'Given']);
+  for (const [why, during] of [['another player', (all, s) => { s.username = 'other'; }], ['another case', (all, s) => { s.caRecordId = 'recB'; }], ['the chat is gone', (all) => { delete all.A; }]]) {
+    assert.deepEqual((await run({ during })).case, [[], ''], why);
+  }
+  for (const before of [{ lookupReadOnly: true }, { followUpRef: 'TK-0' }]) assert.deepEqual((await run({ before })).case, [[], ''], 'a chat that is not logged stays untouched');
+});
+
+test('only a created ticket fills in the case (fillCase), and nothing goes to the customer', () => {
+  const all = app.slice(app.indexOf('// ---- PG maintenance banner'), app.indexOf('// The training player also sees every custom bonus'));
+  const block = all.replace(fn('fillCase'), '');
+  assert.notEqual(block, all);
+  assert.doesNotMatch(fn('fillCase'), /submitRecord|fetch\(|send_event|sendMessage|putMessage/, 'filled in as if picked by the agent; saving stays as it was');
+  assert.equal(app.split('fillCase(').length, 3, 'one place calls it');
   assert.ok(block.length > 1000);
   assert.doesNotMatch(block, /inquiry\s*=|inquiry\.push|send_event|sendMessage|putMessage|qa-export/);
   assert.doesNotMatch(read('pg-features.js'), /fetch\(|XMLHttpRequest|sendBeacon/);
