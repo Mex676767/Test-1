@@ -325,13 +325,13 @@ test('loading removes expired local entries without removing fresh entries saved
 
 function refreshGuard(over = {}) {
   const NL = String.fromCharCode(10);
-  const start = app.indexOf('window.canRefreshForDeployment = () => {');
-  const block = app.slice(start, app.indexOf(NL + '};', start) + 3);
+  const start = app.indexOf('window.deploymentRefreshBlocker = () => {');
+  const block = app.slice(start, app.indexOf(NL, app.indexOf('window.canRefreshForDeployment = ', start)));
   const keys = over.sessionKeys || [];
   const context = vm.createContext({
     window: {}, blastRunInProgress: false, state: {}, recordSubmitInFlight: new Map(), linkSaveInFlight: new Set(),
     ticketCreateInFlight: new Set(), claimWriteInFlight: new Set(), ticketAttachmentsByChat: new Map(),
-    sessionStorage: { length: keys.length, key: (i) => keys[i] }, document: { activeElement: null },
+    sessionStorage: { length: keys.length, key: (i) => keys[i] }, document: { activeElement: null }, activeChats: [{ chatId: 'c1' }],
     Object, String, ...over.context,
   });
   vm.runInContext(block, context);
@@ -393,8 +393,8 @@ function refreshButton(over = {}) {
   const NL = String.fromCharCode(10);
   const fnStart = app.indexOf('function handleRefreshClick() {');
   const handler = app.slice(fnStart, app.indexOf(NL + '}', fnStart) + 2);
-  const guardStart = app.indexOf('window.canRefreshForDeployment = () => {');
-  const guard = app.slice(guardStart, app.indexOf(NL + '};', guardStart) + 3);
+  const guardStart = app.indexOf('window.deploymentRefreshBlocker = () => {');
+  const guard = app.slice(guardStart, app.indexOf(NL, app.indexOf('window.canRefreshForDeployment = ', guardStart)));
   const log = { toasts: [], reloads: 0, prepared: 0, dropdown: [], renders: 0 };
   const win = { deploymentUpdatePending: () => !!over.pending, prepareForDeploymentRefresh: () => { log.prepared += 1; },
     reloadForDeploymentUpdate: () => { log.reloads += 1; return over.reloadResult || 'reloaded'; } };
@@ -423,17 +423,17 @@ test('refresh button with an update pending and the widget safe: saves state, re
 
 test('refresh button with an update pending but BUSY (each blocker): no reload, nothing saved, and a toast saying what to finish', () => {
   const blockers = {
-    'lookup in flight': { state: { c1: { lookupInFlight: true } } },
-    'unclaim in flight': { state: { c1: { unclaimInFlight: true } } },
-    'record submit in flight': { recordSubmitInFlight: new Map([['c1', Promise.resolve()]]) },
-    'link save in flight': { linkSaveInFlight: new Set(['c1']) },
-    'ticket create in flight': { ticketCreateInFlight: new Set(['c1']) },
-    'bonus claim in flight': { claimWriteInFlight: new Set(['c1']) },
-    'unsent attachments': { ticketAttachmentsByChat: new Map([['c1', [{ name: 'a.png' }]]]) },
-    'unsent ticket form': { state: { c1: { escalationSubmitted: false, escalation: { remarks: 'half typed' } } } },
-    'typed username': { state: { c1: { logged: false, usernameDraft: 'player1' } } },
-    'Blast running': { blastRunInProgress: true },
-    'cursor in a field': { document: { activeElement: { tagName: 'TEXTAREA' } } },
+    'the lookup for player7 is still running': { state: { c2: { lookupInFlight: true, username: 'player7' } } },
+    'a bonus claim is still being saved': { state: { c1: { unclaimInFlight: true } } },
+    'a case is still being saved to Lark': { recordSubmitInFlight: new Map([['c1', Promise.resolve()]]) },
+    'case is still being saved': { linkSaveInFlight: new Set(['c1']) },
+    'a ticket is still being created': { ticketCreateInFlight: new Set(['c1']) },
+    'bonus claim is still': { claimWriteInFlight: new Set(['c1']) },
+    'the ticket form of player8 has a file that was not sent': { state: { c2: { username: 'player8' } }, ticketAttachmentsByChat: new Map([['c2', [{ name: 'a.png' }]]]) },
+    'New ticket form is half filled in': { activeChats: [{ chatId: 'c1' }], state: { c1: { escalationSubmitted: false, escalation: { remarks: 'half typed' } } } },
+    'you typed the username "player1"': { activeChats: [{ chatId: 'c1' }], state: { c1: { logged: false, usernameDraft: 'player1' } } },
+    'a Blast is still running': { blastRunInProgress: true },
+    'you are still typing in a field': { document: { activeElement: { tagName: 'TEXTAREA' } } },
   };
   for (const [name, context] of Object.entries(blockers)) {
     const b = refreshButton({ pending: true, context });
@@ -441,8 +441,25 @@ test('refresh button with an update pending but BUSY (each blocker): no reload, 
     assert.equal(b.log.reloads, 0, name + ': no reload');
     assert.equal(b.log.prepared, 0, name + ': nothing saved or reloaded');
     assert.equal(b.log.unrecordedReads || 0, 0, name + ': an update only reloads, no extra read');
-    assert.deepEqual(b.log.toasts, [['Finish or cancel your current lookup / claim / ticket / Blast first, then click ⟳ again.', 'warn']], name + ': explained');
+    assert.equal(b.log.toasts.length, 1);
+    const [text, kind] = b.log.toasts[0];
+    assert.equal(kind, 'warn');
+    assert.ok(text.startsWith("Can't update yet: ") && text.includes(name) && text.endsWith(' Then click ⟳ again.'), `${name}: says exactly what to finish, not ${text}`);
   }
+});
+
+test('text left in a chat that is not on screen does not block the update: it is saved with the chat and comes back (28 December 2026)', () => {
+  const left = { c1: { logged: false, usernameDraft: 'player1' }, c2: { logged: false, escalationSubmitted: false, escalation: { queries: 'wd_delay', remarks: 'half typed' } } };
+  for (const activeChats of [[], [{ chatId: 'c9' }]]) {
+    const b = refreshButton({ pending: true, context: { activeChats, state: left } });
+    b.click();
+    assert.deepEqual([b.log.prepared, b.log.reloads, b.log.toasts.length], [1, 1, 0], 'saved first, then reloaded');
+  }
+  const persist = vm.createContext({});
+  vm.runInContext(fn('persistableState'), persist);
+  const saved = JSON.parse(JSON.stringify([persist.persistableState(left.c1, 1), persist.persistableState(left.c2, 1)]));
+  assert.equal(saved[0].usernameDraft, 'player1');
+  assert.deepEqual(saved[1].escalation, left.c2.escalation);
 });
 
 test('refresh button whose update was already tried for this release in this tab explains instead of looping', () => {
