@@ -9580,8 +9580,9 @@ setInterval(() => {
 
 function handleRefreshClick() {
   if (window.deploymentUpdatePending?.()) {
-    if (!window.canRefreshForDeployment()) {
-      showChatToast("Finish or cancel your current lookup / claim / ticket / Blast first, then click ⟳ again.", "warn");
+    const blocker = window.deploymentRefreshBlocker();
+    if (blocker) {
+      showChatToast(`Can't update yet: ${blocker} Then click ⟳ again.`, "warn");
       return;
     }
     window.prepareForDeploymentRefresh();
@@ -10454,20 +10455,29 @@ document.getElementById("needsAttentionToggle").addEventListener("click", () => 
 
 window.prepareForDeploymentRefresh = () => { try { saveState(); } catch (_) { } };
 
-window.canRefreshForDeployment = () => {
-  if (blastRunInProgress || Object.values(state).some(s => s?.lookupInFlight || s?.unclaimInFlight)) return false;
-  if (recordSubmitInFlight.size || linkSaveInFlight.size) return false;
-  if (Object.values(state).some((s) => s && !s.logged && String(s.usernameDraft || "").trim())) return false;
-  if (ticketCreateInFlight.size || claimWriteInFlight.size) return false;
-  for (const files of ticketAttachmentsByChat.values()) if (files && files.length) return false;
-  if (Object.values(state).some((s) => s && s.escalation && !s.escalationSubmitted
-    && ["queries", "transactionId", "paymentGateway", "remarks"].some((key) => String(s.escalation[key] || "").trim()))) return false;
+// What a reload would lose or cut off, as a sentence for the agent; "" when the widget may reload. Text typed in a chat
+// that is not on screen does not count: it is saved with the chat (saveState) and is back after the reload.
+window.deploymentRefreshBlocker = () => {
+  const who = (id) => state[id]?.username || String(state[id]?.usernameDraft || "").trim() || state[id]?.customerName || "another chat";
+  const chatWith = (test) => Object.keys(state).find((id) => state[id] && test(state[id]));
+  if (blastRunInProgress) return "a Blast is still running. Wait for it or stop it.";
+  const looking = chatWith((s) => s.lookupInFlight);
+  if (looking) return `the lookup for ${who(looking)} is still running. Wait for it or cancel it.`;
+  if (chatWith((s) => s.unclaimInFlight) || claimWriteInFlight.size) return "a bonus claim is still being saved. Wait a moment.";
+  if (recordSubmitInFlight.size || linkSaveInFlight.size) return "a case is still being saved to Lark. Wait a moment.";
+  if (ticketCreateInFlight.size) return "a ticket is still being created. Wait a moment.";
+  for (const [id, files] of ticketAttachmentsByChat) if (files && files.length) return `the ticket form of ${who(id)} has a file that was not sent. Create the ticket or remove the file.`;
+  const s = state[activeChats[0]?.chatId];
+  if (s && !s.logged && String(s.usernameDraft || "").trim()) return `you typed the username "${String(s.usernameDraft).trim()}" but did not look it up. Look it up or clear it.`;
+  if (s?.escalation && !s.escalationSubmitted
+    && ["queries", "transactionId", "paymentGateway", "remarks"].some((key) => String(s.escalation[key] || "").trim())) return "this chat's New ticket form is half filled in. Create the ticket or clear the form.";
   for (let i = 0; i < sessionStorage.length; i++) {
-    if (sessionStorage.key(i)?.startsWith('ca-livechat-engagement:queue:')) return false;
+    if (sessionStorage.key(i)?.startsWith('ca-livechat-engagement:queue:')) return "a Blast list is not finished. Open the Blast tab and finish or clear it.";
   }
   const element = document.activeElement;
-  return !element || !['INPUT', 'TEXTAREA', 'SELECT', 'IFRAME'].includes(element.tagName);
+  return element && ['INPUT', 'TEXTAREA', 'SELECT', 'IFRAME'].includes(element.tagName) ? "you are still typing in a field. Click outside it." : "";
 };
+window.canRefreshForDeployment = () => !window.deploymentRefreshBlocker();
 
 chatListEl.addEventListener("change", (event) => {
   const input = event.target.closest?.(".birthday-picture");

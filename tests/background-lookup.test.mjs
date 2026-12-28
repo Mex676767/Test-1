@@ -276,7 +276,7 @@ test('the Look up button, boot and agent selection are wired to the new code; Ca
   assert.match(app, /setTimeout\(startLookupResume, 1500\)/);
   assert.match(app, /function saveAgent\(name\) \{[\s\S]*?resumePendingLookups\(\)/);
   assert.match(app, /btn\.dataset\.action === "cancelLookup"[\s\S]*?lookupControllers\.get\(chatId\)[\s\S]*?controller\.abort\(\)/, 'per-chat Cancel still aborts that chat\'s controller');
-  assert.match(app, /Object\.values\(state\)\.some\(s => s\?\.lookupInFlight \|\| s\?\.unclaimInFlight\)/, 'the update reload still waits for a running lookup');
+  assert.match(app, /const looking = chatWith\(\(s\) => s\.lookupInFlight\);\s*if \(looking\) return /, 'the update reload still waits for a running lookup');
   assert.ok(!/s\.lookupInFlight = true;[\s\S]{0,200}showChatToast\(`✓ Looked up/.test(app.slice(app.indexOf('function applyProfile'))), 'no leftover inline lookup body in the click handler');
 });
 
