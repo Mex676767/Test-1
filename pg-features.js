@@ -206,8 +206,8 @@
   /* ---- quick PG ticket ---- */
 
   const KINDS = [
-    { key: "delay", label: "WD Delay", query: "WD DELAY" },
-    { key: "cancel", label: "Cancel Withdrawal", query: "OTHERS (FOR PYM)", gateway: "cancel_withdrawal" },
+    { key: "delay", label: "WD Delay", query: "WD DELAY", maintenance: true },
+    { key: "cancel", label: "Cancel Withdrawal", query: "OTHERS (FOR PYM)", gateway: "cancel_withdrawal", maintenance: true },
     { key: "others", label: "Others" },
   ];
   const QUICK_FIELDS = [
@@ -298,7 +298,7 @@
             try { refs = await findDuplicate(now.transactionId); } catch (_) { unchecked = true; }
             if (refs.length || unchecked) { agreedTo = now.transactionId; return { ask: true, refs, unchecked }; }
           }
-          const result = await create({ values: now, ...extra });
+          const result = await create({ values: now, kind, ...extra });
           if (result.ok) done = true;
           return result;
         } catch (error) {
@@ -491,7 +491,15 @@
 
   // Shown when the inquiry is PG Maintenance, or a banner is ON for the chat's brand.
   const wantsQuickTicket = ({ on, inquiries = [], maintenance = false }) => !!on && (maintenance || inquiries.some((item) => slug(item) === slug(LOG_AS)));
+  // A WD Delay or Cancel Withdrawal ticket makes its case PG Maintenance, Unsolved (owner decision, 28 December 2026).
+  // Only what is still empty is filled in: an inquiry or status the agent or a bonus claim has set stays.
+  function caseAfterTicket({ kind, inquiry = [], status = "" }) {
+    const topics = inquiry.filter((item) => slug(item) !== "feedback");
+    const fits = KINDS.some((item) => item.key === kind && item.maintenance) && topics.every((item) => slug(item) === slug(LOG_AS));
+    if (!fits || (topics.length && status)) return { inquiry, status, changed: false };
+    return { inquiry: topics.length ? inquiry : [...inquiry, LOG_AS], status: status || "Unsolved", changed: true };
+  }
   const quickTicketButton = (chatId) => `<button type="button" class="quick-ticket-open" data-action="openQuickTicket" data-chat="${esc(chatId)}">Open PG ticket</button>`;
 
-  root.PgFeatures = { esc, slug, dateTime, clock, duration, bannerHtml, createBanner, watchTyping, keepFieldInPlace, isTierV, createGlow, buildTicketFields, fieldDefault, quickTicketModel, fileProblem, openQuickTicket, wantsQuickTicket, quickTicketButton, TIER_V_REMARK, GREEN_MS };
+  root.PgFeatures = { esc, slug, dateTime, clock, duration, bannerHtml, createBanner, watchTyping, keepFieldInPlace, isTierV, createGlow, buildTicketFields, fieldDefault, quickTicketModel, fileProblem, openQuickTicket, wantsQuickTicket, caseAfterTicket, quickTicketButton, TIER_V_REMARK, GREEN_MS };
 })(globalThis);
