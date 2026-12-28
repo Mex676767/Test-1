@@ -228,7 +228,7 @@
   // The form's rules, without any page: what is filled in, what is still missing, and what happens on Create.
   // options: live lists only ({ queries, gateways, statuses, levels, brands, departments, markets }).
   // required: which of "paymentGateway" and "amount" the ticket system itself insists on; otherwise they may stay empty.
-  // The status is never asked for: it is the ticket system's default, or Open when that is not known.
+  // The status is never asked for: it is PYM PROCESSING. Only if the ticket system no longer has that one, its own default or Open.
   function quickTicketModel({ player, options, required = [], statusDefault = "", defaultMarket = "", amount = "", create, findDuplicate }) {
     const lists = {
       queries: activeOptions(options.queries), paymentGateway: activeOptions(options.gateways), status: activeOptions(options.statuses), vipLevel: activeOptions(options.levels), brand: activeOptions(options.brands),
@@ -247,7 +247,7 @@
     fill("departmentId", byCode(lists.departmentId, "PYM_MYR", "PAYMENT MYR/PHP/PKR"), "PAYMENT MYR/PHP/PKR was not found in the list. Please pick the department.");
     fill("marketId", byCode(lists.marketId, defaultMarket || "MYR", defaultMarket ? "" : "Malaysia"), "The default market was not found. Please pick the market.");
     fill("vipLevel", pick(lists.vipLevel, "VVIP"), "VVIP was not found in the list. Please pick the level.");
-    const usualStatus = (statusDefault && pick(lists.status, statusDefault)) || pick(lists.status, "Open");
+    const usualStatus = pick(lists.status, "PYM PROCESSING") || (statusDefault && pick(lists.status, statusDefault)) || pick(lists.status, "Open");
     fill("status", usualStatus, "");
     fill("brand", player.brand ? pick(lists.brand, player.brand) : undefined, player.brand ? `${player.brand} was not found in the list. Please pick the brand.` : "The brand of this chat is not known. Please pick it.");
 
