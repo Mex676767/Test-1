@@ -1442,28 +1442,15 @@ function riskPlayerCalculation(display, reloadAmount) {
   };
 }
 
-// Recheck expiry when rendering saved results and before an agent acts on a card.
-function bonusExpired(key, row) {
-  const expiry = row?.bonusExpiryMs?.[key]
-    ?? (key === "gracePeriod" ? row?.graceExpiryMs : key === "riskPlayer" ? row?.riskExpiryMs : null);
-  return typeof expiry === "number" && Number.isFinite(expiry) && expiry <= Date.now();
-}
-
-// A bonus already claimed or activated in this chat keeps its card after expiry, so the agent can still undo it.
-function bonusCardExpired(key, row, s) {
-  if (s?.claimedPrograms?.[key] || (key === "gracePeriod" && s?.gracePeriodActivated)) return false;
-  return bonusExpired(key, row);
-}
-
 function hasAnyBonus(chatId) {
   const s = state[chatId];
   const r = s.matchedRow;
   if (!r) return false;
-  if (allBonusPrograms().some((p) => isClaimableValue(r[p.key]) && !bonusCardExpired(p.key, r, s))) return true;
-  if (r.telegram28 && !isHiddenStatus(r.telegram28.status) && !bonusCardExpired("telegram28", r, s)) return true;
-  if (r.redeemCode && !isHiddenStatus(r.redeemCode.status) && !bonusCardExpired("redeemCode", r, s)) return true;
-  if (r.specialReload && !bonusCardExpired("specialReload", r, s)) return true;
-  if (r.christmas && !isHiddenStatus(r.christmas.status) && !bonusCardExpired("christmas", r, s)) return true;
+  if (allBonusPrograms().some((p) => isClaimableValue(r[p.key]))) return true;
+  if (r.telegram28 && !isHiddenStatus(r.telegram28.status)) return true;
+  if (r.redeemCode && !isHiddenStatus(r.redeemCode.status)) return true;
+  if (r.specialReload) return true;
+  if (r.christmas && !isHiddenStatus(r.christmas.status)) return true;
   if (r.birthdayEnabled && birthdayInWindow(state[chatId])) return true;
   if (halloweenActionable(r.halloween)) return true;
   return false;
@@ -4103,7 +4090,6 @@ function renderTickets(chatId) {
   allBonusPrograms().forEach((p) => {
     if (usedElsewhere.has(p.key)) return;
     if (!isClaimableValue(r[p.key])) return;
-    if (bonusCardExpired(p.key, r, s)) return;
     const def = { key: p.key, kind: "regular", label: p.label, display: r[p.key] };
     if (p.key === "vs96Feedback") def.requiresFeedback = true;
     if (p.key === "gracePeriod") {
@@ -4126,19 +4112,19 @@ function renderTickets(chatId) {
     defs.push(def);
   });
 
-  if (r.christmas && !usedElsewhere.has("christmas") && !isHiddenStatus(r.christmas.status) && !bonusCardExpired("christmas", r, s)) {
+  if (r.christmas && !usedElsewhere.has("christmas") && !isHiddenStatus(r.christmas.status)) {
     defs.push({ key: "christmas", kind: "special", label: "Christmas Bonus", display: r.christmas.status, isCode: true });
   }
 
-  if (r.telegram28 && !usedElsewhere.has("telegram28") && !isHiddenStatus(r.telegram28.status) && !bonusCardExpired("telegram28", r, s)) {
+  if (r.telegram28 && !usedElsewhere.has("telegram28") && !isHiddenStatus(r.telegram28.status)) {
     defs.push({ key: "telegram28", kind: "special", label: "Telegram RM28", display: r.telegram28.status });
   }
 
-  if (r.redeemCode && !usedElsewhere.has("redeemCode") && !isHiddenStatus(r.redeemCode.status) && !bonusCardExpired("redeemCode", r, s)) {
+  if (r.redeemCode && !usedElsewhere.has("redeemCode") && !isHiddenStatus(r.redeemCode.status)) {
     defs.push({ key: "redeemCode", kind: "special", label: "Redeem Code", display: r.redeemCode.status, isCode: true });
   }
 
-  if (r.specialReload && !usedElsewhere.has("specialReload") && !bonusCardExpired("specialReload", r, s)) {
+  if (r.specialReload && !usedElsewhere.has("specialReload")) {
     defs.push({ key: "specialReload", kind: "special", label: "Special Reload (Ang Pao)", display: r.specialReload.status });
   }
 
@@ -8127,11 +8113,6 @@ chatListEl.addEventListener("click", async (e) => {
   if (btn.dataset.action === "claim") {
     const programKey = btn.dataset.program;
     const r = s.matchedRow;
-    if (bonusExpired(programKey, r)) {
-      setStatus("This bonus has expired. Press Look Up again to check the next eligible bonus.", "error");
-      card.querySelector(".ticket-slot").innerHTML = renderTickets(chatId);
-      return;
-    }
 
     if (programKey === "halloween") {
       await claimHalloween(chatId, btn, card);
@@ -8416,11 +8397,6 @@ chatListEl.addEventListener("click", async (e) => {
   }
 
   if (btn.dataset.action === "reactivateGracePeriod") {
-    if (bonusExpired("gracePeriod", s.matchedRow)) {
-      setStatus("This bonus has expired. Press Look Up again to check the next eligible bonus.", "error");
-      card.querySelector(".ticket-slot").innerHTML = renderTickets(chatId);
-      return;
-    }
     const wasClaimed = !!s.claimedPrograms.gracePeriod;
     s.gracePeriodActivated = true;
     s.claimedPrograms.gracePeriod = false;
