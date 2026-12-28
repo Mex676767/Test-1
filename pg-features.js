@@ -12,6 +12,8 @@
   const OLD_ANSWER_MS = 2 * 60_000;
   const GLOW_PULSE_MS = 4_000;
   const TIER_V_REMARK = "Please prioritise this withdrawal as this is a Tier V player";
+  const CANCEL_REMARK = "Please cancel this withdrawal.";
+  const CANCEL_REMARK_TIER_V = "Please cancel this withdrawal. Please prioritise as this is a Tier V player.";
 
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   const slug = (value) => String(value ?? "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
@@ -237,8 +239,8 @@
     };
     const problems = {};
     const optional = new Set(["remarks", "status", ...["paymentGateway", "amount"].filter((key) => !required.includes(key))]);
-    const shared = { transactionId: "", amount: String(amount ?? ""), remarks: isTierV(player.tier) ? TIER_V_REMARK : "", memberUserId: String(player.memberId || "") };
-    const auto = new Set(["remarks", "memberUserId", "amount"].filter((key) => shared[key]));
+    const shared = { transactionId: "", amount: String(amount ?? ""), remarks: "", memberUserId: String(player.memberId || "") };
+    const auto = new Set(["memberUserId", "amount"].filter((key) => shared[key]));
     const fill = (key, option, problem) => {
       shared[key] = option ? option.value : "";
       if (option) auto.add(key); else problems[key] = problem;
@@ -263,7 +265,10 @@
     const slot = (key) => (key === "queries" ? own[`${kind}:queries`] : key === "paymentGateway" ? own[kind === "cancel" ? "cancel:paymentGateway" : "pick:paymentGateway"] : null);
 
     let kind = "", busy = false, done = false, agreedTo = null;
-    const get = (key) => (kind && slot(key) ? slot(key).value : shared[key] ?? "");
+    // The remarks follow the chosen button until the agent changes them; the agent's own words then stay for every button.
+    let ownRemarks = false;
+    const usualRemarks = () => { const tierV = isTierV(player.tier); return kind === "cancel" ? (tierV ? CANCEL_REMARK_TIER_V : CANCEL_REMARK) : tierV ? TIER_V_REMARK : ""; };
+    const get = (key) => (key === "remarks" && !ownRemarks ? usualRemarks() : kind && slot(key) ? slot(key).value : shared[key] ?? "");
     const badAmount = () => { const amount = plainAmount(get("amount")); return !!amount && !(NUMBERLIKE.test(amount) && Number(amount) > 0); };
     const problem = (key) => (key === "amount" && badAmount() ? `Type a number above 0${optional.has(key) ? ", or leave it empty" : ""}.` : get(key) ? "" : (kind && slot(key) ? slot(key).problem : problems[key]) || "");
     const values = () => ({ ...Object.fromEntries(QUICK_FIELDS.map(([key]) => [key, String(get(key)).trim()])), amount: plainAmount(get("amount")), status: get("status") || usualStatus?.value || "" });
@@ -280,8 +285,9 @@
       choose(next) { if (KINDS.some((item) => item.key === next)) kind = next; },
       get, problem, values, missing,
       isOptional: (key) => optional.has(key),
-      isAuto: (key) => (kind && slot(key) ? slot(key).auto : auto.has(key)),
+      isAuto: (key) => (key === "remarks" ? !ownRemarks && !!usualRemarks() : kind && slot(key) ? slot(key).auto : auto.has(key)),
       set(key, value) {
+        if (key === "remarks") ownRemarks = true;
         const target = kind && slot(key);
         if (target) { target.value = String(value); target.auto = false; } else { shared[key] = String(value); auto.delete(key); }
       },
@@ -501,5 +507,5 @@
   }
   const quickTicketButton = (chatId) => `<button type="button" class="quick-ticket-open" data-action="openQuickTicket" data-chat="${esc(chatId)}">Open PG ticket</button>`;
 
-  root.PgFeatures = { esc, slug, dateTime, clock, duration, bannerHtml, createBanner, watchTyping, keepFieldInPlace, isTierV, createGlow, buildTicketFields, fieldDefault, quickTicketModel, fileProblem, openQuickTicket, wantsQuickTicket, caseAfterTicket, quickTicketButton, TIER_V_REMARK, GREEN_MS };
+  root.PgFeatures = { esc, slug, dateTime, clock, duration, bannerHtml, createBanner, watchTyping, keepFieldInPlace, isTierV, createGlow, buildTicketFields, fieldDefault, quickTicketModel, fileProblem, openQuickTicket, wantsQuickTicket, caseAfterTicket, quickTicketButton, TIER_V_REMARK, CANCEL_REMARK, CANCEL_REMARK_TIER_V, GREEN_MS };
 })(globalThis);

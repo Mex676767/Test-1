@@ -234,7 +234,7 @@ test('each of the three buttons sends its own query type and payment gateway, wi
     const { model, sent } = form();
     complete(model, kind);
     assert.equal((await model.submit()).ok, true, kind);
-    assert.deepEqual(sent, [{ member_id: 'fakeplayer', member_platform: 'EZ96', query_type: query, status: 'IN_PROGRESS', transaction_id: 'WD-1', payment_gateway: gateway, amount: 1250.5, remarks: Pg.TIER_V_REMARK, member_level: 'VVIP', toDepartment: 'PYM_MYR', market: 'MYR' }]);
+    assert.deepEqual(sent, [{ member_id: 'fakeplayer', member_platform: 'EZ96', query_type: query, status: 'IN_PROGRESS', transaction_id: 'WD-1', payment_gateway: gateway, amount: 1250.5, remarks: kind === 'cancel' ? 'Please cancel this withdrawal. Please prioritise as this is a Tier V player.' : Pg.TIER_V_REMARK, member_level: 'VVIP', toDepartment: 'PYM_MYR', market: 'MYR' }]);
   }
 });
 
@@ -332,6 +332,24 @@ test('filled-in values can be changed, lose their Auto label, and the changed va
   assert.equal(model.get('paymentGateway'), 'ONEPAY');
   await model.submit();
   assert.deepEqual([sent[0].toDepartment, sent[0].member_level, sent[0].remarks], ['CS', '4_8', 'my own words']);
+});
+
+test('Cancel Withdrawal has its own remarks; what the agent writes stays, whichever button is chosen', () => {
+  const tierV = 'Please prioritise this withdrawal as this is a Tier V player';
+  const { model } = form();
+  for (const [kind, text] of [['delay', tierV], ['cancel', 'Please cancel this withdrawal. Please prioritise as this is a Tier V player.'], ['others', tierV]]) {
+    model.choose(kind);
+    assert.deepEqual([model.get('remarks'), model.isAuto('remarks'), model.values().remarks], [text, true, text]);
+  }
+  const other = form({ player: { memberId: 'x', brand: 'EZ96', tier: 'Tier 3' } }).model;
+  for (const [kind, text] of [['delay', ''], ['cancel', 'Please cancel this withdrawal.'], ['others', '']]) {
+    other.choose(kind);
+    assert.deepEqual([other.get('remarks'), other.isAuto('remarks')], [text, !!text]);
+  }
+  for (const own of ['my own words', '']) {
+    model.set('remarks', own);
+    for (const kind of ['delay', 'cancel', 'others']) { model.choose(kind); assert.deepEqual([model.get('remarks'), model.isAuto('remarks')], [own, false]); }
+  }
 });
 
 test('the Tier V remark is only there for Tier V', () => {
