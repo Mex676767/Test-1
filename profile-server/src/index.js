@@ -1,0 +1,46 @@
+// Worker "rtn-player-profile": the only place that writes to the two Player Profile tables (see ledger.js and hub.js).
+// Every widget server must use this one Worker, or a claim could be counted twice.
+//   GET  /health   is it running? No player data.
+//   POST /<what>   the widget's server only (Authorization: Bearer <PROFILE_SECRET>)
+import { DurableObject } from "cloudflare:workers";
+import { PlayerLedger } from "./ledger.js";
+import { ProfileHub } from "./hub.js";
+import { profileLark } from "./lark-profile.js";
+import { handleRequest, hubOf, ledgerOf } from "./routes.js";
+
+
+export class ProfilePlayer extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    const hub = hubOf(env);
+    this.ledger = new PlayerLedger({
+      storage: ctx.storage, lark: profileLark(env), background: (promise) => ctx.waitUntil(promise.catch((error) => console.error("ledger", error?.message))),
+      hub: { switches: () => hub.switches(), find: (player) => hub.find(player), keepRow: (player, row) => hub.keepRow(player, row), report: (item) => hub.report(item).catch(() => false), clear: (id) => hub.clear(id), only: (player, id) => hub.only(player, id) },
+    });
+  }
+  async ask(what, input) { return this.ledger[what](input); }
+  async alarm() { await this.ledger.run(); }
+}
+
+export class ProfileHubObject extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.hub = new ProfileHub({ storage: ctx.storage, lark: profileLark(env), wake: (player) => ledgerOf(env, player).ask("run") });
+  }
+  switches() { return this.hub.switches(); }
+  // An error loses its fields on the way out of a Durable Object, so a refusal is an answer.
+  setSwitch(input) { return this.hub.setSwitch(input).catch((error) => { if (error?.status === 400) return { refused: error.message }; throw error; }); }
+  overview() { return this.hub.overview(); }
+  seeded(input) { return this.hub.seeded(input); }
+  problem(id) { return this.hub.problem(id); }
+  report(item) { return this.hub.report(item); }
+  clear(id) { return this.hub.clear(id); }
+  find(player) { return this.hub.find(player); }
+  only(player, recordId) { return this.hub.only(player, recordId); }
+  keepRow(player, row) { return this.hub.keepRow(player, row); }
+  copyStep(input) { return this.hub.copyStep(input); }
+  link(input) { return this.hub.link(input); }
+  alarm() { return this.hub.alarm(); }
+}
+
+export default { fetch: handleRequest };

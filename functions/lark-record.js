@@ -7,6 +7,7 @@ import { readOwnershipMerged, ownedBy, parseChatLink } from "./_lib/ca-row.js";
 import { chatExclusion, clearExclusion } from "./_lib/exclusions.js";
 import { runWithRequestStart } from "./_lib/lark.js";
 import { beside, isMaintenance, trackCaseTickets } from "./_lib/maintenance-tracking.js";
+import { CLAIM_COLUMNS, claimWatch, profileServerOn } from "./_lib/profile-server.js";
 
 function extractAmount(str) {
   const s = String(str || "");
@@ -101,11 +102,17 @@ async function recordHandler(event) {
       return { statusCode: 400, body: JSON.stringify({ ok: false, error: "agentName is required" }) };
     }
     const maintenance = !body.unclaim && !body.linkOnly && isMaintenance(inquiry);
-    var ownership = await readOwnershipMerged(recordId, body.username, agentName, maintenance ? ["Ticket ID", "Player Tier at Lookup"] : []);
+    var ownership = await readOwnershipMerged(recordId, body.username, agentName, [
+      ...(maintenance ? ["Ticket ID", "Player Tier at Lookup"] : []),
+      ...(profileServerOn(event.env) && !body.linkOnly ? CLAIM_COLUMNS : []),
+    ]);
     if (!ownedBy(ownership.owner, agentName)) {
       return { statusCode: 409, body: JSON.stringify({ ok: false, notOwner: true, owner: ownership.owner,
         error: "This case is logged under " + ownership.owner + " — not changed. Press Look up to log your own record." }) };
     }
+
+    // The Player Profile hears about every save of a claim, and about every undo. It never holds up or fails the save.
+    const profile = claimWatch(event, recordId, body, ownership.fields);
 
     if (body.unclaim) {
       if (!recordId) {
@@ -118,7 +125,9 @@ async function recordHandler(event) {
         "Claim Secret": false
       };
       if (body.clearDoubleBonusAck) clearFields[DOUBLE_BONUS_FIELD] = null;
+      await profile.before(clearFields);
       var cleared = await updateRecord(TABLE_CUSTOMER_APPROACHING, recordId, clearFields);
+      profile.after(clearFields);
       return { statusCode: 200, body: JSON.stringify({ ok: true, record: cleared }) };
     }
 
@@ -174,6 +183,7 @@ async function recordHandler(event) {
     const contextWarnings = [];
     let context = await inlineContext(body, true, contextWarnings);
     const hasFeedback = Object.keys(feedbackFields).length > 0;
+    await profile.before(fields);
     var record;
     if (hasFeedback || (context && Object.keys(context).length)) {
       try {
@@ -187,6 +197,7 @@ async function recordHandler(event) {
       }
     }
     if (!record) record = await updateRecord(TABLE_CUSTOMER_APPROACHING, recordId, fields);
+    profile.after(fields);
     for (const warning of feedbackWarnings) console.warn(warning);
     const [, laterWarnings] = await Promise.all([clearChatExclusion(event.env, body), context ? [] : saveCaseContext(body)]);
     const warnings = [...feedbackWarnings, ...contextWarnings, ...laterWarnings];

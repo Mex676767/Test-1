@@ -17,12 +17,14 @@ import { readHalloweenRow, readOptionMaps } from "./_lib/halloween-io.js";
 import { birthdayGivenThisYearFrom, readBirthdayClaimHistory, epochOf, malaysiaDateOf } from "./_lib/birthday.js";
 import { lookupChatAccess } from "./_lib/chat-access.js";
 import { isTrainingPlayer, trainingLookupBody } from "./_lib/training.js";
+import { afterLookup, profileForWidget, profileServerOn, readProfile } from "./_lib/profile-server.js";
 
 const FIRST_PASS_TIMEOUT_MS = 22_000;
 const RETRY_MIN_MS = 3_000;
 const RETRY_MAX_MS = 14_000;
 const LOOKUP_BUDGET_MS = 36_000;
 const CASE_SEARCH_TIMEOUT_MS = 20_000;
+const PROFILE_EXTRA_MS = 1_000;
 
 const F = {
   username: "Username",
@@ -304,6 +306,10 @@ async function lookupHandler(event, hardEnd) {
         notVip: false,
       };
     }, { tier: "", customerName: "", notVip: false });
+    // Name and Secret Wallet from the Player Profile. Null (switch OFF, not found, not readable) = as before.
+    const profileP = profileServerOn(event.env)
+      ? readProfile(event.env, { username: uname, brand: brandVal, search }).catch((error) => { console.warn("Player Profile not read", String(error?.message || error).slice(0, 120)); return null; })
+      : null;
     const caseRecordP = (async () => {
       const access = await accessP;
       if (access.readOnly) return { recordId: null, created: false };
@@ -620,6 +626,14 @@ async function lookupHandler(event, hardEnd) {
     }
     lookupWarnings.push(...contextWarnings);
     await exclusionClearedP;
+    let profile = null;
+    if (profileP) {
+      // Everything else is ready: the profile gets one more second, never more.
+      let profileTimer;
+      profile = await Promise.race([profileP, new Promise((resolve) => { profileTimer = setTimeout(() => resolve(null), PROFILE_EXTRA_MS); })]).finally(() => clearTimeout(profileTimer));
+      if (!preview) event.waitUntil?.(afterLookup(event.env, { username: uname, brand: brandVal, profile, chat: access.readOnly ? null : access.chat }));
+    }
+    const profileView = profile ? profileForWidget(profile) : null;
     return {
       statusCode: 200,
       body: JSON.stringify({
@@ -637,7 +651,8 @@ async function lookupHandler(event, hardEnd) {
         ...(caseTableFull ? { caseTableFull: true } : {}),
         row: {
           tier,
-          customerName,
+          customerName: profileView?.name || customerName,
+          ...(profileView ? { profile: profileView } : {}),
           pnlRecordId: pnlInfo.pnlRecordId || "",
           claimsToday,
           claimsDay: malaysiaToday(Date.now()),

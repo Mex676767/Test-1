@@ -3207,13 +3207,32 @@ function refreshPlayerName(chatId) {
   const slot = chatListEl.querySelector(`.chat-card[data-chat-id="${chatId}"] .player-info-slot`);
   if (slot) slot.innerHTML = renderPlayerInfo(chatId);
 }
+// With the Player Profile switched on, the lookup answers with `profile`: the name and the Secret Wallet come from there.
+const PROFILE_REFRESH_MS = [2_500, 12_000];
+// After a claim was saved, changed or undone: read the numbers again. The second try is for a change still being written.
+function refreshWallet(username, brand, attempt = 0) {
+  const shown = () => Object.entries(state).filter(([, s]) => s.matchedRow?.profile && s.username === username && s.brand === brand);
+  if (previewMode || !username || !shown().length) return;
+  setTimeout(async () => {
+    try {
+      const response = await fetch("/player-profile", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username, brand }) });
+      const data = await response.json();
+      if (data.wallet) {
+        for (const [chatId, s] of shown()) { s.matchedRow.profile = { ...s.matchedRow.profile, hasRow: true, wallet: data.wallet }; if (!playerNameEditor(chatId)) refreshPlayerName(chatId); }
+        saveState();
+      }
+      if ((data.pending || !data.wallet) && attempt + 1 < PROFILE_REFRESH_MS.length) refreshWallet(username, brand, attempt + 1);
+    } catch (_) { }
+  }, PROFILE_REFRESH_MS[attempt]);
+}
 async function savePlayerName(chatId) {
   if (state[chatId]?.lookupReadOnly) return;
   const edit = playerNameEditor(chatId);
   if (!edit || edit.busy) return;
   const name = edit.draft.trim();
-  if (!name || name.length > 200) {
-    edit.error = "Enter a name between 1 and 200 characters.";
+  const longest = edit.row.profile ? 60 : 200;
+  if (!name || name.length > longest) {
+    edit.error = `Enter a name between 1 and ${longest} characters.`;
     refreshPlayerName(chatId);
     return;
   }
@@ -3222,6 +3241,7 @@ async function savePlayerName(chatId) {
   refreshPlayerName(chatId);
   try {
     let savedName = name;
+    let inProfile = false;
     if (!previewMode) {
       const response = await fetch("/player-name", {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -3230,6 +3250,7 @@ async function savePlayerName(chatId) {
       const data = await response.json();
       if (!response.ok || !data.ok) throw new Error(data.error || "The name could not be saved. Please try again.");
       savedName = data.customerName;
+      inProfile = data.savedTo === "profile";
     }
     for (const [id, other] of Object.entries(state)) {
       if (other.matchedRow === edit.row || (!previewMode && edit.row.pnlRecordId && other.matchedRow?.pnlRecordId === edit.row.pnlRecordId)) {
@@ -3239,7 +3260,7 @@ async function savePlayerName(chatId) {
       }
     }
     saveState();
-    setStatus(previewMode ? "Preview name updated. The P&L file was not changed." : "Name saved to the P&L file.", "success");
+    setStatus(previewMode ? "Preview name updated. The P&L file was not changed." : inProfile ? "Name saved in the Player Profile." : "Name saved to the P&L file.", "success");
   } catch (error) {
     edit.error = error.message || "The name could not be saved. Please try again.";
   } finally {
@@ -3304,6 +3325,14 @@ function renderGeneralSupport(chatId) {
   </section>`;
 }
 
+// Current SW + Total Claim (a deduction, so zero or negative) = Balance SW. Not loaded: nothing is shown.
+function renderWallet(wallet) {
+  if (!wallet) return "";
+  const money = (value) => { const n = Number(value) || 0; return `${n < 0 ? "-" : ""}RM${Math.abs(n).toLocaleString("en-US", { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 })}`; };
+  const part = (label, value, extra = "") => `<div class="pi-field${extra}"><span class="pi-label">${label}</span><span class="pi-value">${value === null ? '<span class="pi-muted">—</span>' : money(value)}</span></div>`;
+  return `<div class="player-wallet" role="group" aria-label="Secret Wallet">${part("Current SW", wallet.current)}${part("Total Claim", wallet.total)}${part("Balance SW", wallet.balance, " wallet-balance")}${wallet.current === null ? '<span class="wallet-note">SW not in P&amp;L</span>' : ""}</div>`;
+}
+
 function renderPlayerInfo(chatId) {
   const s = state[chatId];
   const parts = [];
@@ -3316,15 +3345,15 @@ function renderPlayerInfo(chatId) {
   if (s.matchedRow) {
     if (!parts.length) parts.push(field("Last username", '<span class="pi-muted">—</span>'));
     const edit = playerNameEditor(chatId);
-    const canEditName = !s.lookupReadOnly && (previewMode || !!s.matchedRow.pnlRecordId);
+    const canEditName = !s.lookupReadOnly && (previewMode || !!s.matchedRow.pnlRecordId || !!s.matchedRow.profile?.hasRow);
     const hasName = !!String(s.matchedRow.customerName || "").trim();
     if (edit) {
       parts.push(`<div class="player-name-editor">
         <label class="pi-label" for="player-name-${escapeHtml(chatId)}">Name</label>
-        <input id="player-name-${escapeHtml(chatId)}" name="customerName" class="input player-name-input" value="${escapeHtml(edit.draft)}" maxlength="200" ${edit.busy ? "disabled" : ""} />
+        <input id="player-name-${escapeHtml(chatId)}" name="customerName" class="input player-name-input" value="${escapeHtml(edit.draft)}" maxlength="${edit.row.profile ? 60 : 200}" ${edit.busy ? "disabled" : ""} />
         <button type="button" class="secondary-btn player-name-action" data-action="savePlayerName" data-chat="${escapeHtml(chatId)}" ${edit.busy ? "disabled" : ""}>${edit.busy ? "Saving…" : "Save"}</button>
         <button type="button" class="secondary-btn player-name-action" data-action="cancelPlayerName" data-chat="${escapeHtml(chatId)}" ${edit.busy ? "disabled" : ""}>Cancel</button>
-        <span class="player-name-help">${previewMode ? "Preview only — the P&L file will not change." : "Saves to Title name in the P&L file."}</span>
+        <span class="player-name-help">${previewMode ? "Preview only — the P&L file will not change." : edit.row.profile ? "Saves in the Player Profile." : "Saves to Title name in the P&L file."}</span>
         ${edit.error ? `<span class="player-name-error" role="alert">${escapeHtml(edit.error)}</span>` : ""}
       </div>`);
     } else {
@@ -3334,6 +3363,7 @@ function renderPlayerInfo(chatId) {
     const tierDisplay = tier === "—" || /^tier\b/i.test(tier) ? tier : `Tier ${tier}`;
     const glow = globalThis.PgLive?.glow(chatId, s) || { className: "", style: "" };
     parts.push(field("Tier", isConfirmedNonVvip(s) ? '<span class="tier-pill tier-non-vvip">Non-VVIP</span>' : tier === "—" ? '<span class="pi-muted">—</span>' : `<span class="tier-pill${glow.className}"${glow.style}>${escapeHtml(tierDisplay)}</span>`, " pi-tier"));
+    if (s.matchedRow.profile?.wallet) parts.push(renderWallet(s.matchedRow.profile.wallet));
     if (s.forcedVipFor && !s.matchedRow.tier) {
       parts.push(field("Note", "Not on the VIP list yet — force looked up", " pi-wide"));
     }
@@ -7823,7 +7853,7 @@ chatListEl.addEventListener("click", async (e) => {
   }
 
   if (btn.dataset.action === "editPlayerName") {
-    if (!s?.matchedRow || (!previewMode && !s.matchedRow.pnlRecordId)) return;
+    if (!s?.matchedRow || (!previewMode && !s.matchedRow.pnlRecordId && !s.matchedRow.profile?.hasRow)) return;
     playerNameEdits.set(chatId, { row: s.matchedRow, username: s.username, brand: s.brand, original: s.matchedRow.customerName || "", draft: s.matchedRow.customerName || "", busy: false, error: "" });
     refreshPlayerName(chatId);
     card.querySelector(".player-name-input")?.focus();
@@ -8368,6 +8398,7 @@ chatListEl.addEventListener("click", async (e) => {
     }
     s.unclaimInFlight = false;
     reportClaim(chatId, null);
+    if (s.matchedRow?.profile) refreshWallet(s.username, s.brand);
 
     s.doubleBonusAck = "";
     const prevFirstAmount = String(s.releasedBonusAmount || "").split(" | ")[0];
@@ -9352,6 +9383,7 @@ async function resyncLoggedRecord(chatId) {
         doubleBonusAck: s.doubleBonusAck || "",
       });
     markCaseRecorded(s);
+    if (s.matchedRow?.profile) refreshWallet(s.username, s.brand);
     setStatus("Changes saved to Lark Base.", "success");
     return true;
   } catch (err) {
@@ -9504,6 +9536,7 @@ async function submitRecordOnce(chatId, { auto, reason } = {}) {
     s.logged = true;
     clearRecordRetry(chatId);
     markCaseRecorded(s);
+    if (s.matchedRow?.profile) refreshWallet(s.username, s.brand);
     saveState();
     setStatus(`Logged ${s.username} to Lark Base${auto ? ` (auto — ${reasonText.toLowerCase()})` : ""}.`, "success");
     renderChats(activeChats);

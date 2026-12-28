@@ -26,3 +26,5 @@ jobs:
         run: node scripts/runtime-smoke.mjs
       - name: Greeting server in the real Workers runtime (against a fake LiveChat)
         run: node scripts/greet-server-smoke.mjs
+      - name: Player Profile server in the real Workers runtime (without Lark keys)
+        run: node scripts/profile-server-smoke.mjs

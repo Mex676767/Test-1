@@ -1,0 +1,26 @@
+{
+	// Player Profile: claims, names and links for the two Lark tables. Deploy: npx wrangler deploy (from this folder).
+	// Secrets, never written here (npx wrangler secret put <NAME>): PROFILE_SECRET, LARK_APP_ID, LARK_APP_SECRET, LARK_BASE_APP_TOKEN,
+	// LARK_TABLE_BONUS_CLAIM_LOG (read by scripts/profile-topup.mjs only).
+	"name": "rtn-player-profile",
+	"main": "src/index.js",
+	"compatibility_date": "2026-10-01",
+	"compatibility_flags": ["nodejs_compat"],
+	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["ProfilePlayer", "ProfileHubObject"] }],
+	"durable_objects": {
+		"bindings": [
+			{ "name": "PROFILE_PLAYER", "class_name": "ProfilePlayer" },
+			{ "name": "PROFILE_HUB", "class_name": "ProfileHubObject" },
+			// The shared Lark queue (claude-lookup-review/worker-v2-deploy), so profile calls wait their turn with all the others.
+			{ "name": "LARK_SEARCH_QUEUE", "class_name": "MyDurableObject", "script_name": "rtn-lark-rate-queue" }
+		]
+	},
+	// If the site has LARK_QUEUE_NAME or LARK_QUEUE_LOCATION_HINT, set the same values here.
+	"vars": {
+		"LARK_QUEUE_PROTOCOL": "v2",
+		"LARK_TABLE_PNL": "tblGcTOGR9tTe5Ec",
+		"LARK_TABLE_PROFILE_TC": "tblO1cEAauDvqN6q",
+		"LARK_TABLE_PROFILE_ZYRA": "tbll61ZM9rgj2QoA"
+	},
+	"observability": { "enabled": true }
+}

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Bonus Setup</title>
   <link rel="stylesheet" href="style.css" />
-  <link rel="stylesheet" href="bonus-admin.css?v=20261227-10" />
+  <link rel="stylesheet" href="bonus-admin.css?v=20261228-1" />
   <link rel="stylesheet" href="pg-features.css?v=20261227-7" />
 </head>
 <body class="bonus-admin-page">
@@ -74,6 +74,21 @@
         <button id="pgHistoryRun" class="secondary-btn" type="button">Show history</button>
       </div>
       <div id="pgHistory" class="pg-history"></div>
+    </section>
+
+    <section class="bonus-admin-card" id="ppCard">
+      <div class="bonus-admin-section-head"><h2>Player Profile</h2><button id="ppReload" class="secondary-btn" type="button">Refresh</button></div>
+      <p class="bonus-admin-help">Only LiveChat logins on the Player Profile admin list can open this section. Use the LiveChat sign-in at the top of this page.</p>
+      <p id="ppStatus" class="bonus-admin-status" role="status"></p>
+      <div id="ppBody" hidden>
+        <div id="ppSwitches" class="pp-switches"></div>
+        <div id="ppTables"></div>
+        <h3>Problems</h3>
+        <p class="bonus-admin-help">Changes waiting for more than 10 minutes, changes that failed 5 times, players with two rows, and totals that would go past their limit.</p>
+        <div id="ppProblems" class="pg-history"></div>
+        <h3>Switch log</h3>
+        <div id="ppLog" class="pg-history"></div>
+      </div>
     </section>
 
     <section class="bonus-admin-card">
@@ -237,6 +252,7 @@ Active, Amount Eligible                           → Checkbox fields</pre>
   <script src="missed-chat-admin.js?v=20261224-4"></script>
   <script src="pg-features.js?v=20261228-4"></script>
   <script src="pg-admin.js?v=20261227-10"></script>
+  <script src="profile-admin.js?v=20261228-1"></script>
 
 </body>
 </html>

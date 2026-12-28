@@ -1,0 +1,92 @@
+// What the widget's server and the top-up script may ask the profile Worker. index.js holds the two Durable Objects.
+import { profileLark } from "./lark-profile.js";
+import { cleanName, PF, playerOf } from "../../functions/_lib/player-profile.js";
+import { toDisplay } from "../../functions/_lib/lark.js";
+
+const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+export const hubOf = (env) => env.PROFILE_HUB.get(env.PROFILE_HUB.idFromName("hub"));
+export const ledgerOf = (env, player) => env.PROFILE_PLAYER.get(env.PROFILE_PLAYER.idFromName(player.key));
+
+async function sameText(a, b) {
+  const digest = async (text) => new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(text ?? ""))));
+  const [x, y] = await Promise.all([digest(a), digest(b)]);
+  return x.reduce((diff, byte, i) => diff | (byte ^ y[i]), 0) === 0;
+}
+
+const bad = (message) => Object.assign(new Error(message), { status: 400 });
+const who = (input) => { const player = playerOf(input?.username, input?.brand); if (!player) throw bad("No profile table for this brand."); return player; };
+const each = async (players, job) => { if (!Array.isArray(players) || players.length > 50) throw bad("At most 50 players at a time."); return { answers: await Promise.all(players.map(job)) }; };
+const caseIdOf = (id) => { if (!/^rec[A-Za-z0-9]{4,40}$/.test(id || "")) throw bad("A claim ID is missing."); return id; };
+
+const routes = {
+  switches: (env) => hubOf(env).switches(),
+  prepare: (env, body) => ledgerOf(env, who(body.player)).ask("prepare", { player: who(body.player), caseId: caseIdOf(body.caseId) }),
+  // `was`: the player the case belonged to before this save. Another brand on the case moves its claim to the other row.
+  async claim(env, { player: now, was, caseId, table, before, after, at, from, until }) {
+    caseIdOf(caseId);
+    const report = { caseId, table, at, from, until, claimAt: until };
+    const player = playerOf(now?.username, now?.brand), old = playerOf(was?.username, was?.brand);
+    if (!was || old?.key === player?.key) return player ? ledgerOf(env, player).ask("event", { player, ...report, before, after }) : {};
+    const known = old && before ? (await ledgerOf(env, old).ask("known", { caseIds: [caseId] }))[caseId] : null;
+    if (old && before) await ledgerOf(env, old).ask("event", { player: old, ...report, before, after: null });
+    return player && after ? ledgerOf(env, player).ask("event", { player, ...report, before: known && known.state !== "unknown" ? null : before, after }) : {};
+  },
+  async name(env, { player, name }) {
+    const clean = cleanName(name);
+    if (!clean) throw bad("Enter a name between 1 and 60 characters on one line.");
+    if (!(await hubOf(env).switches()).read) return { off: true };
+    return ledgerOf(env, who(player)).ask("name", { player: who(player), name: clean });
+  },
+  // The copy of a player's row on this server.
+  find: async (env, { player }) => ({ row: await hubOf(env).find(who(player)) }),
+  wallet: (env, { player }) => ledgerOf(env, who(player)).ask("wallet", { player: who(player) }),
+  // A lookup: the row it read goes into the backup copy, and the chat's link is noted.
+  async looked(env, { player, row, link }) {
+    const hub = hubOf(env);
+    if (row) await hub.keepRow(who(player), row);
+    if (link) await hub.link({ player: who(player), ...link });
+    return {};
+  },
+  overview: (env) => hubOf(env).overview(),
+  async switch(env, { name, on, by }) {
+    const answer = await hubOf(env).setSwitch({ name, on, by: String(by || "").slice(0, 120) });
+    if (answer.refused) throw bad(answer.refused);
+    return answer;
+  },
+  // Retry, or "fixed by hand", for one line of the problem list.
+  async resolve(env, { id, how }) {
+    if (!["retry", "accept"].includes(how)) throw bad("Unknown action.");
+    const item = await hubOf(env).problem(String(id || ""));
+    const left = item ? await ledgerOf(env, item.player).ask(how, { caseId: item.caseId }) : {};
+    return { ...(await hubOf(env).overview()), message: left.problem || "" };
+  },
+  copy: (env, { restart }) => hubOf(env).copyStep({ restart: restart === true }),
+  // For the script (scripts/profile-topup.mjs): pages to read, and a few players at a time.
+  async scan(env, { what, group, table, pageToken }) {
+    const lark = profileLark(env), from = String(pageToken || "");
+    if (what === "cases" && /^tbl[A-Za-z0-9]{6,30}$/.test(table || "")) return lark.cases(table, from);
+    if (what === "log") return lark.claimLog(from);
+    if (what === "profiles" && ["TC", "ZYRA"].includes(group)) {
+      const { rows, next } = await lark.page(group, from);
+      return { next, rows: rows.map(({ recordId, createdAt, fields }) => ({ recordId, createdAt, username: toDisplay(fields[PF.username]).trim(), brand: toDisplay(fields[PF.brand]).trim() })) };
+    }
+    throw bad("Unknown page.");
+  },
+  known: (env, { players }) => each(players, async ({ player, caseIds }) => ledgerOf(env, who(player)).ask("known", { caseIds: caseIds.map(caseIdOf) })),
+  seed: (env, { players }) => each(players, ({ player, claims }) => ledgerOf(env, who(player)).ask("seed", { player: who(player), claims: claims.map((claim) => ({ ...claim, caseId: caseIdOf(claim.caseId) })) })),
+  seeded: (env, { claims }) => hubOf(env).seeded({ claims: Number(claims) || 0 }),
+  topup: (env, { players }) => each(players, ({ player, reports }) => ledgerOf(env, who(player)).ask("events", { player: who(player), reports: reports.map((report) => ({ ...report, caseId: caseIdOf(report.caseId), topup: true })) })),
+};
+
+export async function handleRequest(request, env) {
+  if (String(env.PROFILE_SECRET || "").length < 32) return json(503, { ok: false, error: "PROFILE_SECRET is not set (32 characters or more)." });
+  const what = new URL(request.url).pathname.slice(1);
+  if (what === "health" && request.method === "GET") return json(200, { ok: true });
+  if (request.method !== "POST" || !Object.hasOwn(routes, what)) return json(404, { ok: false });
+  if (!(await sameText(request.headers.get("Authorization"), `Bearer ${env.PROFILE_SECRET}`))) return json(401, { ok: false });
+  try { return json(200, { ok: true, ...(await routes[what](env, (await request.json().catch(() => null)) || {})) }); }
+  catch (error) {
+    if (error?.status !== 400) console.error(what, String(error?.message || error).slice(0, 200));
+    return json(error?.status || 502, { ok: false, error: String(error?.message || "It did not work. Try again.").slice(0, 200) });
+  }
+}

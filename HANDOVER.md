@@ -183,6 +183,34 @@ Risks: (a) during the switch (a few seconds while new deployments propagate) iso
 
 **Lever 2: a burst allowance for the gate (`GATE_BURST`, Worker variable, default 1 = today).** A token bucket on the start spacing: with `GATE_BURST=N`, an idle gate lets up to N starts go back to back (still at most `GATE_CONCURRENCY` in flight), the bucket refills at one start per `GATE_START_GAP_MS`, so the long-run rate stays 4/s and 60 s of traffic can never exceed the same average. A Lark throttle (1254290) empties the bucket and forces a bucket of 1 for 60 s, on top of the usual doubled gap and cooldown. Set it in `wrangler.jsonc` `vars` and `npx wrangler deploy` (off-peak). Stats: `burst` {size, effective, offUntil}, `bucketBursts` (starts that went ahead of the one-per-gap spacing), `throttlesWhileBursting` (a throttle within 5 s of such a start: if this is non-zero the allowance is too generous), and `perMinute.maxStartsPerSec` (the most starts in any 1 s that minute). Because Lark's 1254290 is probably a per-Base limit shared with the Base's automations (section 12), start with a small value (4-6), compare `scripts/lookup-latency.mjs` before and after, and watch `limited` / `throttlesWhileBursting`; set it back to 1 if either moves.
 
+## 14. Player Profile
+
+Worker **rtn-player-profile** (`profile-server/`): one Durable Object per player (Brand + Username) and one hub. It is the only thing in the app that writes to `Player Profile - TC` and `Player Profile - ZYRA`. **Both sites (test-1 and live-chat-widget.96ghq.com) must use the same Worker**, or a claim can be counted twice. Both switches start OFF.
+
+**Settings**
+- Worker, in `profile-server/wrangler.jsonc`: `LARK_TABLE_PNL`, `LARK_TABLE_PROFILE_TC`, `LARK_TABLE_PROFILE_ZYRA`, `LARK_QUEUE_PROTOCOL`; bindings `PROFILE_PLAYER`, `PROFILE_HUB`, `LARK_SEARCH_QUEUE` (the shared queue of `rtn-lark-rate-queue`, which must be in the same Cloudflare account).
+- Worker, with `npx wrangler secret put <NAME>`: `PROFILE_SECRET` (32 characters or more), `LARK_APP_ID`, `LARK_APP_SECRET`, `LARK_BASE_APP_TOKEN`, `LARK_TABLE_BONUS_CLAIM_LOG` (only the script needs this one).
+- Every site: `PROFILE_SERVER_URL`, `PROFILE_SECRET` (the same text), `LARK_TABLE_PROFILE_TC`, `LARK_TABLE_PROFILE_ZYRA`, `PROFILE_ADMIN_EMAILS` (LiveChat emails, with commas; empty = nobody). They also need the KV binding `UNKNOWN_TICKS` they have today.
+
+**Go live, in this order**
+1. Deploy the Worker: `cd profile-server`, then `npx wrangler deploy`; set the secrets; `<address>/health` answers `{"ok":true}`.
+2. Set the site settings on both sites and deploy the site. Both switches are OFF: nothing changes for agents.
+3. Dry run: `node scripts/profile-topup.mjs` (first set `PROFILE_SERVER_URL` and `PROFILE_SECRET`, and `CA_TABLES` when there is more than one Customer Approaching table). Look at the undecided claims it lists.
+4. Off-peak: `node scripts/profile-topup.mjs --save-old`. Go straight on to step 5: a claim edited in between is listed for the admin.
+5. Admin page > Player Profile: turn ON "Write claims and links to the profile". The server refuses this before step 4 was done.
+6. `node scripts/profile-topup.mjs --top-up`. Wait 5 minutes and do a dry run again: "Claims to add" must be 0. Solve what is on the problem list.
+7. Turn ON "Read name and SW from the profile".
+
+**Switch off:** turn the switch OFF on the admin page; sites notice within 15 seconds, without a deploy. After the write switch was OFF, run `--top-up` once more when it is ON again: it catches up claims, edits and undos from the time it was OFF, and counts nothing twice. If the Worker itself is the problem, remove `PROFILE_SERVER_URL` from the sites and redeploy.
+
+**How a claim counts once:** the save sends the case's whole state (amount, counter, Claim Secret). The player's object compares it with the amount it already applied and writes only the difference, as a final total. The write is stored before it is sent; without a clear answer the row is read again: the new total is there = done, the old total = write again, anything else = admin list. Tries: at once, then after 10 s, 30 s, 2 min, 10 min (listed after the 5th failure) and once more after 30 min. If the Worker cannot be reached, the change waits in KV `profile-out:<time>:<record id>` (90 days) and is sent with later saves and lookups.
+
+**Problem list:** `old` a claim from before the start time that was not saved; `start` the starting total could not be read before the claim; `time` not clear if the total includes the claim; `duplicate`; `limit`; `changed` or `gone` somebody changed or removed the row; `failed`; `pending` for more than 10 minutes. **Retry** tries again. **Fixed by hand** is for a row the admin corrected in Lark: the claim is taken as done and nothing is written.
+
+**Kept in the Worker:** claims 120 days after the last change, the last 100 switch changes, the newest links, and a backup copy of both tables (refreshed when a player is looked up or written, and completely every night at 04:30 Malaysia time, about one Lark call per 500 rows).
+
+**Limits:** claims changed by hand in Lark are not seen until a top-up run. A row the Google script adds in the same second as the app is found a minute later and listed.
+
 ## 11. Greeting server (Auto FRT)
 
 Worker **rtn-auto-greet** (`greet-server/`), one Durable Object per LiveChat account. Off until the settings in step 4 exist.
