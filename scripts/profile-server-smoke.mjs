@@ -60,5 +60,22 @@ try {
   await check(list.total === 1 && list.rows[0].balance === 82 && list.rows[0].claims === 2, `players: ${JSON.stringify(list)}`);
   await check((await post("player", { id: "recSmokeRow1" })).player?.wallet.total === -18, "one player");
   await check((await post("switch", { name: "write", on: false, by: "smoke" })).switches?.write.on === false, "write OFF");
-  await finish(0, "profile server smoke ok: secret, switches, old claims and a waiting change and the player table in the real runtime");
+  // Inquiries: refused before the old cases are marked; then counted once in the database, and the report's SQL runs here.
+  await check((await post("inquiry", { caseId: "recSmokeInq0", at: now })).off === true, "inquiry switch OFF must keep nothing");
+  await check((await post("switch", { name: "inquiries", on: true, by: "smoke" })).status === 400, "inquiry switch ON before the old cases were marked");
+  await post("inquirymarked");
+  await check((await post("switch", { name: "inquiries", on: true, by: "smoke" })).switches?.inquiries.on === true, "inquiry switch ON");
+  const inquiry = { caseId: "recSmokeInq1", createdAt: Date.parse("2027-01-04T10:00:00+08:00"), table: "tblSmoke00001", player, was: player, before: [], after: ["Game Tips", "TOP P&L"], at: now };
+  for (let i = 0; i < 2; i++) await check((await post("inquiry", inquiry)).kept === true, "inquiry kept");
+  await post("inquiry", { ...inquiry, after: ["Feedback", "TOP P&L"], at: now + 1 }); await wait(1_000);
+  for (const by of [["day"], ["week"], ["month", "inquiry"], ["brand", "player"], ["name"]]) {
+    const { report } = await post("inquiryreport", { query: { by, tier: "(empty)" } });
+    await check(report?.total === 2 && report.players === 1, `report by ${by}: ${JSON.stringify(report)}`);
+  }
+  const file = await post("inquirydownload", { query: { by: ["inquiry"] }, group: ["Feedback"], page: 1, by: "smoke", via: "test" });
+  await check(file.detail?.rows.length === 1 && file.detail.rows[0].case_id === "recSmokeInq1", `detail: ${JSON.stringify(file.detail)}`);
+  await check((await post("overview")).log[0].what === "download", "the download is written down");
+  await check((await post("players", { sort: "inquiries", down: true, inquiry: "Feedback", lastFrom: "2027-01-04" })).rows?.[0]?.inquiries === 2, "player table with inquiries");
+  await check((await post("inquirycases", { mode: "check", players: [] })).status === 400, "the script needs the copy of the profile tables first");
+  await finish(0, "profile server smoke ok: secret, switches, old claims and a waiting change, the player table and the inquiries in the real runtime");
 } catch (error) { await finish(1, error.stack || error.message); }

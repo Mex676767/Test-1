@@ -105,14 +105,14 @@ async function recordHandler(event) {
     var ownership = await readOwnershipMerged(recordId, body.username, agentName, [
       ...(maintenance ? ["Ticket ID", "Player Tier at Lookup"] : []),
       ...(profileServerOn(event.env) && !body.linkOnly ? CLAIM_COLUMNS : []),
-    ]);
+    ], profileServerOn(event.env) && !body.linkOnly);
     if (!ownedBy(ownership.owner, agentName)) {
       return { statusCode: 409, body: JSON.stringify({ ok: false, notOwner: true, owner: ownership.owner,
         error: "This case is logged under " + ownership.owner + " — not changed. Press Look up to log your own record." }) };
     }
 
     // The Player Profile hears about every save of a claim, and about every undo. It never holds up or fails the save.
-    const profile = claimWatch(event, recordId, body, ownership.fields);
+    const profile = claimWatch(event, recordId, body, ownership.fields, ownership.createdAt);
 
     if (body.unclaim) {
       if (!recordId) {

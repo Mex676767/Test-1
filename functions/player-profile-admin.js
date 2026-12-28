@@ -1,4 +1,4 @@
-// The admin page's "Player Profile" section: the player table, the problem list and the two switches (kept by the profile
+// The admin page's "Player Profile" section: the player table, the problem list and the switches (kept by the profile
 // Worker). Every action is checked here: only a LiveChat admin or a Leader (functions/_lib/profile-access.js).
 import { adapt } from "./_lib/adapt.js";
 import { cleanName, NAME_MAX } from "./_lib/player-profile.js";
@@ -28,8 +28,8 @@ export async function handler(event) {
   switch (body.action) {
     // The player table and one player: the numbers go straight back, without the rest of the section.
     case "players": {
-      const { q, group, brand, tier, vip, former, sort, down, page } = body.query || {};
-      return table(await askProfileServer(env, "players", { q, group, brand, tier, vip, former, sort, down: down === true, page }, 15_000));
+      const { q, group, brand, tier, vip, former, inquiry, lastFrom, lastTo, sort, down, page } = body.query || {};
+      return table(await askProfileServer(env, "players", { q, group, brand, tier, vip, former, inquiry, lastFrom, lastTo, sort, down: down === true, page }, 15_000));
     }
     case "player": return table(await askProfileServer(env, "player", { id: rowId(body.id) }, 15_000));
     case "refresh": return table(await askProfileServer(env, "refresh", {}, 15_000));
@@ -38,7 +38,7 @@ export async function handler(event) {
       return table(await askProfileServer(env, "rename", { id: rowId(body.id), name: cleanName(body.name) }, 45_000));
     case "list": await sendOutbox(env, { force: true }); answer = await askProfileServer(env, "overview", {}, 10_000); break;
     case "switch":
-      if (!["read", "write"].includes(body.name) || typeof body.on !== "boolean") return reply(400, { ok: false, error: "Unknown switch." });
+      if (!["read", "write", "inquiries"].includes(body.name) || typeof body.on !== "boolean") return reply(400, { ok: false, error: "Unknown switch." });
       if (body.confirmed !== true) return reply(400, { ok: false, error: "Confirm the change first." });
       answer = await askProfileServer(env, "switch", { name: body.name, on: body.on, ...by }, 15_000);
       forgetSwitches();

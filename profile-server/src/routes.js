@@ -18,6 +18,7 @@ const who = (input) => { const player = playerOf(input?.username, input?.brand);
 const each = async (players, job) => { if (!Array.isArray(players) || players.length > 50) throw bad("At most 50 players at a time."); return { answers: await Promise.all(players.map(job)) }; };
 const caseIdOf = (id) => { if (!/^rec[A-Za-z0-9]{4,40}$/.test(id || "")) throw bad("A claim ID is missing."); return id; };
 
+const asked = async (promise) => { const answer = await promise; if (answer?.refused) throw bad(answer.refused); return answer; };
 const person = ({ by, via }) => ({ by: String(by || "").slice(0, 120), via: String(via || "").slice(0, 40) });
 
 const routes = {
@@ -57,6 +58,11 @@ const routes = {
   // Retry, or "fixed by hand", for one line of the problem list.
   async resolve(env, { id, how, by, via }) {
     if (!["retry", "accept"].includes(how)) throw bad("Unknown action.");
+    if (String(id).startsWith("inq:")) {
+      const item = await hubOf(env).problem(String(id)), left = await asked(hubOf(env).inquiries("resolve", String(id), how));
+      if (item && how === "accept") await hubOf(env).note({ what: "fixed", kind: "inquiry", claimId: item.caseId, brand: item.player.brand, ...person({ by, via }) });
+      return { ...(await hubOf(env).overview()), message: left.problem || "" };
+    }
     const item = await hubOf(env).problem(String(id || ""));
     const left = item ? await ledgerOf(env, item.player).ask(how, { caseId: item.caseId }) : {};
     if (item && how === "accept") await hubOf(env).note({ what: "fixed", claimId: item.caseId, brand: item.player.brand, ...person({ by, via }) });
@@ -88,6 +94,28 @@ const routes = {
   },
   known: (env, { players }) => each(players, async ({ player, caseIds }) => ledgerOf(env, who(player)).ask("known", { caseIds: caseIds.map(caseIdOf) })),
   seed: (env, { players }) => each(players, ({ player, claims }) => ledgerOf(env, who(player)).ask("seed", { player: who(player), claims: claims.map((claim) => ({ ...claim, caseId: caseIdOf(claim.caseId) })) })),
+  // ---- inquiries: a saved case, the report, and the steps of scripts/inquiry-import.mjs ----
+  inquiry: (env, { caseId, createdAt, table, player, was, before, after, at }) => asked(hubOf(env).inquiries("event", { caseId: caseIdOf(caseId), createdAt: Number(createdAt) || 0, table, player, was, before, after, at: Number(at) || Date.now() })),
+  inquiryreport: async (env, { query }) => ({ report: await hubOf(env).inquiryReport(query || {}), options: await hubOf(env).inquiryOptions() }),
+  inquirydetail: async (env, { query, group, page }) => ({ detail: await hubOf(env).inquiryDetail(query || {}, { group: [].concat(group ?? []).slice(0, 2), page }) }),
+  // The download is what the page shows. Who took it is written down first.
+  async inquirydownload(env, { query, group, page, by, via }) {
+    await hubOf(env).note({ what: "download", ...person({ by, via }) });
+    return { report: await hubOf(env).inquiryReport(query || {}), ...(group ? { detail: await hubOf(env).inquiryDetail(query || {}, { group: [].concat(group).slice(0, 2), page }) } : {}) };
+  },
+  inquirytabs: async (env) => ({ tabs: await asked(hubOf(env).inquiries("tabs")) }),
+  inquiryimport: (env, { tab, from, to }) => { if (!(from >= 1 && to >= from && to - from < 5_000)) throw bad("At most 5,000 lines at a time."); return asked(hubOf(env).inquiries("importLines", { tab: String(tab || ""), from, to })); },
+  inquiryimported: (env) => asked(hubOf(env).inquiries("imported")),
+  inquirycompare: (env, { pageToken }) => asked(hubOf(env).inquiries("comparePage", { pageToken: String(pageToken || "") })),
+  inquirycases: (env, { players, mode }) => {
+    if (!["check", "mark", "add"].includes(mode) || !Array.isArray(players) || players.length > 50) throw bad("At most 50 players at a time.");
+    return asked(hubOf(env).inquiries("cases", { mode, players: players.map(({ player, cases }) => ({ player, cases: cases.map((item) => ({ ...item, caseId: caseIdOf(item.caseId) })) })) }));
+  },
+  inquirynameless: (env, { brand, caseIds }) => asked(hubOf(env).inquiries("nameless", { brand: String(brand || "").slice(0, 20), caseIds: [].concat(caseIds || []).map(caseIdOf) })),
+  inquirystatus: (env) => asked(hubOf(env).inquiries("status")),
+  inquirytestrow: (env) => asked(hubOf(env).inquiries("testRow")),
+  inquirymarked: (env) => hubOf(env).inquiriesMarked(),
+  inquiryadded: (env, { epoch }) => hubOf(env).inquiriesAdded({ epoch }),
   toppedup: (env, { epoch }) => hubOf(env).toppedUp({ epoch }),
   seeded: (env, { claims }) => hubOf(env).seeded({ claims: Number(claims) || 0 }),
   topup: (env, { players }) => each(players, ({ player, reports }) => ledgerOf(env, who(player)).ask("events", { player: who(player), reports: reports.map((report) => ({ ...report, caseId: caseIdOf(report.caseId), topup: true })) })),

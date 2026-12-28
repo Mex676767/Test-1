@@ -10,11 +10,13 @@ import { forgetSwitches } from "../functions/_lib/profile-server.js";
 import { PlayerLedger } from "../profile-server/src/ledger.js";
 import { ProfileHub } from "../profile-server/src/hub.js";
 import { profileLark } from "../profile-server/src/lark-profile.js";
+import { inquirySheet, inquiryTable } from "../profile-server/src/lark-inquiry.js";
+import { INQUIRY_COLUMNS } from "../functions/_lib/inquiry-groups.js";
 import { handleRequest } from "../profile-server/src/routes.js";
 
 export const SECRET = "test-profile-secret-0123456789-0123456789";
 const SERVER = "https://profile.test";
-export const T = { ca: "tblCustomer1", pnl: "tblPnl00001", TC: "tblProfileTC", ZYRA: "tblProfileZY", log: "tblClaimLog1", logins: "tblLogins001" };
+export const T = { ca: "tblCustomer1", pnl: "tblPnl00001", TC: "tblProfileTC", ZYRA: "tblProfileZY", log: "tblClaimLog1", logins: "tblLogins001", inquiry: "tblInquiry01" };
 export const AT = Date.parse("2026-12-30T10:00:00+08:00");
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
@@ -47,9 +49,43 @@ export class Kv {
   async list({ prefix = "", limit = 1000 } = {}) { const names = [...this.map.keys()].filter((k) => k.startsWith(prefix)).sort().slice(0, limit); return { keys: names.map((name) => ({ name })), list_complete: true }; }
 }
 
-export async function world(t, { write = true, read = false, seeded = true, server = true } = {}) {
+// A fake Lark Sheet: tabs with lines of cells. A cell keeps text as text and numbers as numbers, like Lark does with a value
+// in quotes; a number-like text on a cell without the text format loses its zeros, which is what the app has to prevent.
+export const HEADER = ["Date", "Time", "Brand", "Username", "Inquiry", "Count", "Case ID"];
+class Sheet {
+  constructor() { this.tabs = [this.tab("0pqEcv", "Inquiry Log 1", 0, 200, 7)]; this.tabs[0].lines[0] = [...HEADER]; this.calls = []; this.fail = null; this.busy = 0; this.overlap = 0; }
+  tab(id, title, index, rows, columns) { return { id, title, index, rows, columns, lines: [], formats: new Map() }; }
+  // An old row, as the owner filled it in.
+  old(day, time, brand, username, inquiry, count = 1, caseId = null) { const line = [Date.parse(`${day}T00:00:00Z`) / 86_400_000 + 25_569, time, brand, username, inquiry, count, caseId]; const { lines } = this.tabs[0]; lines.push(line); return lines.length; }
+  rows(title = "Inquiry Log 1") { return (this.tabs.find((tab) => tab.title === title)?.lines || []).slice(1).map((line) => [...(line || [])]); }
+  parse(range) { const [, id, c1, r1, c2, r2] = range.match(/^(\w+)!([A-Z])(\d+):([A-Z])(\d+)$/); return { tab: this.tabs.find((tab) => tab.id === id), c1: c1.charCodeAt(0) - 65, c2: c2.charCodeAt(0) - 65, r1: Number(r1), r2: Number(r2) }; }
+  read(range) { const { tab, c1, c2, r1, r2 } = this.parse(range); if (r1 > tab.rows) throw new Error("out of the sheet"); return Array.from({ length: Math.min(r2, tab.rows) - r1 + 1 }, (_, i) => Array.from({ length: c2 - c1 + 1 }, (_c, j) => tab.lines[r1 - 1 + i]?.[c1 + j] ?? null)); }
+  put({ range, values }) {
+    const { tab, c1, r1, r2 } = this.parse(range); if (r2 > tab.rows || values.length !== r2 - r1 + 1) throw new Error("out of the sheet");
+    values.forEach((row, i) => row.forEach((value, j) => { const line = (tab.lines[r1 - 1 + i] ||= []), at = `${c1 + j}:${r1 + i}`; line[c1 + j] = typeof value === "string" && /^\d+$/.test(value) && tab.formats.get(at) !== "@" ? Number(value) : value; }));
+  }
+  async answer(path, method, body) {
+    const call = { path, method, body }; this.calls.push(call);
+    const run = () => {
+      if (path === "metainfo") return { sheets: this.tabs.map((tab) => ({ sheetId: tab.id, title: tab.title, index: tab.index, rowCount: tab.rows, columnCount: tab.columns })) };
+      if (path.startsWith("values/")) return { valueRange: { values: this.read(decodeURIComponent(path.slice(7).split("?")[0])) } };
+      if (path.startsWith("values_batch_get")) return { valueRanges: decodeURIComponent(path.match(/ranges=([^&]+)/)[1]).split(",").map((range) => ({ values: this.read(range) })) };
+      if (path === "styles_batch_update") { for (const { ranges, style } of body.data) for (const range of ranges) { const { tab, c1, c2, r1, r2 } = this.parse(range); if (r2 > tab.rows) throw new Error("out of the sheet"); for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) tab.formats.set(`${c}:${r}`, style.formatter); } return {}; }
+      if (path === "values_batch_update") { for (const item of body.valueRanges) this.put(item); return {}; }
+      const tab = this.tabs.find((one) => one.id === body.dimension?.sheetId);
+      if (path === "dimension_range" && method === "POST") { tab.rows += body.dimension.length; return {}; }
+      if (path === "dimension_range") { if (body.dimension.majorDimension !== "COLUMNS") throw new Error("rows are never deleted"); tab.columns -= body.dimension.endIndex - body.dimension.startIndex + 1; return {}; }
+      if (path === "sheets_batch_update") { const { title, index } = body.requests[0].addSheet.properties; const made = this.tab(`tab${this.tabs.length + 1}`, title, index, 200, 20); this.tabs.push(made); return { replies: [{ addSheet: { properties: { sheetId: made.id, title, index } } }] }; }
+      throw new Error(`unknown sheet call ${path}`);
+    };
+    if (this.busy++) this.overlap += 1;
+    try { await new Promise((resolve) => setImmediate(resolve)); const special = await this.fail?.(call, run); return special || json({ code: 0, data: run() }); } finally { this.busy -= 1; }
+  }
+}
+
+export async function world(t, { write = true, read = false, seeded = true, server = true, inquiries = false, tabRows } = {}) {
   const realNow = Date.now, realFetch = globalThis.fetch, started = realNow();
-  const w = { offset: 0, tables: {}, calls: [], sent: [], down: false, onLark: null, serverDown: false, background: [], kv: new Kv() };
+  const w = { offset: 0, tables: {}, calls: [], sent: [], down: false, onLark: null, serverDown: false, background: [], kv: new Kv(), sheet: new Sheet() };
   const clock = () => AT + w.offset + (realNow() - started);
   Date.now = clock;
   t.after(() => { Date.now = realNow; globalThis.fetch = realFetch; });
@@ -70,6 +106,7 @@ export async function world(t, { write = true, read = false, seeded = true, serv
   const lark = async (url, options) => {
     if (url.includes("tenant_access_token")) return json({ code: 0, tenant_access_token: "t", expire: 7200 });
     const { pathname, searchParams } = new URL(url);
+    if (pathname.includes("/sheets/v2/")) return w.down ? json({ code: 90235, msg: "busy" }) : w.sheet.answer(url.split("/shtTest01/")[1], options.method || "GET", options.body ? JSON.parse(options.body) : null);
     const [, table, rest = ""] = pathname.match(/tables\/([^/]+)\/(.*)$/);
     const method = options.method || "GET", body = options.body ? JSON.parse(options.body) : {};
     const rows = (w.tables[table] ||= new Map());
@@ -102,7 +139,7 @@ export async function world(t, { write = true, read = false, seeded = true, serv
 
   const env = w.env = {
     LARK_APP_ID: "app", LARK_APP_SECRET: "app-secret", LARK_BASE_APP_TOKEN: "base", LARK_TABLE_CUSTOMER_APPROACHING: T.ca, LARK_TABLE_PNL: T.pnl,
-    LARK_TABLE_PROFILE_TC: T.TC, LARK_TABLE_PROFILE_ZYRA: T.ZYRA, LARK_TABLE_BONUS_CLAIM_LOG: T.log, LARK_TABLE_AGENT_LOGINS: T.logins, UNKNOWN_TICKS: w.kv,
+    LARK_TABLE_PROFILE_TC: T.TC, LARK_TABLE_PROFILE_ZYRA: T.ZYRA, LARK_TABLE_BONUS_CLAIM_LOG: T.log, LARK_TABLE_AGENT_LOGINS: T.logins, LARK_TABLE_PLAYER_INQUIRY: T.inquiry, LARK_SHEET_INQUIRY_TOKEN: "shtTest01", LARK_SHEET_INQUIRY_TAB: "0pqEcv", UNKNOWN_TICKS: w.kv,
     ...(server ? { PROFILE_SERVER_URL: SERVER, PROFILE_SECRET: SECRET } : {}),
   };
   resetTokenCache(); forgetAdminLogins(); forgetProfileAccess(); initEnv(env); initLiveChat({ LIVECHAT_PAT: "pat-1", LIVECHAT_PAT_2: "pat-2" });
@@ -112,8 +149,9 @@ export async function world(t, { write = true, read = false, seeded = true, serv
   const background = (promise) => { w.background.push(promise.catch((error) => { w.failed = error; })); };
   const workerEnv = { ...env };
   const hubStorage = w.hubStorage = new Storage();
-  const makeHub = () => new ProfileHub({ storage: hubStorage, lark: profileLark(workerEnv), wake: (player) => ledgerFor(player.key).run(), now: clock });
+  const makeHub = () => new ProfileHub({ storage: hubStorage, lark: profileLark(workerEnv), inquiries: { table: inquiryTable(workerEnv), sheet: inquirySheet(workerEnv), ...(tabRows ? { tabRows } : {}) }, wake: (player) => ledgerFor(player.key).run(), now: clock, background });
   w.hub = makeHub();
+  w.restart = () => { w.hub = makeHub(); };
   const ledgerFor = w.ledgerFor = (key, { restart = false } = {}) => {
     const kept = objects.get(key);
     if (kept && !restart) return kept.ledger;
@@ -123,7 +161,9 @@ export async function world(t, { write = true, read = false, seeded = true, serv
     objects.set(key, { ledger, storage });
     return ledger;
   };
-  const hubStub = new Proxy({}, { get: (_, name) => (name === "setSwitch" ? (input) => w.hub.setSwitch(input).catch((error) => { if (error.status === 400) return { refused: error.message }; throw error; }) : (...args) => w.hub[name](...args)) });
+  const hubStub = new Proxy({}, { get: (_, name) => (name === "inquiries" ? (what, ...input) => w.hub.book[what](...input).catch((error) => { if (error.status === 400) return { refused: error.message }; throw error; })
+    : name === "inquiryReport" ? async (query) => w.hub.reportOf(query) : name === "inquiryDetail" ? async (query, how) => w.hub.detail(query, how) : name === "inquiryOptions" ? async () => w.hub.options()
+    : name === "setSwitch" ? (input) => w.hub.setSwitch(input).catch((error) => { if (error.status === 400) return { refused: error.message }; throw error; }) : (...args) => w.hub[name](...args)) });
   Object.assign(workerEnv, { PROFILE_HUB: { idFromName: (n) => n, get: () => hubStub }, PROFILE_PLAYER: { idFromName: (n) => n, get: (key) => ({ ask: async (what, input) => structuredClone(await ledgerFor(key)[what](input)) }) } });
 
   w.livechat = null;
@@ -156,6 +196,7 @@ export async function world(t, { write = true, read = false, seeded = true, serv
   if (seeded) await hubStorage.put({ seeded: { at: clock(), claims: 0 }, counts: { TC: { rows: 0, at: 1 }, ZYRA: { rows: 0, at: 1 } }, copiedAt: clock() });
   if (write) await w.hub.setSwitch({ name: "write", on: true, by: "admin@x.test" });
   if (read) await w.hub.setSwitch({ name: "read", on: true, by: "admin@x.test" });
+  if (inquiries) { await hubStorage.put("inquiriesReady", { at: 1 }); await w.hub.setSwitch({ name: "inquiries", on: true, by: "admin@x.test" }); }
   forgetSwitches();
 
   // ---- what an agent does ----
@@ -171,6 +212,15 @@ export async function world(t, { write = true, read = false, seeded = true, serv
   w.undo = (recordId) => w.save(recordId, { unclaim: true });
   w.profile = (id, table = T.ZYRA) => w.tables[table].get(id).fields;
   w.profiles = (table = T.ZYRA) => [...(w.tables[table]?.values() || [])].map((row) => row.fields);
+  // A row of the Player Inquiry table, and what must always be true for it.
+  w.inquiryRow = (username = "player1", brand = "RM") => {
+    const rows = [...(w.tables[T.inquiry]?.values() || [])].filter((row) => row.fields.Username === username && row.fields.Brand === brand);
+    if (rows.length > 1) throw new Error("two rows for one player");
+    const fields = rows[0]?.fields;
+    if (fields && fields["Total Inquiries"] !== INQUIRY_COLUMNS.reduce((sum, name) => sum + (fields[name] || 0), 0)) throw new Error("Total Inquiries is not the sum of the 30 columns");
+    return fields ? Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== 0)) : null;
+  };
+  w.counted = (username = "player1") => w.hub.all("SELECT inquiry, count FROM inquiries WHERE username = ? ORDER BY id", username).map((row) => `${row.inquiry}:${row.count}`);
   w.writes = () => w.calls.filter((call) => [T.TC, T.ZYRA].includes(call.table) && ["update", "create", "batch"].includes(call.kind));
   return w;
 }

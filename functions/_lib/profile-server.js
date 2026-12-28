@@ -1,6 +1,7 @@
 // The Player Profile Worker ("rtn-player-profile", profile-server/). It alone writes claims, names and links to the two
 // profile tables, and it keeps the two switches. Not set up (PROFILE_SERVER_URL, PROFILE_SECRET) = off: everything as before.
-//   KV profile-out:<time>:<record id> -> a saved claim the Worker could not be told about; sent again later
+// It also counts the inquiries (its switch "Save inquiries").
+//   KV profile-out:<time>:<record id>[:inquiry] -> a saved claim or inquiry the Worker could not be told about; sent again later
 import { claimOf, playerOf, pickRow, PF } from "./player-profile.js";
 import { CA, parseChatLink } from "./ca-row.js";
 import { isTrainingRecord } from "./training.js";
@@ -27,7 +28,8 @@ export async function askProfileServer(env, what, body = {}, timeout = 5_000) {
     });
     const data = await response.json();
     if (response.ok && data?.ok) return data;
-    return response.status === 400 ? { refused: true, error: String(data?.error || "") } : null;
+    // 404: this Worker is older and does not know the request (inquiries); kept, it would hold up the claims behind it.
+    return [400, 404].includes(response.status) ? { refused: true, error: String(data?.error || "") } : null;
   } catch (_) { return null; }
 }
 
@@ -48,7 +50,7 @@ export const CLAIM_COLUMNS = [CA.username, CA.brand, CA.inquiry, CA.amount, CA.c
 const claimIn = (fields) => claimOf({ claimSecret: fields?.[CA.claimSecret], inquiry: fields?.[CA.inquiry], amount: fields?.[CA.amount] });
 
 // Around one save of a case: before() is awaited, after() runs beside the agent's request. Neither can fail the save.
-export function claimWatch(event, recordId, body, row) {
+export function claimWatch(event, recordId, body, row, createdAt = 0) {
   const { env } = event;
   if (!profileServerOn(env) || isTrainingRecord(recordId)) return { before: async () => {}, after: () => {} };
   const username = toDisplay(row?.[CA.username]).trim() || String(body.username || "").trim();
@@ -71,6 +73,8 @@ export function claimWatch(event, recordId, body, row) {
       try {
         const until = Date.now();
         const { player, after } = wanted(fields);
+        // The case's inquiries. An undone claim says nothing: its inquiry stays counted until another one is chosen.
+        if (fields[CA.inquiry]?.length) event.waitUntil?.(deliver(env, { player, was, caseId: recordId, createdAt, table: TABLE_CUSTOMER_APPROACHING, before: namesIn(row?.[CA.inquiry]), after: namesIn(fields[CA.inquiry]), at: from }, "inquiry"));
         if (!playerOf(player.username, player.brand) && !playerOf(was.username, was.brand)) {
           if (after || held) console.log("Profile skipped: no profile table for this brand");
           return;
@@ -82,11 +86,12 @@ export function claimWatch(event, recordId, body, row) {
     },
   };
 }
-async function deliver(env, report) {
-  const answer = await askProfileServer(env, "claim", report, 10_000) || await askProfileServer(env, "claim", report, 10_000);
+const namesIn = (value) => [].concat(value ?? []).map((name) => toDisplay(name).trim()).filter(Boolean);
+async function deliver(env, report, what = "claim") {
+  const answer = await askProfileServer(env, what, report, 10_000) || await askProfileServer(env, what, report, 10_000);
   if (answer) { await sendOutbox(env); return; }
-  try { await env.UNKNOWN_TICKS.put(`${OUTBOX}${report.at}:${report.caseId}`, JSON.stringify(report), { expirationTtl: OUTBOX_SECONDS }); outboxAt = 0; }
-  catch (error) { console.error("Profile change lost: run the top-up", JSON.stringify({ claim: report.caseId, error: String(error?.message || error).slice(0, 80) })); }
+  try { await env.UNKNOWN_TICKS.put(`${OUTBOX}${report.at}:${report.caseId}${what === "claim" ? "" : `:${what}`}`, JSON.stringify(what === "claim" ? report : { ...report, what }), { expirationTtl: OUTBOX_SECONDS }); outboxAt = 0; }
+  catch (error) { console.error(what === "claim" ? "Profile change lost: run the top-up" : "Inquiry lost: run the inquiry script with --add", JSON.stringify({ case: report.caseId, error: String(error?.message || error).slice(0, 80) })); }
 }
 
 // ---- changes the Worker could not be told about ----
@@ -100,7 +105,7 @@ export async function sendOutbox(env, { force = false } = {}) {
   try {
     for (const { name } of (await env.UNKNOWN_TICKS.list({ prefix: OUTBOX, limit: 20 })).keys) {
       const report = JSON.parse((await env.UNKNOWN_TICKS.get(name)) || "null");
-      if (report && !(await askProfileServer(env, "claim", report))) return;
+      if (report && !(await askProfileServer(env, report.what || "claim", report))) return;
       await env.UNKNOWN_TICKS.delete(name);
     }
   } catch (error) { console.warn("Profile outbox not sent", String(error?.message || error).slice(0, 120)); }

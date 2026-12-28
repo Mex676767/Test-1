@@ -3,7 +3,16 @@
 (() => {
   const el = (id) => document.getElementById(id);
   const { esc, dateTime } = PgFeatures;
-  const SWITCHES = [["read", "Read name and SW from the profile"], ["write", "Write claims and links to the profile"]];
+  const SWITCHES = [["read", "Read name and SW from the profile"], ["write", "Write claims and links to the profile"], ["inquiries", "Save inquiries"]];
+  // What can be done about an inquiry on the problem list: [button, question, "Yes" button]. The others can only be tried again.
+  const INQUIRY_DONE = {
+    several: ["Already counted", "Is this case already in the old data? The app then adds nothing for it.", "Yes, already counted"],
+    sheet: ["Fixed by hand", "Did you correct this row in the sheet yourself? The app then leaves it as it is.", "Yes, it is corrected"],
+    time: ["Leave it out", "Leave this case out? Its inquiry is then not counted.", "Yes, leave it out"],
+    name: ["Internal bonus is right", "Is this option an internal bonus? It is then not listed again.", "Yes, it is"],
+    tab: ["OK, seen", "Take this line off the list?", "Yes"], player: ["OK, seen", "Take this line off the list?", "Yes"],
+  };
+  const doneText = (item) => (item.kind === "inquiry" ? INQUIRY_DONE[item.code] : item.claimId ? ["Fixed by hand", "Did you correct the player's row in Lark yourself? The app then takes this claim as done and writes nothing.", "Yes, it is corrected"] : null);
   const TABLES = { TC: "Player Profile - TC", ZYRA: "Player Profile - ZYRA" };
   let data = null, asking = "", busy = false, lastLogin = "";
 
@@ -44,7 +53,8 @@
   function draw() {
     el("ppBody").hidden = !data;
     if (!data) { list = null; return; }
-    el("ppCatchUp").innerHTML = data.catchUp ? `<p class="pp-catchup"><strong>Run the top-up to catch up.</strong> Claims were not written to the profile from ${dateTime(data.catchUp.from)} to ${dateTime(data.catchUp.to)}. Command: <span class="mono">node scripts/profile-topup.mjs --top-up</span></p>` : "";
+    el("ppCatchUp").innerHTML = (data.catchUp ? `<p class="pp-catchup"><strong>Run the top-up to catch up.</strong> Claims were not written to the profile from ${dateTime(data.catchUp.from)} to ${dateTime(data.catchUp.to)}. Command: <span class="mono">node scripts/profile-topup.mjs --top-up</span></p>` : "")
+      + (data.inquiries?.catchUp ? `<p class="pp-catchup"><strong>Run the inquiry script to catch up.</strong> Inquiries were not saved from ${dateTime(data.inquiries.catchUp.from)} to ${dateTime(data.inquiries.catchUp.to)}. Command: <span class="mono">node scripts/inquiry-import.mjs --add</span></p>` : "");
     el("ppSwitches").innerHTML = SWITCHES.map(([name, label]) => {
       const { on, by, at } = data.switches[name];
       const turn = on ? "OFF" : "ON";
@@ -53,18 +63,19 @@
         <div class="bonus-config-actions"><button type="button" class="secondary-btn" data-pp-ask="switch:${name}">Turn ${turn}</button></div>
         ${confirmBox(`switch:${name}`, `Turn ${turn} “${label}”?`, `Yes, turn ${turn}`)}</div>`;
     }).join("");
-    el("ppTables").innerHTML = `<p class="bonus-admin-help">Old claims saved as already applied: ${data.seeded ? `${data.seeded.claims}, ${dateTime(data.seeded.at)}` : "not yet"}.${data.waiting ? ` ${data.waiting} change(s) wait to be sent to the profile server.` : ""}</p>`
+    el("ppTables").innerHTML = `<p class="bonus-admin-help">Old claims saved as already applied: ${data.seeded ? `${data.seeded.claims}, ${dateTime(data.seeded.at)}` : "not yet"}.${data.waiting ? ` ${data.waiting} change(s) wait to be sent to the profile server.` : ""}</p>
+      <p class="bonus-admin-help">Inquiries in the app's database: ${data.inquiries?.rows ? `${data.inquiries.rows.toLocaleString("en-US")} rows, ${data.inquiries.total.toLocaleString("en-US")} inquiries` : "none yet"}. Old cases marked as counted: ${data.inquiries?.ready ? "yes" : "not yet"}.${data.inquiries?.waiting ? ` ${data.inquiries.waiting} wait for the next batch (every 5 minutes).` : ""}</p>`
       + data.tables.map((table) => `<p class="bonus-admin-help${table.warning ? " pp-warning" : ""}">${TABLES[table.group]}: ${table.rows === null ? "not counted yet" : `${table.rows.toLocaleString("en-US")} rows, counted ${dateTime(table.at)}`}${table.warning ? ". More than 18,000 rows: Lark stops at 20,000." : ""}</p>`).join("");
-    el("ppProblems").innerHTML = data.problems.length ? `<table class="tc-table"><thead><tr><th>Brand</th><th>Claim ID</th><th>Reason</th><th>Since</th><th></th></tr></thead><tbody>${data.problems.map((item) => `<tr>
+    el("ppProblems").innerHTML = data.problems.length ? `<table class="tc-table"><thead><tr><th>Brand</th><th>Case ID</th><th>Reason</th><th>Since</th><th></th></tr></thead><tbody>${data.problems.map((item) => { const done = doneText(item); return `<tr>
       <td>${esc(item.brand)}</td><td class="mono">${esc(item.claimId || "—")}</td><td>${esc(item.reason)}</td><td>${dateTime(item.since)}</td>
-      <td><div class="pp-actions"><button type="button" class="secondary-btn" data-pp-retry="${esc(item.id)}">Retry</button>${item.claimId ? `<button type="button" class="secondary-btn" data-pp-ask="accept:${esc(item.id)}">Fixed by hand</button>` : ""}</div>
-      ${confirmBox(`accept:${item.id}`, "Did you correct the player's row in Lark yourself? The app then takes this claim as done and writes nothing.", "Yes, it is corrected")}</td></tr>`).join("")}</tbody></table>` : '<p class="bonus-admin-help">No problems.</p>';
-    el("ppLog").innerHTML = data.log.length ? `<table class="tc-table"><thead><tr><th>When</th><th>What</th><th>Change</th><th>By</th><th>Access from</th></tr></thead><tbody>${data.log.map((line) => `<tr><td>${dateTime(line.at)}</td>${line.what === "fixed" ? `<td>Claim <span class="mono">${esc(line.claimId)}</span> (${esc(line.brand)})</td><td>Fixed by hand</td>` : `<td>${SWITCHES.find(([name]) => name === line.name)?.[1] || ""}</td><td>${line.on ? "ON" : "OFF"}</td>`}<td>${esc(line.by)}</td><td>${esc(line.via || "")}</td></tr>`).join("")}</tbody></table>` : '<p class="bonus-admin-help">No changes yet.</p>';
+      <td><div class="pp-actions">${["name", "tab", "player"].includes(item.kind && item.code) ? "" : `<button type="button" class="secondary-btn" data-pp-retry="${esc(item.id)}">Retry</button>`}${done ? `<button type="button" class="secondary-btn" data-pp-ask="accept:${esc(item.id)}">${done[0]}</button>` : ""}</div>
+      ${done ? confirmBox(`accept:${item.id}`, done[1], done[2]) : ""}</td></tr>`; }).join("")}</tbody></table>` : '<p class="bonus-admin-help">No problems.</p>';
+    el("ppLog").innerHTML = data.log.length ? `<table class="tc-table"><thead><tr><th>When</th><th>What</th><th>Change</th><th>By</th><th>Access from</th></tr></thead><tbody>${data.log.map((line) => `<tr><td>${dateTime(line.at)}</td>${line.what === "download" ? "<td>Inquiry report</td><td>Excel download</td>" : line.what === "fixed" ? `<td>${line.kind === "inquiry" ? `Inquiry ${line.claimId ? `<span class="mono">${esc(line.claimId)}</span>` : ""}` : `Claim <span class="mono">${esc(line.claimId)}</span>`}${line.brand ? ` (${esc(line.brand)})` : ""}</td><td>${line.kind === "inquiry" ? "Taken off the list" : "Fixed by hand"}</td>` : `<td>${SWITCHES.find(([name]) => name === line.name)?.[1] || ""}</td><td>${line.on ? "ON" : "OFF"}</td>`}<td>${esc(line.by)}</td><td>${esc(line.via || "")}</td></tr>`).join("")}</tbody></table>` : '<p class="bonus-admin-help">No changes yet.</p>';
   }
   // ---- the player table: read only, except the name ----
-  const FILTERS = [["ppBrand", "brand"], ["ppTier", "tier"], ["ppVip", "vip"], ["ppFormer", "former"]];
-  const HEAD = [["Username"], ["Name"], ["Brand"], ["Tier"], ["VIP Status"], ["Current SW", "", "num"], ["Total Claim", "", "num"], ["Balance SW", "balance", "num"], ["Total Bonuses Claimed", "claims", "num"]];
-  const query = { q: "", group: "", brand: "", tier: "", vip: "", former: "", sort: "username", down: false, page: 1 };
+  const FILTERS = [["ppBrand", "brand"], ["ppTier", "tier"], ["ppVip", "vip"], ["ppFormer", "former"], ["ppInquiry", "inquiry"]];
+  const HEAD = [["Username"], ["Name"], ["Brand"], ["Tier"], ["VIP Status"], ["Current SW", "", "num"], ["Total Claim", "", "num"], ["Balance SW", "balance", "num"], ["Total Bonuses Claimed", "claims", "num"], ["Total Inquiries", "inquiries", "num"], ["Last Inquiry", "lastInquiry"], ["Last Inquiry Time", "lastInquiryAt"]];
+  const query = { q: "", group: "", brand: "", tier: "", vip: "", former: "", inquiry: "", lastFrom: "", lastTo: "", sort: "username", down: false, page: 1 };
   let list = null, open = null, asked = 0, typing = 0, checks = 0, checkTimer = 0;
   const money = (value) => (value === null || value === undefined ? "—" : `${value < 0 ? "-" : ""}RM${Math.abs(value).toLocaleString("en-US", { minimumFractionDigits: value % 1 ? 2 : 0, maximumFractionDigits: 2 })}`);
   const walletBox = ({ current, total, balance }) => `<div class="pp-wallet"><div><span>Current SW</span><strong>${money(current)}</strong>${current === null ? "<span>SW not in P&amp;L</span>" : ""}</div><div><span>Total Claim</span><strong>${money(total)}</strong></div><div><span>Balance SW</span><strong>${money(balance)}</strong></div></div>`;
@@ -88,7 +99,7 @@
     if (!list) { open = null; return; }
     const brands = list.options.brand.filter((item) => !query.group || item.group === query.group).map((item) => item.code);
     for (const [id, name] of FILTERS) {
-      const values = name === "brand" ? brands : list.options[name];
+      const values = name === "brand" ? brands : name === "inquiry" ? [...list.options.inquiry.columns, ...list.options.inquiry.bonus] : list.options[name];
       el(id).innerHTML = `<option value="">All</option>${values.map((value) => `<option value="${esc(value)}">${esc(value)}</option>`).join("")}`;
       el(id).value = query[name]; // also refreshes the text the page's own dropdown shows
     }
@@ -96,7 +107,7 @@
     const head = HEAD.map(([label, sort, kind]) => `<th class="${kind || ""}"${sort && query.sort === sort ? ` aria-sort="${query.down ? "descending" : "ascending"}"` : ""}>${sort ? `<button type="button" class="pp-link" data-pp-sort="${sort}">${label} ${query.sort === sort ? (query.down ? "↓" : "↑") : "↕"}</button>` : label}</th>`).join("");
     el("ppRows").innerHTML = list.rows.length ? `<table class="tc-table pp-table"><thead><tr>${head}</tr></thead><tbody>${list.rows.map((row) => `<tr data-pp-open="${esc(row.id)}"${open?.id === row.id ? ' class="pp-opened"' : ""}>
       <td><button type="button" class="pp-link mono" aria-expanded="${open?.id === row.id}">${esc(row.username)}</button></td><td>${esc(row.name || "—")}</td><td>${esc(row.brand)}</td><td>${esc(row.tier || "—")}</td><td>${esc(row.vip || "—")}</td>
-      <td class="num">${money(row.current)}</td><td class="num">${money(row.total)}</td><td class="num">${money(row.balance)}</td><td class="num">${row.claims.toLocaleString("en-US")}</td></tr>${open?.id === row.id ? detail() : ""}`).join("")}</tbody></table>` : '<p class="bonus-admin-help">No players found.</p>';
+      <td class="num">${money(row.current)}</td><td class="num">${money(row.total)}</td><td class="num">${money(row.balance)}</td><td class="num">${row.claims.toLocaleString("en-US")}</td><td class="num">${row.inquiries.toLocaleString("en-US")}</td><td>${esc(row.lastInquiry || "—")}</td><td>${row.lastInquiryAt ? dateTime(row.lastInquiryAt) : "—"}</td></tr>${open?.id === row.id ? detail() : ""}`).join("")}</tbody></table>` : '<p class="bonus-admin-help">No players found.</p>';
     el("ppPages").innerHTML = `<span>${list.total.toLocaleString("en-US")} players · page ${list.page} of ${list.pages}</span><button type="button" class="secondary-btn" data-pp-page="${list.page - 1}"${list.page <= 1 ? " disabled" : ""}>Previous</button><button type="button" class="secondary-btn" data-pp-page="${list.page + 1}"${list.page >= list.pages ? " disabled" : ""}>Next</button>`;
   }
   function detail() {
@@ -104,6 +115,8 @@
     const link = (label, url) => `<span>${label}: ${url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">open chat</a>` : "—"}</span>`;
     return `<tr class="pp-detail"><td colspan="${HEAD.length}">${!player ? esc(open.error || "Loading…") : `${walletBox(player.wallet)}
       <div class="pp-counts">${player.counts.map((item) => `<div><span>${esc(item.name)}</span><strong>${item.count}</strong></div>`).join("")}</div>
+      <h4 class="pp-inquiries">Inquiries: ${player.inquiries.total.toLocaleString("en-US")}${player.inquiries.last ? ` <small>last: ${esc(player.inquiries.last)}, ${dateTime(player.inquiries.lastAt)}</small>` : ""}</h4>
+      ${player.inquiries.list.length ? `<div class="pp-counts">${player.inquiries.list.map((item) => `<div><span>${esc(item.name)}${item.col === item.name ? "" : " (internal bonus)"}</span><strong>${item.count.toLocaleString("en-US")}</strong></div>`).join("")}</div>` : ""}
       <p class="pp-more"><span>Last Claim Date: ${player.lastClaim ? dateTime(player.lastClaim).slice(0, 10) : "—"}</span>${link("Latest TG link", player.tg)}${link("Latest LC link", player.lc)}<span>Former VVIP: ${esc(player.former || "—")}</span></p>
       <form class="pp-name" data-pp-rename><label>Name <input class="input" name="name" maxlength="60" value="${esc(open.draft ?? player.name)}"${open.saving ? " disabled" : ""}></label><button class="secondary-btn"${open.saving ? " disabled" : ""}>${open.saving ? "Saving…" : "Save name"}</button><span role="status">${esc(open.error || "")}</span></form>`}</td></tr>`;
   }
@@ -134,6 +147,7 @@
   el("ppSearch").addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(() => search({ q: el("ppSearch").value.trim() }), 350); });
   el("ppGroup").addEventListener("change", () => search({ group: el("ppGroup").value, brand: "" }));
   for (const [id, name] of FILTERS) el(id).addEventListener("change", () => search({ [name]: el(id).value }));
+  for (const [id, name] of [["ppLastFrom", "lastFrom"], ["ppLastTo", "lastTo"]]) el(id).addEventListener("change", () => search({ [name]: el(id).value }));
   el("ppPages").addEventListener("click", (event) => { const page = Number(event.target.closest("[data-pp-page]")?.dataset.ppPage); if (page) { query.page = page; open = null; void loadPlayers(); } });
   el("ppRows").addEventListener("submit", (event) => { event.preventDefault(); if (!open?.saving) void rename(event.target.elements.name.value.trim()); });
   el("ppRows").addEventListener("click", (event) => {

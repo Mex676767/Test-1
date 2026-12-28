@@ -241,7 +241,7 @@ test("player table: columns, search, filters, sorting and 50 rows per page, with
   await w.pass(COPY_EVERY_MS + 60_000); const calls = w.calls.filter((c) => c.table !== T.logins).length;
   const first = await table(w);
   assert.deepEqual([first.total, first.pages, first.rows.length, first.rows[0].username, first.syncing], [121, 3, 50, "0123", false]); assert.ok(first.syncedAt > AT);
-  assert.deepEqual({ ...first.rows[2], id: "" }, { id: "", username: "p001", name: "", brand: "RM", tier: "Tier 3", vip: "VVIP", former: "", current: 1001, total: -1, balance: 1000, claims: 1 });
+  assert.deepEqual({ ...first.rows[2], id: "" }, { id: "", username: "p001", name: "", brand: "RM", tier: "Tier 3", vip: "VVIP", former: "", current: 1001, total: -1, balance: 1000, claims: 1, inquiries: 0, lastInquiry: "", lastInquiryAt: 0 });
   assert.deepEqual([(await table(w, { page: 3 })).rows.length, (await table(w, { page: 99 })).page], [21, 3]);
   const names = async (query) => (await table(w, query)).rows.map((row) => row.username);
   assert.deepEqual(await names({ q: "P01" }), Array.from({ length: 10 }, (_, i) => `p01${i}`)); assert.deepEqual(await names({ q: "o'neil 100%" }), ["p007"]); assert.deepEqual(await names({ q: "%" }), ["p007"]);
