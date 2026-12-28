@@ -202,7 +202,7 @@ test('the button: for the inquiry, or for a maintenance on this brand, and not o
 const OPTIONS = {
   queries: [{ value: 'wd_delay', label: 'WD DELAY' }, { value: 'OTHERS', label: 'OTHERS' }, { value: 'others_for_pym', label: 'OTHERS (FOR PYM)' }, { value: 'others_for_cs_cbd', label: 'OTHERS (FOR CS/CBD)' }],
   gateways: [{ value: 'ONEPAY', label: 'ONEPAY' }, { value: 'WINPAY', label: 'WINPAY' }, { value: 'cancel_withdrawal', label: 'CANCEL WITHDRAWAL' }],
-  statuses: [{ value: 'Open', label: 'Open' }, { value: 'SOLVED', label: 'CS TEAM SOLVED' }],
+  statuses: [{ value: 'Open', label: 'Open' }, { value: 'IN_PROGRESS', label: 'PYM PROCESSING' }, { value: 'SOLVED', label: 'CS TEAM SOLVED' }],
   levels: [{ value: 'VVIP', label: 'VVIP' }, { value: '4_8', label: '4-8' }],
   brands: [{ value: 'EZ96', label: 'EZ96' }, { value: 'VS96', label: 'VS96' }],
   departments: [{ id: 7, code: 'PYM_MYR', name: 'PAYMENT MYR/PHP/PKR' }, { id: 8, code: 'CS', name: 'CS' }],
@@ -234,7 +234,7 @@ test('each of the three buttons sends its own query type and payment gateway, wi
     const { model, sent } = form();
     complete(model, kind);
     assert.equal((await model.submit()).ok, true, kind);
-    assert.deepEqual(sent, [{ member_id: 'fakeplayer', member_platform: 'EZ96', query_type: query, status: 'Open', transaction_id: 'WD-1', payment_gateway: gateway, amount: 1250.5, remarks: Pg.TIER_V_REMARK, member_level: 'VVIP', toDepartment: 'PYM_MYR', market: 'MYR' }]);
+    assert.deepEqual(sent, [{ member_id: 'fakeplayer', member_platform: 'EZ96', query_type: query, status: 'IN_PROGRESS', transaction_id: 'WD-1', payment_gateway: gateway, amount: 1250.5, remarks: Pg.TIER_V_REMARK, member_level: 'VVIP', toDepartment: 'PYM_MYR', market: 'MYR' }]);
   }
 });
 
@@ -265,9 +265,10 @@ test('the payment gateway starts empty and may stay empty; Cancel Withdrawal kee
   assert.deepEqual(plain(strict.missing()), ['paymentGateway'], 'only when the ticket system itself insists on it');
 });
 
-test('the status is never asked for: the ticket system\'s default, else Open, also when the agent empties it', async () => {
-  for (const [statusDefault, expected] of [['SOLVED', 'SOLVED'], ['OPEN', 'Open'], ['', 'Open'], ['Renamed', 'Open']]) {
-    const { model, sent } = form({ statusDefault, required: ['status'] });
+test('the status is never asked for: PYM PROCESSING, also when the agent empties it; without that one the ticket default, else Open', async () => {
+  const without = OPTIONS.statuses.filter((option) => option.value !== 'IN_PROGRESS');
+  for (const [statuses, statusDefault, expected] of [[OPTIONS.statuses, 'OPEN', 'IN_PROGRESS'], [OPTIONS.statuses, '', 'IN_PROGRESS'], [without, 'SOLVED', 'SOLVED'], [without, 'OPEN', 'Open'], [without, '', 'Open'], [without, 'Renamed', 'Open']]) {
+    const { model, sent } = form({ statusDefault, required: ['status'], options: { ...OPTIONS, statuses } });
     complete(model, 'delay');
     assert.deepEqual([model.get('status'), model.problem('status'), model.isOptional('status'), plain(model.missing())], [expected, '', true, []]);
     model.set('status', '');
