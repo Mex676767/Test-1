@@ -162,3 +162,13 @@ test("account not known: the limited one is asked once, the chat is still found 
   assert.deepEqual([unknown.limited, unknown.notFound], [true, undefined], "not called missing while one account could not be asked");
   assert.deepEqual(w.calls, ["pat-one:list_chats", "pat-two:list_chats", "pat-two:list_archives"]);
 });
+
+test("a newer chat with the same customer: the one asked for has ended; isActive stays the newest one's, which Blast needs", async (t) => {
+  const w = limitedWorld(t, "");
+  const older = await w.ask({ chatId: "T0", realChatId: "C1", accountKey: "lc2" });
+  assert.deepEqual([older.threadEnded, older.isActive, older.threadId], [true, true, "T0"]);
+  assert.deepEqual(w.calls, ["pat-two:get_chat"], "no extra request");
+  const newest = await w.ask({ chatId: "T1", realChatId: "C1", accountKey: "lc2" });
+  assert.deepEqual([newest.threadEnded, newest.isActive], [undefined, true]);
+  assert.equal((await w.ask({ chatId: "C1", realChatId: "C1", accountKey: "lc2" })).threadEnded, undefined, "asked for the chat itself, not one thread");
+});
