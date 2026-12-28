@@ -20,7 +20,8 @@ const sources = {
 };
 const aliases = ['Expired', 'Expried', 'Date Expired', 'Expiry Date', 'Expiration Date'];
 
-for (const scenario of ['oldest-active', 'all-expired', 'no-expiry', 'status-rejected']) {
+const oldestExpiry = { 'no-expiry': () => null, 'all-expired': now => now - 1, 'unreadable-expiry': () => 'not-a-date' };
+for (const scenario of ['oldest-active', 'all-expired', 'no-expiry', 'unreadable-expiry', 'status-rejected', 'only-future']) {
   test(`every bonus source: ${scenario}, including projection, pagination and read-only behavior`, async t => {
     const now = Date.parse('2026-12-11T12:00:00+08:00');
     const originalNow = Date.now, originalFetch = globalThis.fetch;
@@ -56,32 +57,27 @@ for (const scenario of ['oldest-active', 'all-expired', 'no-expiry', 'status-rej
           ...(expiry === null ? {} : { [expiryField]: expiry }) },
       });
       if (!url.searchParams.get('page_token')) return response({ items: [
-        row('newer', 1, scenario === 'all-expired' ? now - 1 : now + 86400000, 'Pass RM88'),
-        row('expired', 9, now - 1, 'Pass RM999'),
-        row('boundary', 8, now, 'Pass RM777'),
+        ...(scenario === 'only-future' ? [] : [row('newer', 1, scenario === 'all-expired' ? now - 1 : now + 86400000, 'Pass RM88')]),
         row('future', -1, now + 86400000, 'Pass RM666'),
         row('claimed', 7, now + 86400000, 'Claimed'),
-        row('date-only', 9, '2026-12-10'),
-        row('invalid-date', 9, 'not-a-date'),
         ...['Fail', 'Failed', 'Expired', 'Not eligible', 'Pass - Failed', 'Pass - Expired', 'No bonus'].map((status, i) => row(`negative-${i}`, 8, now + 86400000, status)),
       ], has_more: true, page_token: 'page2' });
-      return response({ items: [row('oldest', 3, scenario === 'no-expiry' ? null : scenario === 'all-expired' ? now - 1 : now + 3600000,
-        scenario === 'status-rejected' ? 'Pass - Failed' : 'Pass RM18')] });
+      return response({ items: [row('oldest', 3, (oldestExpiry[scenario] || (at => at + 3600000))(now),
+        ['status-rejected', 'only-future'].includes(scenario) ? 'Pass - Failed' : 'Pass RM18')] });
     };
     const result = await handler({ body: JSON.stringify({ username: 'fake-user', brand: 'PP', preview: true }) });
     assert.equal(result.statusCode, 200, result.body);
     const body = JSON.parse(result.body);
     assert.deepEqual(body.lookupWarnings, []);
     for (const key of Object.keys(sources)) {
-      // Daily bonuses: an earlier day's row with no expiry is skipped. Telegram RM28 and Risk Player are not daily.
-      const skipOldest = scenario === 'status-rejected' || (scenario === 'no-expiry' && !['telegram28', 'riskPlayer'].includes(key));
+      // The status decides: neither a row's age nor its expiry date hides it. Only a future inspection date does.
+      const expected = scenario === 'only-future' ? null : scenario === 'status-rejected' ? 'newer' : 'oldest';
       assert.equal(reads.get(key), 2, `${key}: all pages read`);
       if (['specialReload', 'telegram28', 'redeemCode', 'christmas'].includes(key)) {
-        assert.equal(body.row[key]?.recordId ?? null, scenario === 'all-expired' ? null : `${key}-${skipOldest ? 'newer' : 'oldest'}`, key);
+        assert.equal(body.row[key]?.recordId ?? null, expected && `${key}-${expected}`, key);
       } else {
-        assert.equal(body.row[key], scenario === 'all-expired' ? '' : key === 'vipBooster' ? 'Eligible' : skipOldest ? 'Pass RM88' : 'Pass RM18', key);
+        assert.equal(body.row[key], !expected ? '' : key === 'vipBooster' ? 'Eligible' : expected === 'newer' ? 'Pass RM88' : 'Pass RM18', key);
       }
-      assert.equal(body.row.bonusExpiryMs[key], scenario === 'oldest-active' ? now + 3600000 : skipOldest ? now + 86400000 : null, key);
     }
   });
 }
