@@ -79,7 +79,5 @@ node "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\claim-log\
 ```
 It does the check first and asks for YES. To go back, use `--start-base`. The lines the Base table missed are then written too.
 
-**The second site** (live-chat-widget.96ghq.com) goes on writing its own claims to the Base table, and the database picks them up. But that site no longer sees claims from test-1. If an agent undoes a test-1 claim there, no undo line is written. So let everybody use test-1 first, or let the owner of that site add the two settings of step 5. Until then, an agent should not work the same case on both sites.
-
 ## If something goes wrong
 Remove `CLAIM_LOG_URL` from test-1 and deploy again. The site then writes to the Base table by itself, as before. Lines that were saved meanwhile stay in the database, and lines from the Base table still go into it.

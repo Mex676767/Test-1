@@ -38,7 +38,7 @@ export async function appendClaim(env, body, claim, options) {
   // Incomplete natural keys cannot be used safely for retries.
   if (warnings.length || Object.keys(safe).length !== CLAIM_FIELDS.length) throw Error('Bonus Claim Log schema is incomplete; claim history was not saved.');
   const identity = ['LiveChat Account', 'Chat ID', 'Thread ID', 'Program', 'Claim Time'];
-  const conditions = identity.map(name => (fields[name] === '' ? { field_name: name, operator: 'isEmpty', value: [] }
+  const conditions = identity.map(name => (options?.anyAge && fields[name] === '' ? { field_name: name, operator: 'isEmpty', value: [] }
     : { field_name: name, operator: 'is', value: name === 'Claim Time' ? ['ExactDate', String(fields[name])] : [fields[name]] }));
   const existing = await searchPage(table, conditions, { pageSize: 100, fieldNames: CLAIM_FIELDS });
   const match = existing.items.find(r => identity.every(name => text(r.fields?.[name]) === String(fields[name])));

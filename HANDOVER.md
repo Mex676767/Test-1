@@ -225,7 +225,7 @@ Worker **rtn-player-profile** (`profile-server/`): one Durable Object per player
 
 Worker **rtn-claim-log** (`claim-server/`), one Durable Object with SQL. **It is the main record of every claim and undo**; a line is never changed or deleted. Copies: a Lark Sheet, and the old Base table while the test period lasts. Go-live, stop and rollback: `CLAIM-LOG-GUIDE.md`.
 
-**Settings.** Worker secrets: `CLAIM_LOG_SECRET`, `LARK_APP_ID`, `LARK_APP_SECRET`, `LARK_BASE_APP_TOKEN`, `LARK_TABLE_BONUS_CLAIM_LOG`, `LARK_SHEET_CLAIM_LOG` (the sheet's link). Site: `CLAIM_LOG_URL`, `CLAIM_LOG_SECRET`. A site without them works on the Base table as before.
+**Settings.** Worker secrets: `CLAIM_LOG_SECRET`, `LARK_APP_ID`, `LARK_APP_SECRET`, `LARK_BASE_APP_TOKEN`, `LARK_TABLE_BONUS_CLAIM_LOG`, `LARK_SHEET_CLAIM_LOG` (the sheet's link). Site: `CLAIM_LOG_URL`, `CLAIM_LOG_SECRET`. A site without them works on the Base table exactly as before (compared with the old code call by call, 29/12/2026). The owner looks after test-1 only; live-chat-widget.96ghq.com has its own owner.
 
 **One line for one event.** Key: account, chat, thread, program and the widget's claim time. Rows of the Base table are also known by their record ID; two rows there with the same key stay two lines.
 
