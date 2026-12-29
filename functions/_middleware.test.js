@@ -67,7 +67,7 @@ test("every committed top-level path is classified: served as the widget, hidden
   catch (_) { return; }
   const widget = new Set(["index.html", "app.js", "auto-greet.js", "style.css", "deployment-refresh.js", "vendor", "blast", "knowledge", "qa",
     "bonus-admin.html", "bonus-admin.css", "bonus-admin.js", "transfer-count-admin.js", "exclusion-count-admin.js", "transcript-download-admin.js", "missed-chat-admin.js", "admin-controls.js",
-    "pg-features.js", "pg-features.css", "pg-admin.js", "pg-test.html", "pg-test.js", "profile-admin.js"]);
+    "pg-features.js", "pg-features.css", "pg-admin.js", "pg-test.html", "pg-test.js", "profile-admin.js", "inquiry-admin.js"]);
   const config = new Set(["_headers", "_routes.json", ".gitignore", "functions"]);
   const unclassified = new Set();
   for (const file of tracked) {

@@ -795,6 +795,17 @@ export function batchUpdateRecords(tableId, records) {
   });
 }
 
+// Several new rows in one call (at most 500), made all together or not at all. Answers with the records, in the same order.
+export function batchCreateRecords(tableId, records, { clientToken }) {
+  return withToken(async (token) => {
+    const res = await larkFetch(`https://open.larksuite.com/open-apis/bitable/v1/apps/${BASE_APP_TOKEN}/tables/${tableId}/records/batch_create?client_token=${encodeURIComponent(clientToken)}`,
+      { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify({ records }) });
+    const data = await res.json();
+    if (data.code !== 0) throw larkApiError(`Lark batch create failed on table ${tableId}: ${data.msg}`, res, data);
+    return data.data.records;
+  });
+}
+
 export function createRecord(...args) { return withToken((token) => createRecordWith(token, ...args)); }
 async function createRecordWith(token, tableId, fields, baseToken, { clientToken = '' } = {}) {
   const createUrl = `https://open.larksuite.com/open-apis/bitable/v1/apps/${baseToken || BASE_APP_TOKEN}/tables/${tableId}/records`

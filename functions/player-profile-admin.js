@@ -28,8 +28,8 @@ export async function handler(event) {
   switch (body.action) {
     // The player table and one player: the numbers go straight back, without the rest of the section.
     case "players": {
-      const { q, group, brand, tier, vip, former, sort, down, page } = body.query || {};
-      return table(await askProfileServer(env, "players", { q, group, brand, tier, vip, former, sort, down: down === true, page }, 15_000));
+      const { q, group, brand, tier, vip, former, inquiry, lastFrom, lastTo, sort, down, page } = body.query || {};
+      return table(await askProfileServer(env, "players", { q, group, brand, tier, vip, former, inquiry, lastFrom, lastTo, sort, down: down === true, page }, 15_000));
     }
     case "player": return table(await askProfileServer(env, "player", { id: rowId(body.id) }, 15_000));
     case "refresh": return table(await askProfileServer(env, "refresh", {}, 15_000));

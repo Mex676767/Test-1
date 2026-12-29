@@ -6,6 +6,7 @@ import { DurableObject } from "cloudflare:workers";
 import { PlayerLedger } from "./ledger.js";
 import { ProfileHub } from "./hub.js";
 import { profileLark } from "./lark-profile.js";
+import { inquirySheet, inquiryTable } from "./lark-inquiry.js";
 import { handleRequest, hubOf, ledgerOf } from "./routes.js";
 
 export class ProfilePlayer extends DurableObject {
@@ -24,7 +25,10 @@ export class ProfilePlayer extends DurableObject {
 export class ProfileHubObject extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
-    this.hub = new ProfileHub({ storage: ctx.storage, lark: profileLark(env), wake: (player) => ledgerOf(env, player).ask("run") });
+    this.hub = new ProfileHub({
+      storage: ctx.storage, lark: profileLark(env), inquiries: { table: inquiryTable(env), sheet: inquirySheet(env) }, wake: (player) => ledgerOf(env, player).ask("run"),
+      background: (promise) => ctx.waitUntil(promise.catch((error) => console.error("inquiries", error?.message))),
+    });
   }
   switches() { return this.hub.switches(); }
   goLive(input) { return this.hub.goLive(input); }
@@ -41,6 +45,13 @@ export class ProfileHubObject extends DurableObject {
   player(id) { return this.hub.player(id); }
   refresh() { return this.hub.refresh(); }
   link(input) { return this.hub.link(input); }
+  // Inquiries: saved cases, the report, and the script's steps. A refusal is an answer here too.
+  async inquiries(what, ...input) { try { return await this.hub.book[what](...input); } catch (error) { if (error?.status === 400) return { refused: error.message }; throw error; } }
+  async inquiriesGoLive(input) { try { return await this.hub.inquiriesGoLive(input); } catch (error) { if (error?.status === 400) return { refused: error.message }; throw error; } }
+  inquiriesAdded(input) { return this.hub.inquiriesAdded(input); }
+  inquiryReport(query) { return this.hub.reportOf(query); }
+  inquiryDetail(query, how) { return this.hub.detail(query, how); }
+  inquiryOptions() { return this.hub.options(); }
   alarm() { return this.hub.alarm(); }
 }
 

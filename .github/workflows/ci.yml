@@ -28,5 +28,7 @@ jobs:
         run: node scripts/greet-server-smoke.mjs
       - name: Player Profile server in the real Workers runtime (without Lark keys)
         run: node scripts/profile-server-smoke.mjs
+      - name: Inquiries on a real Durable Object database (rows read and written stay inside the free plan)
+        run: node scripts/inquiry-runtime-check.mjs
       - name: Bonus Claim Log server in the real Workers runtime (without Lark keys)
         run: node scripts/claim-server-smoke.mjs

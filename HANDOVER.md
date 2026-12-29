@@ -191,13 +191,13 @@ Worker **rtn-player-profile** (`profile-server/`): one Durable Object per player
 - Worker, in `profile-server/wrangler.jsonc`: `LARK_TABLE_PNL`, `LARK_TABLE_PROFILE_TC`, `LARK_TABLE_PROFILE_ZYRA`, `LARK_QUEUE_PROTOCOL`; bindings `PROFILE_PLAYER`, `PROFILE_HUB`, `LARK_SEARCH_QUEUE` (the shared queue of `rtn-lark-rate-queue`, which must be in the same Cloudflare account).
 - Worker, with `npx wrangler secret put <NAME>`: `PROFILE_SECRET` (32 characters or more), `LARK_APP_ID`, `LARK_APP_SECRET`, `LARK_BASE_APP_TOKEN`, `LARK_TABLE_BONUS_CLAIM_LOG` (only the script needs this one).
 - Every site: `PROFILE_SERVER_URL`, `PROFILE_SECRET` (the same text), `LARK_TABLE_PROFILE_TC`, `LARK_TABLE_PROFILE_ZYRA`. They also need `LARK_TABLE_AGENT_LOGINS` and the KV binding `UNKNOWN_TICKS` they have today.
-- Cloudflare plan: it works on Workers Free, but one used-up daily limit of the free plan stops every Durable Object of the account until 08:00 Malaysia time, the Lark queue and the greeting server too. Use Workers Paid ($5 a month for the account).
+- Cloudflare plan: it works on Workers Free, but one used-up daily limit of the free plan stops every Durable Object of the account until 08:00 Malaysia time, the Lark queue and the greeting server too. The owner stays on the free plan, so the Worker keeps well under the limits (section 16).
 
 **Who may open the admin section:** a LiveChat owner, vice owner or admin (asked from LiveChat), or a person whose row in *Livechat App Agent Logins* has Role = Leader (found by LiveChat Account + LiveChat Login of the sign-in). `functions/_lib/profile-access.js` checks it on every action and keeps the answer 5 minutes. If one of the two cannot be read, the other decides; both unreadable = refused. Whoever can edit that table can give this access.
 
 **What agents see:** only the player's name and its edit button. Current SW, Total Claim, Balance SW and the bonus counts are never sent to the widget; they are on the admin page only.
 
-**Go live, in this order**
+**Go live, in this order** (the short version with every command: `GO-LIVE-GUIDE.md`)
 0. No need to wait for the correction of Balance SW of SPIN321, RM68 and ONG66 (29/12/2026): the app reads Current SW and Total Claim from Lark at every claim. Wait until old rows are no longer being deleted from Customer Approaching.
 1. Deploy the Worker: `cd profile-server`, then `npx wrangler deploy`; set the secrets; `<address>/health` answers `{"ok":true}`.
 2. Set the site settings on both sites and deploy the site. Nothing is ON yet: a save or lookup only asks the Worker if it is ON (kept 15 seconds; a Worker that does not answer holds up one request in 15 seconds, by 2 seconds at most) and then does what it did before.
@@ -240,6 +240,24 @@ Worker **rtn-claim-log** (`claim-server/`), one Durable Object with SQL. **It is
 **The sheet** is one file for both logs: the tabs `Inquiry Log <n>` belong to Player Inquiry (Part 2), `Claim Log <n>` to this Worker, and neither touches the other's. `Claim Log 1` is the owner's own tab: it must be there, and empty or with the 11 headers; otherwise nothing is made or written. Its extra columns are left alone.
 
 **Limits.** Lark allows 2,000,000 cells in one tab, empty ones too: about 99,500 lines in `Claim Log 1` when it has 20 columns, 180,909 in the tabs the app makes later (11 columns). The next tab is made by itself. Free plan: the copy of 2,160 rows was measured at about 19,500 database writes, one claim at 13, of 100,000 a day. The daily cleanup no longer touches the claim log.
+
+## 16. Player inquiries
+
+The same Worker counts every player inquiry. **The main copy is the hub's own SQL database** (SQLite in a Durable Object: at most 10 GB, about 60 to 100 MB for a year of 19,000 inquiries a month, never expires). Lark gets the results: the table *Player Inquiry* (one row per player) and the Lark Sheet *VIP RTN - Player Inquiry Detail (all records)* (one row per inquiry). Off until `inquiry-import.mjs --add` has run (it needs a dry run of the last 60 minutes and a typed YES; its first request `inquirygolive` turns it on), then always on (no button). Go live and emergency stop: `GO-LIVE-GUIDE.md`.
+
+**Settings (Worker only):** `LARK_TABLE_PLAYER_INQUIRY`, `LARK_SHEET_INQUIRY_TAB` (in `wrangler.jsonc`), `LARK_SHEET_INQUIRY_TOKEN` (`npx wrangler secret put`; the sheet's whole link or only its token). The Lark app needs the scope "View, comment, edit, and manage Sheets" and must be added to the sheet with edit rights.
+
+**Free plan (measured in the real runtime, 29/12/2026):** Workers Free stops EVERY Durable Object of the account, the Lark queue behind player search too, at 5 million database rows read or 100,000 written a day (reset 08:00 Malaysia). So: a save is only stored and counted in the 5-minute batch (about 70 rows read and 14 to 26 written for a new inquiry, however large the table is); the hourly copy of the profile tables skips pages that did not change (compared in full once in 20 hours; before, each hour read every row about 9 times); the hub counts what it uses (`used`), and above 3.5 million rows read the admin's lists wait until 08:00, never the agents. `scripts/inquiry-runtime-check.mjs` (CI) fails when a query reads the whole table again. A new query needs an index that SQLite really uses: a partial index is skipped unless its condition is written in the query.
+
+**The old lines** (`old-inquiries.js`): 91,846 lines of the sheet come into the database after `--add`, between 04:00 and 07:45 Malaysia, 500 lines every 20 seconds, at most 30,000 written rows a night (7 to 8 nights), and not on a night when the hub used much already. Then they are read once more and compared, and players and the Lark table are checked. Their ids are their line numbers, new rows start at 1,000,000. Until all are in, a table total = what the row had before the app's first write (`people.base`) + the new rows, and an old case that is saved again waits (`held`). If the table and the old lines differ for a player, the table keeps its number and the admin list says so. A sheet sorted meanwhile stops the import, with a notice.
+
+**Counting:** a normal save sends the case's inquiries; an undo sends nothing, so the old count stays until another inquiry is chosen (then old -1, new +1, same time). Only players with a Player Profile row; brand AS is skipped. Time = when the case was made. A case the Worker does not know from before 28/12/2026 22:17 is, when all old lines are in, compared with them by minute, brand, username and inquiry: one match = already counted; none = counted; the only old row of that minute has another inquiry = old -1, new +1; more matches = admin list.
+
+**Every 5 minutes** the table gets final totals computed from the database, and new sheet rows go to line numbers that were given out before. So a repeated batch never doubles anything. A corrected inquiry changes its own line; when that line is not found exactly once, the sheet is not touched and the admin list says so. At 250,000 rows, or near Lark's 2 million cells, the next tab ("Inquiry Log 2") is made in the same file. Table or sheet down: everything waits and is sent later; listed after 3 failed batches.
+
+**Lark calls:** the free plan allows 50 calls to other servers in one alarm; the searches go through the queue and do not count. One batch makes at most 15 table calls (updates of 200 rows, new rows of 100 in one call with the same `client_token` on a retry) and 30 sheet calls; the rest goes with the next batch. `tests/profile-world.mjs` fails any test in which one alarm makes more than 50. A moved line is looked for in the whole tab in every second batch at most, and not at all in a tab of more than about 130,000 lines (the admin list has it then). The inquiry of a claim that still has to add the player's Player Profile row waits for it.
+
+**Moving to a new month's Customer Approaching table:** set `CA_TABLES` to both table IDs (the new one first) before running a script. A case that is in both is counted once.
 
 ## 11. Greeting server (Auto FRT)
 

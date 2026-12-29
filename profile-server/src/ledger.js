@@ -438,7 +438,8 @@ export class PlayerLedger {
   async finish(row) {
     const { create, next, target, caseId, wantAt, startAt, startEnd } = this.write;
     const changes = { ...next, write: null };
-    if (caseId) changes[`case:${caseId}`] = this.withNewer(caseId, next[`case:${caseId}`], wantAt);
+    // `told` is from now, not from when the write began: it may have come onto the problem list since.
+    if (caseId) changes[`case:${caseId}`] = { ...this.withNewer(caseId, next[`case:${caseId}`], wantAt), told: this.cases.get(caseId)?.told };
     if (create) { changes.row = { recordId: row.recordId, ours: true, startAt, startEnd }; changes.checkAt = this.now() + DUPLICATE_CHECK_MS; }
     await this.keep(changes);
     await this.copy(row, target);

@@ -57,8 +57,8 @@ test("merged but not live yet: every answer and every Lark call is the one of to
     const w = await world(t, { write: false, seeded: false, ...options }); w.inPnl(); w.player({ fields: { Name: "Other Name" } }); setup?.(w); forgetSwitches();
     const c = w.openCase(), answers = [await look(w, { preview: false }), await w.save(c), await w.save(c, { releasedAmount: "RM28" }), await w.undo(c), await w.save(w.openCase({ Username: "player2" })), await rename(w, "Mr. X")];
     await w.settle(); await w.pass(2 * 86_400_000);
-    // The five claim columns are read in the same call; everything else must be equal.
-    const calls = w.calls.map(({ table, method, rest, body }) => ({ table, method, rest, body: { ...body, field_names: undefined } })).map((call) => JSON.stringify(call)).sort();
+    // The claim columns and the time a case was made are read in the same call; everything else must be equal.
+    const calls = w.calls.map(({ table, method, rest, body }) => ({ table, method, rest, body: { ...body, field_names: undefined, automatic_fields: undefined } })).map((call) => JSON.stringify(call)).sort();
     return { w, calls, answers: JSON.parse(JSON.stringify(answers, (key, value) => (/^(created|last_modified)_time$/.test(key) ? undefined : value))) };
   };
   await day({ server: false }); // Lark's column list is kept from the first time on
@@ -101,6 +101,13 @@ test("a claim costs 2 Lark calls more, and 4 more the first time a player is see
 
 // ---- links ----
 const link = (w, over) => w.hub.link({ player: { username: "player1", brand: "RM", group: "ZYRA", key: "RM|player1" }, telegram: false, at: AT, url: "https://my.livechatinc.com/chats/C1/T1", ...over });
+test("links: one removed row among many never makes more than 50 calls in one alarm, and the inquiries still go", async (t) => {
+  const w = await world(t, { inquiries: true, read: true }), ids = []; for (let i = 0; i < 80; i++) ids.push(w.player({ fields: { Username: `many${i}` } }));
+  for (let done = (await w.hub.copyStep({ restart: true })).done; !done;) ({ done } = await w.hub.copyStep());
+  for (let i = 0; i < 80; i++) await w.hub.link({ player: { username: `many${i}`, brand: "RM", group: "ZYRA", key: `RM|many${i}` }, telegram: false, url: `https://my.livechatinc.com/chats/C${i}/T${i}`, at: Date.now() });
+  w.tables[T.ZYRA].delete(ids[0]); const c = w.openCase({ Username: "many5" }); await w.save(c, { inquiry: ["KYC"], releasedAmount: "", claimSecret: false }); await w.settle(); await w.pass(20 * 60_000);
+  assert.ok(w.mostCalls > 30 && w.mostCalls <= 50, String(w.mostCalls)); assert.equal(w.inquiryRow("many5").KYC, 1); assert.equal(w.profiles().filter((row) => row["Link LC"] || Object.values(row).some((value) => String(value?.link || "").includes("livechatinc"))).length, 79);
+});
 test("links: one batch every 5 minutes, the newest of each kind, no older one, none for a player without a row", async (t) => {
   const w = await world(t, { read: true }); w.inPnl(); const id = w.player(); await look(w, { preview: false });
   await link(w, { at: AT + 5, url: "https://my.livechatinc.com/chats/C1/T2" }); await link(w, {}); // older
@@ -147,6 +154,16 @@ test("the copy: both tables read at once, then within every hour; unchanged rows
   await w.hubStorage.put("counts", { ZYRA: { rows: ROWS_WARNING + 1, at: 1 } });
   assert.equal((await w.hub.overview()).tables[1].warning, true);
   assert.equal(w.writes().length, 0);
+});
+test("the copy: a page that did not change is not compared row by row; a reading that stops half-way still finds the rows that are gone; once a day all is compared", async (t) => {
+  const w = await world(t, { read: true }); for (let i = 0; i < 1_100; i++) w.player({ fields: { Username: `many${i}` } }); await w.pass(COPY_EVERY_MS + 60_000);
+  const asked = []; const { sql } = w.hubStorage, exec = sql.exec; sql.exec = (query, ...values) => { if (/FROM rows WHERE (record_id IN|grp)/.test(query)) asked.push(query.slice(0, 20)); return exec(query, ...values); };
+  await w.pass(COPY_EVERY_MS + 60_000); assert.equal(asked.length, 0, "nothing changed: no row is read");
+  const all = [...w.tables[T.ZYRA].keys()]; w.tables[T.ZYRA].delete(all[3]); let calls = 0;
+  w.onLark = (call) => { if (call.kind === "search" && call.table === T.ZYRA && ++calls === 3) throw new Error("no connection"); };
+  await w.pass(COPY_EVERY_MS); w.onLark = null; await w.pass(COPY_EVERY_MS); assert.equal((await w.hub.players({ q: "many3" })).rows.some((row) => row.username === "many3"), false); assert.equal((await w.hub.players()).total, 1_099);
+  // Something went wrong in the copy itself: the daily full comparison puts it right.
+  w.hub.sql.exec("UPDATE rows SET fields = '{}', tier = 'wrong' WHERE username = 'many7'"); await w.pass(2 * COPY_EVERY_MS); assert.equal((await w.hub.players({ q: "many7", tier: "wrong" })).total, 1); await w.pass(24 * 3_600_000); assert.equal((await w.hub.players({ q: "many7", tier: "wrong" })).total, 0);
 });
 test("the copy: several pages; a page that was on its way does not go over what the app just wrote; an error starts again later; write switch only = once a night", async (t) => {
   const w = await world(t, { read: true }); w.inPnl(); const id = w.player(); const c = w.openCase();
@@ -259,7 +276,7 @@ test("player table: columns, search, filters, sorting and 50 rows per page, with
   await w.pass(COPY_EVERY_MS + 60_000); const calls = w.calls.filter((c) => c.table !== T.logins).length;
   const first = await table(w);
   assert.deepEqual([first.total, first.pages, first.rows.length, first.rows[0].username, first.syncing], [121, 3, 50, "0123", false]); assert.ok(first.syncedAt > AT);
-  assert.deepEqual({ ...first.rows[2], id: "" }, { id: "", username: "p001", name: "", brand: "RM", tier: "Tier 3", vip: "VVIP", former: "", current: 1001, total: -1, balance: 1000, claims: 1 });
+  assert.deepEqual({ ...first.rows[2], id: "" }, { id: "", username: "p001", name: "", brand: "RM", tier: "Tier 3", vip: "VVIP", former: "", current: 1001, total: -1, balance: 1000, claims: 1, inquiries: 0, lastInquiry: "", lastInquiryAt: 0 });
   assert.deepEqual([(await table(w, { page: 3 })).rows.length, (await table(w, { page: 99 })).page], [21, 3]);
   const names = async (query) => (await table(w, query)).rows.map((row) => row.username);
   assert.deepEqual(await names({ q: "P01" }), Array.from({ length: 10 }, (_, i) => `p01${i}`)); assert.deepEqual(await names({ q: "o'neil 100%" }), ["p007"]); assert.deepEqual(await names({ q: "%" }), ["p007"]);

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Bonus Setup</title>
   <link rel="stylesheet" href="style.css" />
-  <link rel="stylesheet" href="bonus-admin.css?v=20261228-7" />
+  <link rel="stylesheet" href="bonus-admin.css?v=20261229-1" />
   <link rel="stylesheet" href="pg-features.css?v=20261227-7" />
 </head>
 <body class="bonus-admin-page">
@@ -92,6 +92,9 @@
             <label>Tier<select id="ppTier" class="input" data-empty="All"></select></label>
             <label>VIP Status<select id="ppVip" class="input" data-empty="All"></select></label>
             <label>Former VVIP<select id="ppFormer" class="input" data-empty="All"></select></label>
+            <label>Inquiry<select id="ppInquiry" class="input" data-empty="All"></select></label>
+            <label>Last inquiry from<input id="ppLastFrom" class="input" type="date"></label>
+            <label>Last inquiry to<input id="ppLastTo" class="input" type="date"></label>
           </form>
           <div class="pp-synced"><span id="ppSynced" role="status"></span><button id="ppSync" class="secondary-btn" type="button">Refresh table</button></div>
           <div id="ppRows" class="pg-history"></div>
@@ -100,10 +103,34 @@
         <h3>Status</h3>
         <div id="ppTables"></div>
         <h3>Problems</h3>
-        <p class="bonus-admin-help">Changes waiting for more than 10 minutes, changes that failed 5 times (tried again every hour), players with two rows, and totals that would go past their limit.</p>
+        <p class="bonus-admin-help">Changes waiting for more than 10 minutes, changes that failed 5 times (tried again every hour), players with two rows, totals that would go past their limit, and inquiries that need a look.</p>
         <div id="ppProblems" class="pg-history"></div>
         <h3>Log</h3>
         <div id="ppLog" class="pg-history"></div>
+      </div>
+    </section>
+
+    <section class="bonus-admin-card" id="irCard">
+      <div class="bonus-admin-section-head"><h2>Inquiry report</h2><button id="irReload" class="secondary-btn" type="button">Refresh</button></div>
+      <p class="bonus-admin-help">Only LiveChat admins and Leaders can open this section. All numbers come from the app's own database. Times are Malaysia time.</p>
+      <form id="irFilters" class="pp-filters ir-filters">
+        <label>From<input id="irFrom" class="input" type="date"></label>
+        <label>To<input id="irTo" class="input" type="date"></label>
+        <label>Table<select id="irGroup" class="input"><option value="">All</option><option>TC</option><option>ZYRA</option></select></label>
+        <label>Brand<select id="irBrand" class="input" data-empty="All"><option value="">All</option></select></label>
+        <label>Tier (today)<select id="irTier" class="input" data-empty="All"><option value="">All</option></select></label>
+        <label>Inquiry<select id="irInquiry" class="input" data-empty="All"><option value="">All</option></select></label>
+        <label>Username<input id="irUsername" class="input" type="search" maxlength="100" autocomplete="off"></label>
+        <label>Group by<select id="irBy1" class="input"></select></label>
+        <label>Then by<select id="irBy2" class="input"></select></label>
+      </form>
+      <p id="irStatus" class="bonus-admin-status" role="status"></p>
+      <div id="irBody" hidden>
+        <div id="irTiles" class="pp-wallet"></div>
+        <p id="irNote" class="bonus-admin-help" hidden></p>
+        <div id="irChart" class="ir-chart"></div>
+        <div class="pp-synced"><span id="irShown"></span><button id="irDownload" class="secondary-btn" type="button">Download Excel</button></div>
+        <div id="irRows" class="pg-history"></div>
       </div>
     </section>
 
@@ -268,7 +295,8 @@ Active, Amount Eligible                           → Checkbox fields</pre>
   <script src="missed-chat-admin.js?v=20261224-4"></script>
   <script src="pg-features.js?v=20261228-4"></script>
   <script src="pg-admin.js?v=20261227-10"></script>
-  <script src="profile-admin.js?v=20261228-10"></script>
+  <script src="profile-admin.js?v=20261230-1"></script>
+  <script src="inquiry-admin.js?v=20261230-1"></script>
 
 </body>
 </html>

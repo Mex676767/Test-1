@@ -1,0 +1,9 @@
+{
+	// Only for scripts/inquiry-runtime-check.mjs: the hub of the profile Worker with a made-up Lark. Never deployed.
+	"name": "inquiry-runtime-check",
+	"main": "worker.js",
+	"compatibility_date": "2024-09-23",
+	"compatibility_flags": ["nodejs_compat"],
+	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["Check"] }],
+	"durable_objects": { "bindings": [{ "name": "CHECK", "class_name": "Check" }] }
+}

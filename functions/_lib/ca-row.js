@@ -72,31 +72,33 @@ export function summarizeRow(r) {
   };
 }
 
-export async function readOwnership(recordId, withFields = false) {
-  const rec = await getRecord(TABLE_CUSTOMER_APPROACHING, recordId);
+export async function readOwnership(recordId, withFields = false, withTime = false) {
+  const rec = await getRecord(TABLE_CUSTOMER_APPROACHING, recordId, withTime ? { automaticFields: true } : undefined);
   const f = (rec && rec.fields) || {};
   return {
     owner: toDisplay(f[CA.agentName]).trim(),
     blank: isBlank(f[CA.inquiry]) && isBlank(f[CA.status]),
     ...(withFields ? { fields: f } : {}),
+    ...(withTime ? { createdAt: Number(rec?.created_time) || 0 } : {}),
   };
 }
 
 // `extra`: more columns to read along, answered as `fields`, so a caller that needs them makes no read of its own.
-export async function readOwnershipMerged(recordId, username, agentName, extra = []) {
+// `withTime`: also when the row was made (createdAt).
+export async function readOwnershipMerged(recordId, username, agentName, extra = [], withTime = false) {
   const name = String(username || "").trim().toLowerCase();
   const me = String(agentName || "").trim();
   let reason = !name ? "noUsername" : !me ? "noAgent" : "";
   if (!reason) {
     try {
       const rows = await searchRecords(TABLE_CUSTOMER_APPROACHING, [{ field_name: CA.username, operator: "is", value: [name] }], undefined,
-        { fieldNames: [CA.agentName, CA.inquiry, CA.status, ...extra], pageSize: 500, timeoutMs: 15_000 });
+        { fieldNames: [CA.agentName, CA.inquiry, CA.status, ...extra], pageSize: 500, timeoutMs: 15_000, ...(withTime ? { automaticFields: true } : {}) });
       const row = rows.find((r) => r.record_id === recordId);
       if (!row) reason = "missing";
       else {
         const f = row.fields || {};
         const owner = toDisplay(f[CA.agentName]).trim();
-        if (owner && owner === me) return { owner, blank: isBlank(f[CA.inquiry]) && isBlank(f[CA.status]), ...(extra.length ? { fields: f } : {}), via: "search" };
+        if (owner && owner === me) return { owner, blank: isBlank(f[CA.inquiry]) && isBlank(f[CA.status]), ...(extra.length ? { fields: f } : {}), ...(withTime ? { createdAt: Number(row.created_time) || 0 } : {}), via: "search" };
         reason = owner ? "otherOwner" : "blankOwner";
       }
     } catch (_) { reason = "searchError"; }
@@ -104,7 +106,7 @@ export async function readOwnershipMerged(recordId, username, agentName, extra =
   larkClientStats.ownershipFallbacks++;
   larkClientStats.ownershipFallbackReasons[reason] = (larkClientStats.ownershipFallbackReasons[reason] || 0) + 1;
   noteCounter(`ownershipFallback:${reason}`);
-  return { ...(await readOwnership(recordId, extra.length > 0)), via: "get" };
+  return { ...(await readOwnership(recordId, extra.length > 0, withTime)), via: "get" };
 }
 
 export function ownedBy(owner, agent) {
