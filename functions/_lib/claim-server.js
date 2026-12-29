@@ -7,7 +7,15 @@ import { stableToken } from './idempotency.js';
 const OUTBOX = 'claim-out:';
 const WAITING = 'Claim is waiting to be sent to the claim database.';
 const warningKey = (body) => `qa-claim-warning:${body.accountKey}:${body.caRecordId}`; // like claimWarningKey: /qa-export then says the case is not complete
-const address = (env) => String(env?.CLAIM_LOG_URL || '').trim().replace(/\/+$/, '');
+// "https://name.workers.dev", also when it was pasted without https://, with quotes or with a path. '' = not an address: off.
+export function claimAddress(value) {
+  const text = String(value || '').replace(/^["'\s]+|["'\s]+$/g, '');
+  try {
+    const url = new URL(/^https?:\/\//i.test(text) ? text : `https://${text}`), here = ['127.0.0.1', 'localhost'].includes(url.hostname);
+    return here || (url.protocol === 'https:' && url.hostname.includes('.')) ? url.origin : '';
+  } catch (_) { return ''; }
+}
+const address = (env) => claimAddress(env?.CLAIM_LOG_URL);
 const secret = (env) => String(env?.CLAIM_LOG_SECRET || '').trim();
 export const claimServerOn = (env) => Boolean(address(env) && secret(env));
 

@@ -4,6 +4,8 @@ import vm from "node:vm";
 import { readFileSync } from "node:fs";
 import { handler as retention } from "../functions/qa-retention.js";
 import { world } from "./claim-world.mjs";
+import { claimAddress } from "../functions/_lib/claim-server.js";
+import { claimLog } from "../scripts/claim-log.mjs";
 
 const MIN = 60_000, DAY = 86_400_000;
 
@@ -70,6 +72,20 @@ test("an amount that is not a number: the agent is told at once, also when the d
   w.down.worker = true;
   assert.equal((await w.claim("RM much")).warnings.length, 1);
   assert.equal(w.kv.names("claim-out:").length, 0);
+});
+
+test("the address: also without https://, with quotes or with a path; something else is off, and the script says so without showing it", async (t) => {
+  for (const text of ["https://a.b.workers.dev", "a.b.workers.dev", ' "https://a.b.workers.dev/" ', "a.b.workers.dev/health"]) assert.equal(claimAddress(text), "https://a.b.workers.dev", text);
+  for (const text of ["", undefined, "http://a.b.workers.dev", "x".repeat(64), "node script.mjs --setup:"]) assert.equal(claimAddress(text), "", String(text));
+  const w = world(t), site = { ...w.env, CLAIM_LOG_URL: w.env.CLAIM_LOG_URL.replace("https://", "") };
+  await w.claim(18, { env: site });
+  assert.deepEqual([w.lines().length, w.kv.names("claim-out:").length], [1, 0]);
+  await w.claim(19, { env: { ...w.env, CLAIM_LOG_URL: "zz" } });
+  assert.equal(w.baseShort().at(-1), "ltvTest:19", "not an address: the Base table, as before");
+  const secret = "s".repeat(40), run = (url, key = secret) => claimLog({ url, secret: key, mode: "setup", log: () => {} });
+  await assert.rejects(run("k".repeat(50)), (error) => /CLAIM_LOG_URL is not a web address/.test(error.message) && !error.message.includes("kkk"));
+  await assert.rejects(run(""), /CLAIM_LOG_URL is empty/);
+  await assert.rejects(run("https://a.b.dev", "short"), (error) => /CLAIM_LOG_SECRET is too short/.test(error.message) && !error.message.includes("short\""));
 });
 
 test("a site without the settings works exactly as before", async (t) => {

@@ -14,6 +14,7 @@
 // Lark key is needed here. It prints counts, amounts, months and record IDs, never a name or a chat.
 import { pathToFileURL } from "node:url";
 import { askPerson } from "./go-live-check.mjs";
+import { claimAddress } from "../functions/_lib/claim-server.js";
 
 const LISTED = 50, BASE_LIMIT = 20_000, DAY_MS = 86_400_000;
 const count = (n) => Number(n).toLocaleString("en-US");
@@ -47,14 +48,15 @@ export function compare(database, place, cut, isBase = false) {
 const totalsOf = (database, cut) => compare(database, database.map((line) => ({ ...line, line: line.seq })), cut);
 
 export async function claimLog({ url, secret, mode = "check", fetcher = fetch, pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = console.log, question = askPerson }) {
-  if (!url || String(secret || "").length < 32) throw new Error("Set CLAIM_LOG_URL and CLAIM_LOG_SECRET first.");
-  const { protocol, hostname } = new URL(url);
-  if (protocol !== "https:" && !(protocol === "http:" && ["127.0.0.1", "localhost"].includes(hostname))) throw new Error("CLAIM_LOG_URL must start with https://");
+  const address = claimAddress(url);
+  secret = String(secret || "").trim();
+  if (!address) throw new Error(`CLAIM_LOG_URL ${String(url || "").trim() ? "is not a web address" : "is empty"}. Set it again. It looks like this: https://rtn-claim-log.<your name>.workers.dev`);
+  if (secret.length < 32) throw new Error(`CLAIM_LOG_SECRET ${secret ? "is too short (it has 32 characters or more)" : "is empty"}. Set it again.`);
   const ask = async (what, body = {}) => {
     for (let attempt = 0; ; attempt++) {
       let response, data;
       try {
-        response = await fetcher(`${url.replace(/\/+$/, "")}/${what}`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${secret}` }, body: JSON.stringify(body), signal: AbortSignal.timeout(120_000) });
+        response = await fetcher(`${address}/${what}`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${secret}` }, body: JSON.stringify(body), signal: AbortSignal.timeout(120_000) });
         data = await response.json();
       } catch (error) { data = { error: `no answer (${error.message})` }; }
       if (response?.ok && data?.ok) return data;
