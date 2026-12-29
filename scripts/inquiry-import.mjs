@@ -201,12 +201,12 @@ export async function inquiryImport({ url, secret, tables = [CA_TABLE], mode = "
     log(match ? "\nTHEY MATCH." : "\nTHEY DO NOT MATCH YET. Wait 6 minutes and run --compare. If it stays, send this text to Claude.");
   };
   // Agents go on working: what is not the same is looked at again after the next batch, up to half an hour.
-  const compareUntilDone = async (tries) => {
+  const compareUntilDone = async (tries, wait = 6 * 60_000) => {
     let seen;
     for (let i = 0; i < tries; i++) {
       seen = await compare();
       if (seen.match) break;
-      if (i < tries - 1) { log(`${n(seen.missing.length + seen.different.length)} cases and ${n(seen.table.differs.length + seen.table.gone.length)} players wait for the next batch (every 5 minutes)...`); await pause(6 * 60_000); }
+      if (i < tries - 1) { log(wait < 60_000 ? "Not the same. An agent may have changed a case while this was reading, so it reads once more..." : `${n(seen.missing.length + seen.different.length)} cases and ${n(seen.table.differs.length + seen.table.gone.length)} players wait for the next batch (every 5 minutes)...`); await pause(wait); }
     }
     showCompare(seen);
     const { old } = await ask("inquirystatus");
@@ -215,7 +215,7 @@ export async function inquiryImport({ url, secret, tables = [CA_TABLE], mode = "
     return seen;
   };
 
-  if (mode === "compare") return compareUntilDone(1);
+  if (mode === "compare") return compareUntilDone(2, 10_000);
 
   const before = await look("check");
   show(before);

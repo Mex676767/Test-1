@@ -285,6 +285,17 @@ test("Lark refuses: at most 50 calls in one alarm, and the sheet still gets its 
   const [gone] = [...w.tables[T.inquiry].values()].filter((row) => row.fields.Username === "many150"); w.tables[T.inquiry].delete(gone.record_id);
   await all(AT + 2 * HOUR, "KYC"); for (let i = 0; i < 4; i++) await batch(w); assert.deepEqual([w.inquiryRow("many299").KYC, w.inquiryRow("many150").KYC, await problems(w)], [2, 2, []]);
 });
+test("Lark refuses the new row of one player: the others get theirs, and that one stays on the admin's list", async (t) => {
+  const w = await start(t); for (let i = 0; i < 60; i++) { w.player({ fields: { Username: `many${i}` } }); await say(w, w.openCase({ Username: `many${i}` }, { createdAt: AT + i * 1_000 }), "KYC"); }
+  w.onLark = ({ table, kind, body }) => (table === T.inquiry && kind === "createMany" && body.records.some(({ fields }) => fields.Username === "many0") ? new Response(JSON.stringify({ code: 1254060, msg: "TextFieldConvFail" })) : null);
+  for (let i = 0; i < 6; i++) await batch(w); assert.deepEqual([w.tables[T.inquiry].size, w.inquiryRow("many0"), await problems(w)], [59, null, ["inq:table:failed"]]);
+  w.onLark = null; await batch(w); assert.deepEqual([w.tables[T.inquiry].size, w.inquiryRow("many0").KYC, await problems(w)], [60, 1, []]);
+});
+test("a case is changed while --compare is reading: it reads once more, and they match", async (t) => {
+  const w = await old(t), c = w.openCase({ Inquiry: ["KYC"] }, { createdAt: FRESH }); await script(w, "add"); await w.pass(HOUR); let n = 0;
+  const got = await script(w, "compare", { fetcher: async (url, options) => { const answer = await fetch(url, options); if (/inquirycases$/.test(url) && !n++) { await say(w, c, "Feedback"); await batch(w); } return answer; } });
+  assert.deepEqual([got.match, got.fresh.rows, n], [true, 0, 2]);
+});
 test("--compare while agents work: a case of the last minutes is not a mistake, and --add does not wait for the last of them", async (t) => {
   const w = await old(t); w.openCase({ Inquiry: ["KYC"] }, { createdAt: FRESH }); let busy = true;
   const work = async (time) => { for (let left = time; left > 0; left -= 2 * MIN) { if (busy && time >= 30_000) { await say(w, w.openCase({}, { createdAt: Date.now() }), "Feedback"); } await w.pass(Math.min(left, 2 * MIN)); } };

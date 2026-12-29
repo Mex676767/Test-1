@@ -379,6 +379,7 @@ export class ProfileHub {
         if (Object.keys(fields).length) batches[player.group].push(done); else await this.linkSaved(done);
       }
       let failed = false;
+      this.linksOneByOne = 0;
       for (const group of GROUPS) {
         if (!batches[group].length) continue;
         try { await this.lark.updateMany(group, batches[group]); for (const item of batches[group]) await this.linkSaved(item); }
@@ -386,6 +387,8 @@ export class ProfileHub {
           // One bad row (removed in Lark, for example) must not hold back the others for ever.
           if (Number(error?.code) > 0 && !error.retryable && batches[group].length > 1) {
             for (const item of batches[group]) {
+              if (this.linksOneByOne >= 40) { failed = true; break; } // the free plan's 50 calls for one alarm: the rest in 5 minutes
+              this.linksOneByOne += 1;
               try { await this.lark.updateMany(group, [item]); await this.linkSaved(item); }
               catch (one) { if (Number(one?.code) > 0 && !one.retryable) await this.storage.delete(item.key); else failed = true; }
             }
@@ -427,6 +430,8 @@ export class ProfileHub {
     if (linksAt && linksAt <= this.now() && (await this.switches()).write) await this.flushLinks();
     const inquiriesAt = await this.book.due();
     const batch = inquiriesAt && inquiriesAt <= this.now();
+    // Links that went one by one used this alarm's calls: the inquiries go with the next alarm, a second later.
+    if (batch && this.linksOneByOne) { this.linksOneByOne = 0; return this.plan(); }
     if (batch) await this.book.alarm();
     else {
       // The old inquiries, some every night. Never together with a batch: the calls of one alarm are limited.

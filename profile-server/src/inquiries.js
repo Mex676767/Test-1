@@ -36,7 +36,7 @@ const SHEET_BATCH = 500, FIX_BATCH = 100, TABLE_BATCH = 200;
 // The free plan allows 50 calls to other servers for one alarm. Searches do not count (the Lark queue makes them), every write
 // of the table and every call of the sheet does. What does not fit goes with the next batch.
 const TABLE_CALLS = 15, SHEET_CALLS = 30;
-const PEOPLE_BATCH = 1_000, LOOK_ONE_BY_ONE = 20, NEW_ROWS = 100, NEW_CALLS = 3, HELD_BATCH = 500;
+const PEOPLE_BATCH = 1_000, LOOK_ONE_BY_ONE = 20, NEW_ROWS = 100, NEW_CALLS = 8, HELD_BATCH = 500;
 const NO_PROFILE_MS = 60 * 60_000, CLAIM_MS = 10 * 60_000;
 
 const SCHEMA = [
@@ -62,6 +62,7 @@ export class InquiryBook {
     this.noProfile = new Map(); // player -> when Lark last said there is no Player Profile row
     this.kept = null; // { tab, title, end, next, phase, done, ... }: the old rows and how far they are (old-inquiries.js)
     this.named = new Set();
+    this.newRows = NEW_ROWS; this.refusedRows = new Set(); // new rows in one call, and the players whose row Lark refused
     for (const statement of SCHEMA) this.sql.exec(statement);
   }
   // The state of the old rows. Loaded before every job, so the rest can ask `this.done` without waiting.
@@ -403,12 +404,13 @@ export class InquiryBook {
     this.sql.exec("UPDATE people SET record_id = ?, base = ?, last_at = ?, last_inquiry = ?, total = total + ? WHERE player = ?", recordId, person.base, person.last_at, person.last_inquiry, first ? sumOf(values.c) : 0, person.player);
   }
   // Up to 100 new rows in one call. A group without a clear answer goes first the next time, the same players with the same
-  // token: Lark then never makes a second row. (When the call did arrive, all its rows were found a moment ago.)
+  // token: Lark then never makes a second row. (When the call did arrive, all its rows were found a moment ago.) A group that is
+  // refused is tried by halves, so one row Lark does not take cannot hold back the others; that one goes last from then on.
   async addRows(people, calls) {
-    let open = await this.storage.get("newrows"), left = people;
+    let open = await this.storage.get("newrows"), left = [...people].sort((a, b) => this.refusedRows.has(a.player) - this.refusedRows.has(b.player)), problem = null;
     for (let i = 0; i < NEW_CALLS && left.length && calls.left > 0; i++) {
       const again = open && left.filter((person) => open.players.includes(person.player));
-      const group = again && again.length === open.players.length ? again : left.slice(0, NEW_ROWS);
+      const group = again && again.length === open.players.length ? again : left.slice(0, this.newRows);
       const token = group === again ? open.token : `${group[0].player}|${group.length}|${this.now()}`;
       open = null;
       // Written down first that there was no row, or a row whose answer was lost would be taken for an old one the next time.
@@ -421,13 +423,22 @@ export class InquiryBook {
       calls.left -= 1;
       let made;
       try { made = await this.table.createMany(group.map((person) => ({ username: this.spelled({ key: person.player, username: person.username }), brand: person.brand, fields: this.fieldsOf(person, counts.get(person.player)) })), token); }
-      // Refused, so nothing was made: the next try is a new one.
-      catch (error) { if (Number(error?.code) > 0 && !error.retryable) await this.storage.delete("newrows"); throw error; }
+      catch (error) {
+        if (!(Number(error?.code) > 0) || error.retryable) throw error;
+        // Refused, so nothing was made: the next try is a new one.
+        await this.storage.delete("newrows");
+        problem = error;
+        if (group.length > 1) this.newRows = Math.ceil(group.length / 2);
+        else { this.refusedRows.add(group[0].player); left = left.filter((person) => person !== group[0]); }
+        continue;
+      }
+      this.newRows = Math.min(NEW_ROWS, this.newRows * 2);
       const rows = new Map(made.map((row) => [playerOf(cell(toDisplay(row.fields[IF.username])), cell(toDisplay(row.fields[IF.brand])))?.key, row.recordId]));
       for (const person of group) if (rows.has(person.player)) { person.record_id = rows.get(person.player); this.sql.exec("UPDATE people SET record_id = ? WHERE player = ?", person.record_id, person.player); }
       await this.storage.delete("newrows");
       left = left.filter((person) => !group.includes(person));
     }
+    if (problem) throw problem;
   }
 
   // ---- the Lark Sheet: one row per inquiry ----

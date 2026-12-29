@@ -101,6 +101,13 @@ test("a claim costs 2 Lark calls more, and 4 more the first time a player is see
 
 // ---- links ----
 const link = (w, over) => w.hub.link({ player: { username: "player1", brand: "RM", group: "ZYRA", key: "RM|player1" }, telegram: false, at: AT, url: "https://my.livechatinc.com/chats/C1/T1", ...over });
+test("links: one removed row among many never makes more than 50 calls in one alarm, and the inquiries still go", async (t) => {
+  const w = await world(t, { inquiries: true, read: true }), ids = []; for (let i = 0; i < 80; i++) ids.push(w.player({ fields: { Username: `many${i}` } }));
+  for (let done = (await w.hub.copyStep({ restart: true })).done; !done;) ({ done } = await w.hub.copyStep());
+  for (let i = 0; i < 80; i++) await w.hub.link({ player: { username: `many${i}`, brand: "RM", group: "ZYRA", key: `RM|many${i}` }, telegram: false, url: `https://my.livechatinc.com/chats/C${i}/T${i}`, at: Date.now() });
+  w.tables[T.ZYRA].delete(ids[0]); const c = w.openCase({ Username: "many5" }); await w.save(c, { inquiry: ["KYC"], releasedAmount: "", claimSecret: false }); await w.settle(); await w.pass(20 * 60_000);
+  assert.ok(w.mostCalls > 30 && w.mostCalls <= 50, String(w.mostCalls)); assert.equal(w.inquiryRow("many5").KYC, 1); assert.equal(w.profiles().filter((row) => row["Link LC"] || Object.values(row).some((value) => String(value?.link || "").includes("livechatinc"))).length, 79);
+});
 test("links: one batch every 5 minutes, the newest of each kind, no older one, none for a player without a row", async (t) => {
   const w = await world(t, { read: true }); w.inPnl(); const id = w.player(); await look(w, { preview: false });
   await link(w, { at: AT + 5, url: "https://my.livechatinc.com/chats/C1/T2" }); await link(w, {}); // older
