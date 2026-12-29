@@ -24,7 +24,7 @@ export const MONTHS = [
   { name: "November", table: "tbls7RmkQE9BfNye", caseDate: true, rows: 3_739, amounts: 1_790, cents: 5_948_770 },
   { name: "December", table: "tblrvDBbsHjdJ5QX", caseDate: true, rows: 172, amounts: 168, cents: 677_592 },
 ];
-const WANTED = ["Claim Secret", "Released amount", "Date Claim", "Created Date", "Username", "Brand", "Agent Name", "Inquiry", "Chat ID", "Thread ID", "LiveChat Account", "link", "ATL Approved By"];
+const WANTED = ["Claim Secret", "Released amount", "Date Claim", "Created Date", "Username", "Brand", "Agent Name", "PIC.", "PIC", "Inquiry", "Chat ID", "Thread ID", "LiveChat Account", "link", "ATL Approved By"];
 const NEEDED = ["Claim Secret", "Released amount", "Username"];
 const LISTED = 30, SAVE_ROWS = 250, SHEET_ROWS = 500;
 const count = (n) => Number(n).toLocaleString("en-US");
@@ -41,6 +41,11 @@ export function amountOf(value) {
 export function dateOf(value) {
   const plain = text(value);
   return plain === "" || plain === "0" ? 0 : /^\d{12,14}$/.test(plain) ? Number(plain) : NaN;
+}
+// A person column: the English name in Lark, or else the normal name.
+export function personOf(value) {
+  const list = value && typeof value === "object" && !Array.isArray(value) && "value" in value ? value.value : value;
+  return [list].flat().map((one) => (one && typeof one === "object" ? [one.en_name, one.name, one.text].map((name) => String(name ?? "").trim()).find(Boolean) || "" : String(one ?? "").trim())).filter(Boolean).join(", ");
 }
 // The chat and the thread out of the case's link, for a table without these two columns.
 export function chatOf(link) {
@@ -72,7 +77,7 @@ export function collect(tables, logged) {
   }
   const rows = [...kept].map(([id, { month, also, amount, claimed, made, fields, link }]) => ({
     case_id: id, chat: text(fields["Chat ID"]) || link.chat, thread: text(fields["Thread ID"]) || link.thread, account: text(fields["LiveChat Account"]),
-    agent: text(fields["Agent Name"]), brand: text(fields.Brand), program: "", inquiry: text(fields.Inquiry), amount, at: claimed || made, atl: text(fields["ATL Approved By"]),
+    agent: text(fields["Agent Name"]) || personOf(fields["PIC."]) || personOf(fields.PIC), brand: text(fields.Brand), program: "", inquiry: text(fields.Inquiry), amount, at: claimed || made, atl: text(fields["ATL Approved By"]),
     username: text(fields.Username), source: month.name,
     note: [...also.map((name) => `also in ${name} table`), claimed ? "" : made ? "case date used" : "no date", amount === null ? "no amount" : ""].filter(Boolean).join("; "),
   }));
@@ -167,6 +172,8 @@ export async function oldClaims({ env, mode = "dry-run", months = MONTHS, fetche
     log(`In two tables, kept once: ${[...found.twice].map(([pair, n]) => `${pair} ${count(n)}`).join(", ") || "0"}`);
     log(`Notes: case date used ${count(notes("case date used"))}, no date ${count(notes("no date"))}, no amount ${count(notes("no amount"))}`);
     log(`Usernames that start with 0: ${count(rows.filter((row) => row.username.startsWith("0")).length)}. Without a username: ${count(rows.filter((row) => !row.username).length)}. With a chat or thread ID: ${count(rows.filter((row) => row.chat || row.thread).length)}`);
+    const noAgent = rows.filter((row) => !row.agent);
+    log(`Without an agent name: ${count(noAgent.length)}${noAgent.length ? ` (${months.map(({ name }) => [name, noAgent.filter((row) => row.source === name).length]).filter(([, n]) => n).map(([name, n]) => `${name} ${count(n)}`).join(", ")})` : ""}`);
     if (found.noNumber.length) log(`Released amount is not a number, taken as "no amount": ${some(found.noNumber)}`);
     if (found.noDate.length) log(`A date could not be read: ${some(found.noDate)}`);
     return { matches, lines };
@@ -194,7 +201,7 @@ export async function oldClaims({ env, mode = "dry-run", months = MONTHS, fetche
     return matches;
   };
 
-  const check = goLiveCheck({ part: "old-claims", url: address, tables: months.map((month) => month.table), dryRuns, question, now, log });
+  const check = goLiveCheck({ part: "old-claims-2", /* 2: a dry run from before the PIC rule does not count */ url: address, tables: months.map((month) => month.table), dryRuns, question, now, log });
   const dryRun = mode === "import" ? check.dryRun() : null;
   if (mode === "import") { const { sheet } = await ask("oldsetup"); if (sheet !== "ok") throw new Error(`The Worker cannot use the tab for the old claims: ${sheet}`); }
   const read = await readAll(), { matches, lines } = report(read);

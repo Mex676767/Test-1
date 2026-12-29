@@ -122,10 +122,10 @@ It needs `CLAIM_LOG_URL` and `CLAIM_LOG_SECRET` in the same window (step 5). It 
 ```powershell
 node "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\old-claims\scripts\old-claims.mjs"
 ```
-**You should see:** the numbers of each month next to the expected ones, and `OK` or `DIFFERENT`. Send this text to Claude. There is no key and no player in it.
+**You should see:** the numbers of each month next to the expected ones, and `OK` or `DIFFERENT`. `Without an agent name` should be 0 (an empty Agent Name is filled from the column `PIC.`, then `PIC`). Send this text to Claude. There is no key and no player in it.
 
 ### C. Import
-Only after your OK. First deploy the Worker again, because the import is new in it:
+Only after your OK. First deploy the Worker again, because the import is new in it. test-1 needs no merge for this. The secrets stay as they are:
 ```powershell
 npx.cmd wrangler deploy --cwd "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\old-claims\claim-server"
 ```

@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { SECRET, URL_, world } from "./claim-world.mjs";
-import { amountOf, chatOf, dateOf, MONTHS, oldClaims } from "../scripts/old-claims.mjs";
+import { amountOf, chatOf, dateOf, MONTHS, oldClaims, personOf } from "../scripts/old-claims.mjs";
 import { OLD_COLUMNS } from "../claim-server/src/lark-claims.js";
 
 const MIN = 60_000;
@@ -78,6 +78,22 @@ test("the rules: which rows, once each, dates and notes; the dry run writes noth
   assert.match(w.said(), /July +4 \/ 2 \/ 1,260\.50 +2,747 \/ 1,355 \/ 52,541\.50 +DIFFERENT/); assert.match(w.said(), /nothing was written/);
   assert.doesNotMatch(w.said(), /player9|0123|Amy|First/);
   assert.deepEqual([writes(w), w.lines().length, w.saved().length, w.old1().length], [...before, 0, 0]);
+});
+
+test("no agent name: the person in PIC., then in PIC, with the English name first; the dry run counts who is left", async (t) => {
+  const person = (en_name, name = "Normal") => [{ id: "ou_1", name, en_name, email: "x@example.com" }], columns = [...COLUMNS, "PIC.", "PIC"];
+  const w = start(t, { columns: { July: columns.filter((name) => name !== "Agent Name"), August: columns, November: columns } });
+  await w.script("start");
+  const none = { "Agent Name": undefined };
+  const dot = w.put("July", { ...none, "PIC.": person("English"), PIC: person("Other") }), plain = w.put("July", { ...none, "PIC.": [], PIC: person("", "Only normal") });
+  const own = w.put("August", { "PIC.": person("English") }), empty = w.put("November", { "Agent Name": "", "PIC.": null, PIC: person("Nov") });
+  const nobody = w.put("July", none), nobody2 = w.put("October", { "Agent Name": "" });
+  const { rows } = await w.run("dry-run"), agent = (id) => rows.find((row) => row.case_id === id).agent;
+  assert.deepEqual([dot, plain, own, empty, nobody, nobody2].map(agent), ["English", "Only normal", "Amy", "Nov", "", ""]);
+  assert.match(w.said(), /Without an agent name: 2 \(July 1, October 1\)/); assert.doesNotMatch(w.said(), /English|Only normal|Nov\b|Amy|example/);
+  w.put("July", { ...none, PIC: person("Now") }, nobody); w.monthOf("October").rows.delete(nobody2);
+  await w.run("dry-run"); assert.match(w.said(), /Without an agent name: 0$/m);
+  assert.equal((await w.run("import")).matches, true); assert.equal(w.old1()[0][3], "English");
 });
 
 test("import: database and sheet, 14 columns, text stays text, nothing twice, and nothing else is touched", async (t) => {
@@ -159,10 +175,11 @@ test("a table with other columns: missing ones are named; without the amount or 
   const w = start(t, { columns: { July: COLUMNS.filter((name) => !["Chat ID", "Created Date"].includes(name)), August: COLUMNS.filter((name) => name !== "Claim Secret") } });
   w.put("July", { "Date Claim": null });
   await assert.rejects(w.run("dry-run"), /August: the table has no column Claim Secret/);
-  assert.match(w.said(), /July \(no column Created Date, Chat ID/);
+  assert.match(w.said(), /July \(no column Created Date, PIC\., PIC, Chat ID/);
 });
 
 test("amounts, dates and links as Lark gives them", () => {
+  assert.deepEqual([personOf({ type: 11, value: [{ name: "A", en_name: "B" }] }), personOf([{ name: "A", en_name: " " }, { en_name: "C" }]), personOf("Text"), personOf(null), personOf([])], ["B", "A, C", "Text", "", ""]);
   assert.deepEqual([amountOf(18), amountOf("RM1,250.5"), amountOf([{ text: "20" }]), amountOf(null), amountOf(""), amountOf("20 + 5")], [18, 1250.5, 20, null, null, NaN]);
   assert.deepEqual([dateOf(1785888000000), dateOf(null), dateOf(""), dateOf({ type: 5, value: [1785888000000] }), dateOf("5 August")], [1785888000000, 0, 0, 1785888000000, NaN]);
   assert.deepEqual([chatOf("https://my.livechatinc.com/archives/TH1"), chatOf("https://my.livechatinc.com/chats/CH1/TH1?x=1"), chatOf("")], [{ chat: "", thread: "TH1" }, { chat: "CH1", thread: "TH1" }, { chat: "", thread: "" }]);
