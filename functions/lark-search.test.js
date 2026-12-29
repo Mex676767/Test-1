@@ -361,7 +361,7 @@ test("lookup completes the first pass for every bonus table, then retries only f
   }
 });
 
-test("promotions select the oldest eligible unexpired row and exclude future inspections", async () => {
+test("promotions select the oldest eligible row whatever its age or expiry, and exclude future inspections", async () => {
   initEnv({
     LARK_TABLE_SPECIAL_RELOAD: "reload-table", LARK_TABLE_BONUS_CONFIG: "config-table",
     LARK_APP_ID: "app-id", LARK_APP_SECRET: "app-secret", LARK_BASE_APP_TOKEN: "base-token",
@@ -400,16 +400,16 @@ test("promotions select the oldest eligible unexpired row and exclude future ins
   try {
     const result = await handler({ body: JSON.stringify({ username: "inspect-user", brand: "PP", preview: true }) });
     const row = JSON.parse(result.body).row;
-    assert.equal(row["custom-pass"], "Eligible", "custom bonuses skip the expired oldest record");
-    assert.equal(row.topPnl, "", "an earlier day's Pass with no expiry is hidden");
-    assert.equal(row.ltvTest, "Pass RM28", "today's row wins over an earlier day's row with no expiry");
-    assert.equal(row.gracePeriod, "Pass - 88", "expired Pass is skipped");
+    assert.equal(row["custom-pass"], "Pass RM10", "a custom bonus with a passed expiry date is shown too");
+    assert.equal(row.topPnl, "Pass RM58", "an earlier day's Pass with no expiry is shown");
+    assert.equal(row.ltvTest, "Pass RM18", "the oldest Pass is shown first");
+    assert.equal(row.gracePeriod, "Pass - 58", "a passed expiry date does not hide a Pass");
     assert.equal(row.riskPlayer, "7D 20% Reload", "Risk Player eligibility remains visible");
     assert.equal(row.vipBooster, "", "future inspection is not eligible yet");
-    assert.equal(row.specialReload, null);
+    assert.deepEqual(row.specialReload, { recordId: "reload-table-0", status: "Pass RM28" });
     assert.deepEqual(row.telegram28, { recordId: "telegram-table-0", status: "Pass RM28" }, "Telegram accepts explicit Pass as well as Eligible");
-    assert.equal(row.redeemCode, null);
-    assert.equal(row.mooncake, "");
+    assert.deepEqual(row.redeemCode, { recordId: "redeem-table-0", status: "Pass" });
+    assert.equal(row.mooncake, "Pass RM20");
     assert.equal(row.vs96Feedback, "Feedback required", "a row with no inspection time is not hidden");
   } finally {
     globalThis.fetch = originalFetch;
@@ -441,6 +441,30 @@ test("Grace Period and Redeem Code select the oldest eligible date despite respo
   const { row } = JSON.parse(result.body);
   assert.equal(row.gracePeriod, "Pass - 58");
   assert.equal(row.redeemCode.recordId, "old");
+});
+
+test("a Pass inspected yesterday still shows after midnight; one with a future inspection date does not", async (t) => {
+  initEnv({
+    LARK_APP_ID: "app", LARK_APP_SECRET: "secret", LARK_BASE_APP_TOKEN: "base",
+    LARK_TABLE_CUSTOMER_APPROACHING: "cases", LARK_TABLE_LTV_DAY: "ltv-midnight",
+  });
+  const oneMinutePastMidnight = malaysiaMidnight(Date.now()) + 60_000, day = 86_400_000;
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const failed = { "SW Checker": "Failed", "Time of Inspection": oneMinutePastMidnight - 11 * day };
+  const future = { "SW Checker": "Pass RM88", "Time of Inspection": oneMinutePastMidnight + day };
+  const yesterday = { "SW Checker": "Pass RM28", "Time of Inspection": oneMinutePastMidnight - day };
+  let rows;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes("tenant_access_token")) return new Response(JSON.stringify({ code: 0, tenant_access_token: "token", expire: 3600 }));
+    const items = String(url).includes("/tables/ltv-midnight/") ? rows.map((fields, i) => ({ record_id: `r${i}`, created_time: i, fields })) : [];
+    return new Response(JSON.stringify({ code: 0, data: { items } }));
+  };
+  const ltvFor = async (username) => JSON.parse((await handler({ body: JSON.stringify({ username, brand: "SK", preview: true }) })).body).row.ltvTest;
+  rows = [failed, yesterday, future];
+  assert.equal(await ltvFor("midnight-user-1"), "Pass RM28");
+  rows = [failed, future];
+  assert.equal(await ltvFor("midnight-user-2"), "");
 });
 
 test("Malaysia midnight and inspection-day checks use GMT+8", () => {
