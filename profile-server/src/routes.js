@@ -92,7 +92,7 @@ const routes = {
   known: (env, { players }) => each(players, async ({ player, caseIds }) => ledgerOf(env, who(player)).ask("known", { caseIds: caseIds.map(caseIdOf) })),
   seed: (env, { players }) => each(players, ({ player, claims }) => ledgerOf(env, who(player)).ask("seed", { player: who(player), claims: claims.map((claim) => ({ ...claim, caseId: caseIdOf(claim.caseId) })) })),
   // ---- inquiries: a saved case, the report, and the steps of scripts/inquiry-import.mjs ----
-  inquiry: (env, { caseId, createdAt, table, player, was, before, after, at }) => asked(hubOf(env).inquiries("event", { caseId: caseIdOf(caseId), createdAt: Number(createdAt) || 0, table, player, was, before, after, at: Number(at) || Date.now() })),
+  inquiry: (env, { caseId, createdAt, table, player, was, before, after, claim, at }) => asked(hubOf(env).inquiries("event", { caseId: caseIdOf(caseId), createdAt: Number(createdAt) || 0, table, player, was, before, after, claim: claim === true, at: Number(at) || Date.now() })),
   inquiryreport: async (env, { query }) => ({ report: await asked(hubOf(env).inquiryReport(query || {})), options: await hubOf(env).inquiryOptions() }),
   inquirydetail: async (env, { query, group, page }) => ({ detail: await asked(hubOf(env).inquiryDetail(query || {}, { group: [].concat(group ?? []).slice(0, 2), page })) }),
   // The download is what the page shows. Who took it is written down first.

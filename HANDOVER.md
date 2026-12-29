@@ -255,7 +255,7 @@ The same Worker counts every player inquiry. **The main copy is the hub's own SQ
 
 **Every 5 minutes** the table gets final totals computed from the database, and new sheet rows go to line numbers that were given out before. So a repeated batch never doubles anything. A corrected inquiry changes its own line; when that line is not found exactly once, the sheet is not touched and the admin list says so. At 250,000 rows, or near Lark's 2 million cells, the next tab ("Inquiry Log 2") is made in the same file. Table or sheet down: everything waits and is sent later; listed after 3 failed batches.
 
-**Lark calls:** at most 12 table batches an hour, and about 4 sheet calls per batch (up to about 48 an hour; the sheet does not use the queue), plus about 3 calls for each player who gets a first row, and the hourly reading of the profile tables that Part 1 already does.
+**Lark calls:** the free plan allows 50 calls to other servers in one alarm; the searches go through the queue and do not count. One batch makes at most 15 table calls (updates of 200 rows, new rows of 100 in one call with the same `client_token` on a retry) and 30 sheet calls; the rest goes with the next batch. `tests/profile-world.mjs` fails any test in which one alarm makes more than 50. A moved line is looked for in the whole tab in every second batch at most, and not at all in a tab of more than about 130,000 lines (the admin list has it then). The inquiry of a claim that still has to add the player's Player Profile row waits for it.
 
 **Moving to a new month's Customer Approaching table:** set `CA_TABLES` to both table IDs (the new one first) before running a script. A case that is in both is counted once.
 

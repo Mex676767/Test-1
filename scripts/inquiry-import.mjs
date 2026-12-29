@@ -24,6 +24,7 @@ export const EXPECTED = { rows: 91_846, count: 108_340 }; // the old lines of th
 // What the owner counted in Customer Approaching: rows made since then, with and without an inquiry.
 export const OWNER = { until: Date.parse("2026-12-29T21:30:00+08:00"), rows: 1_534, filled: 1_410, empty: 124 };
 const PART = 5_000, PLAYERS = 50, LISTED = 100, WAIT_MS = 30_000, WAITS = 60;
+const FRESH_MS = 10 * 60_000; // a case saved so short ago may still wait for the batch that comes every 5 minutes
 const LEFT_OUT = {
   none: "no inquiry chosen yet: added by itself when the agent fills it in", not: "\"No Inquiry\" was chosen: nothing to count",
   noName: "no username in the row", noTable: "a brand without a Player Profile table (AS, for example)", skip: "the player has no Player Profile row", copy: "the same case is there twice (another table): counted once",
@@ -141,7 +142,7 @@ export async function inquiryImport({ url, secret, tables = [CA_TABLE], mode = "
 
   // ---- the comparison: Customer Approaching, the sheet, the table Player Inquiry ----
   const compare = async (known) => {
-    const status = await ask("inquirystatus");
+    const from = Date.now(), status = await ask("inquirystatus");
     if (!status.old) throw new Error("The counting is not ON yet. Run --add first.");
     const result = known || await look("check"), lines = [], { tabs } = await ask("inquirytabs");
     for (const [i, tab] of tabs.entries()) lines.push(...await readLines(tab, i ? 2 : status.old.all + 2));
@@ -154,25 +155,43 @@ export async function inquiryImport({ url, secret, tables = [CA_TABLE], mode = "
     }
     const missing = [], different = [], total = [...inSheet.values()].reduce((sum, list) => sum + list.length, 0);
     let matched = 0, more = 0;
+    const fresh = { rows: 0, inquiries: 0 };
     for (const [caseId, { row, names }] of result.counted) {
       const list = inSheet.get(caseId) || [];
       const right = list.length === names.length && names.every((name) => list.some((line) => same(line.inquiry, name))) && list.every((line) => line.dated && same(line.brand, row.brand) && same(line.username, row.username.trim()));
-      if (right) matched += names.length; else (list.length < names.length ? missing : different).push({ caseId, brand: row.brand, wanted: names, has: list.map((line) => line.inquiry) });
+      if (right) matched += names.length;
+      else if (row.modifiedAt > from - FRESH_MS) { fresh.rows += 1; fresh.inquiries += names.length; }
+      else (list.length < names.length ? missing : different).push({ caseId, brand: row.brand, wanted: names, has: list.map((line) => line.inquiry) });
     }
     // Not an error: the app never takes a counted inquiry away when a claim is undone or a row is deleted.
     for (const [caseId, list] of inSheet) if (!result.counted.has(caseId)) more += list.length;
-    const table = { checked: 0, differs: [] };
-    for (let pageToken = "", go = true; go;) { const page = await ask("inquirycompare", { pageToken }); table.checked += page.checked; table.differs.push(...page.differs); pageToken = page.next; go = !!page.next; await pause(250); }
-    const match = !missing.length && !different.length && !table.differs.length;
-    return { result, match, matched, total, more, without, missing, different, table, waits: status.waiting };
+    const table = { players: 0, differs: [], gone: [], twice: 0, waits: 0 }, seen = new Set(), differs = [];
+    for (let pageToken = "", go = true; go;) {
+      const page = await ask("inquirycompare", { pageToken });
+      page.seen.forEach((id) => seen.add(id)); differs.push(...page.differs);
+      if (!page.next) for (const person of page.people) {
+        table.players += 1;
+        if (person.twice) table.twice += 1; else if (person.waits) table.waits += 1; else if (!seen.has(person.recordId)) table.gone.push(person);
+      }
+      pageToken = page.next; go = !!page.next; await pause(250);
+    }
+    table.differs = differs.filter((one) => !one.waits);
+    const { failed } = await ask("inquirystatus"); // the last batches did not get through to Lark
+    const match = !missing.length && !different.length && !table.differs.length && !table.gone.length && !table.twice && !failed;
+    return { result, match, matched, total, more, without, missing, different, table, fresh, failed };
   };
-  const showCompare = ({ result, match, matched, total, more, without, missing, different, table }) => {
+  const showCompare = ({ result, match, matched, total, more, without, missing, different, table, fresh, failed }) => {
+    const wrong = table.differs.length + table.gone.length + table.twice;
     log("\n                                       inquiries");
     log(`Customer Approaching (to be counted)   ${n(wanted(result))}`);
     log(`Sheet, the same cases                  ${n(matched)}   ${missing.length || different.length ? "NOT THE SAME" : "OK"}`);
+    if (fresh.rows) log(`Saved in the last 10 minutes           ${n(fresh.inquiries)}   OK, they come with the next batch`);
     if (more) log(`Sheet, other cases                     ${n(more)}   kept: the row was deleted, a claim was undone, or an older case`);
     log(`Sheet, all new lines                   ${n(total)}`);
-    log(`Player Inquiry table                   ${n(table.checked)} players checked, ${table.differs.length ? `${n(table.differs.length)} NOT THE SAME` : "all totals OK"}`);
+    log(`Player Inquiry table                   ${n(table.players)} players with a new inquiry, ${wrong ? `${n(wrong)} NOT THE SAME` : "all totals OK"}${table.waits ? `, ${n(table.waits)} come with the next batch` : ""}`);
+    if (table.twice) log(`  ${n(table.twice)} players have 2 or more rows in the table. See Problems on the admin page.`);
+    if (table.gone.length) log(`  ${n(table.gone.length)} players have no row in the table (removed by hand?). It is made again with their next inquiry.`);
+    if (failed) log(`LOOK: Lark did not take the last ${n(failed)} batches. The app keeps everything and tries again every 5 minutes. See Problems on the admin page.`);
     if (without) log(`LOOK: ${n(without)} lines below the old ones have no Case ID. The app did not write them.`);
     for (const [what, list] of [["Not in the sheet", missing], ["Different in the sheet", different]]) {
       if (list.length) log(`\n${what}: ${n(list.length)} cases`);
@@ -187,7 +206,7 @@ export async function inquiryImport({ url, secret, tables = [CA_TABLE], mode = "
     for (let i = 0; i < tries; i++) {
       seen = await compare();
       if (seen.match) break;
-      if (i < tries - 1) { log(`${n(seen.missing.length + seen.different.length)} cases and ${n(seen.table.differs.length)} players wait for the next batch (every 5 minutes)...`); await pause(6 * 60_000); }
+      if (i < tries - 1) { log(`${n(seen.missing.length + seen.different.length)} cases and ${n(seen.table.differs.length + seen.table.gone.length)} players wait for the next batch (every 5 minutes)...`); await pause(6 * 60_000); }
     }
     showCompare(seen);
     const { old } = await ask("inquirystatus");
@@ -213,9 +232,11 @@ export async function inquiryImport({ url, secret, tables = [CA_TABLE], mode = "
   const { inquiryEpoch } = await ask("switches"), added = await look("add");
   await ask("inquiryadded", { epoch: inquiryEpoch });
   log(`Added: ${n(added.toAdd)} inquiries${added.changed ? `, ${n(added.changed)} changed rows` : ""}. The sheet and the table follow in batches, every 5 minutes. Leave this window open.`);
+  // Agents go on saving, so "nothing waits" may never be true: a batch that began after this and left nothing is enough.
+  const { batch: earlier } = await ask("inquirystatus");
   for (let i = 0, last = -1; i < WAITS; i++) {
-    const { waiting } = await ask("inquirystatus");
-    if (!waiting) break;
+    const { waiting, batch } = await ask("inquirystatus");
+    if (!waiting || (batch && !batch.left && batch.at !== earlier?.at)) break;
     if (waiting !== last) log(`Waiting to be written: ${n(waiting)}`);
     last = waiting; await pause(WAIT_MS);
   }

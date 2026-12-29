@@ -1,6 +1,6 @@
 // The Lark table "Player Inquiry" and the Lark Sheet with every single inquiry. The table's calls wait in the shared queue
 // like all others. The sheet has its own limit at Lark (100 calls a second, one at a time for one file), so it is asked directly.
-import { batchUpdateRecords, createRecord, getTenantToken, initEnv, resetTokenCache, runWithRequestStart, scrubSecrets, searchPage, searchRecords, TOKEN_INVALID_CODES } from "../../functions/_lib/lark.js";
+import { batchCreateRecords, batchUpdateRecords, getTenantToken, initEnv, resetTokenCache, runWithRequestStart, scrubSecrets, searchPage, searchRecords, TOKEN_INVALID_CODES } from "../../functions/_lib/lark.js";
 import { stableToken } from "../../functions/_lib/idempotency.js";
 import { INQUIRY_COLUMNS } from "../../functions/_lib/inquiry-groups.js";
 import { pickRow } from "../../functions/_lib/player-profile.js";
@@ -28,7 +28,8 @@ export function inquiryTable(env) {
     }),
     page: (pageToken) => runWithRequestStart(async () => { const { items, next } = await searchPage(table(), [], { pageSize: 500, pageToken }); return { rows: items.map(rowOf), next }; }),
     updateMany: (updates) => runWithRequestStart(() => batchUpdateRecords(table(), updates.map(({ recordId, fields }) => ({ record_id: recordId, fields: checked(fields) })))),
-    create: (player, fields, token) => runWithRequestStart(async () => rowOf(await createRecord(table(), checked({ [IF.username]: player.username, [IF.brand]: player.brand, ...fields }, true), undefined, { clientToken: await stableToken(["player-inquiry", token]) }))),
+    // One call for all of them: a row for each { username, brand, fields }.
+    createMany: (rows, token) => runWithRequestStart(async () => (await batchCreateRecords(table(), rows.map(({ username, brand, fields }) => ({ fields: checked({ [IF.username]: username, [IF.brand]: brand, ...fields }, true) })), { clientToken: await stableToken(["player-inquiry", token]) })).map(rowOf)),
   };
 }
 

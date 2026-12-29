@@ -33,10 +33,11 @@ export const COUNTED_UNTIL = Date.parse("2026-12-28T22:17:00+08:00");
 export const TAB_ROWS = 250_000;
 const TAB_CELLS = 1_990_000; // Lark allows 2,000,000 cells in one tab, empty ones too
 const SHEET_BATCH = 500, FIX_BATCH = 100, TABLE_BATCH = 200;
-// The free plan allows 50 calls to other servers for one alarm (the Lark queue is our own and has a higher limit).
-const SHEET_CALLS = 25;
-const PEOPLE_BATCH = 1_000, LOOK_ONE_BY_ONE = 20, NEW_ROWS = 100, HELD_BATCH = 500;
-const NO_PROFILE_MS = 60 * 60_000;
+// The free plan allows 50 calls to other servers for one alarm. Searches do not count (the Lark queue makes them), every write
+// of the table and every call of the sheet does. What does not fit goes with the next batch.
+const TABLE_CALLS = 15, SHEET_CALLS = 30;
+const PEOPLE_BATCH = 1_000, LOOK_ONE_BY_ONE = 20, NEW_ROWS = 100, NEW_CALLS = 3, HELD_BATCH = 500;
+const NO_PROFILE_MS = 60 * 60_000, CLAIM_MS = 10 * 60_000;
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS inquiries (id INTEGER PRIMARY KEY, case_id TEXT NOT NULL, at INTEGER NOT NULL, day TEXT NOT NULL, week TEXT NOT NULL, month_only INTEGER NOT NULL,
@@ -78,7 +79,7 @@ export class InquiryBook {
     const place = ["held", "waiting"].map((name) => [name, this.all(`SELECT report FROM ${name} WHERE case_id = ?`, report.caseId)[0]]).find(([, row]) => row);
     const old = place ? JSON.parse(place[1].report) : null;
     if (!old || old.at <= report.at) {
-      const next = JSON.stringify(old ? { ...report, before: old.before, was: old.was, createdAt: report.createdAt || old.createdAt } : report);
+      const next = JSON.stringify(old ? { ...report, before: old.before, was: old.was, claim: report.claim || old.claim, createdAt: report.createdAt || old.createdAt } : report);
       if (place?.[0] === "held") this.sql.exec("UPDATE held SET report = ? WHERE case_id = ?", next, report.caseId);
       else this.sql.exec("INSERT OR REPLACE INTO waiting (case_id, at, tries, report) VALUES (?, ?, 0, ?)", report.caseId, report.at, next);
     }
@@ -86,6 +87,7 @@ export class InquiryBook {
     return { kept: true };
   }
   async work() {
+    this.parked = 0;
     if (!(await this.on())) return;
     // All old rows are in: the cases that waited for them.
     if (this.done) for (const { case_id: caseId, report } of this.all("SELECT * FROM held LIMIT ?", HELD_BATCH)) {
@@ -97,7 +99,9 @@ export class InquiryBook {
       if (failed === 3) break; // Lark does not answer: the others wait too
       try {
         // Saved again meanwhile: the newer report stays. Nothing waits between the two statements.
-        if ((await this.take(JSON.parse(report))) === "hold") this.sql.exec("INSERT OR REPLACE INTO held (case_id, report) SELECT case_id, report FROM waiting WHERE case_id = ?", caseId);
+        const answer = await this.take(JSON.parse(report));
+        if (answer === "wait") { this.parked += 1; continue; }
+        if (answer === "hold") this.sql.exec("INSERT OR REPLACE INTO held (case_id, report) SELECT case_id, report FROM waiting WHERE case_id = ?", caseId);
         this.sql.exec("DELETE FROM waiting WHERE case_id = ? AND (report = ? OR EXISTS (SELECT 1 FROM held WHERE case_id = ?))", caseId, report, caseId);
       } catch (error) {
         console.warn("Inquiry waits", JSON.stringify({ case: caseId, try: tries + 1, reason: String(error?.message || error).slice(0, 100) }));
@@ -114,11 +118,16 @@ export class InquiryBook {
       console.log("Inquiry skipped: no profile table for this brand");
       return;
     }
-    if (player && !known && !(await this.profileRow(player))) return; // no Player Profile row: nothing is stored
+    // A case that was counted stays with its player, also when the Player Profile row is gone meanwhile.
+    const row = player && (known?.player === player.key || (await this.profileRow(player)));
+    if (player && !row) {
+      // The first claim of a player adds the row, and may still be on its way or on the problem list.
+      if (report.claim && (this.now() - report.at < CLAIM_MS || (await this.hub.problem(report.caseId)))) return "wait";
+      if (!known) return; // no Player Profile row: nothing is stored
+    }
     if (!known && !report.createdAt) report.createdAt = await this.hub.lark.caseCreatedAt(report.table, report.caseId);
     if (!known && report.createdAt && report.createdAt < COUNTED_UNTIL && !this.done) return "hold";
-    // A case that was counted stays with its player, also when the Player Profile row is gone meanwhile.
-    const item = { ...report, player: player && (known?.player === player.key || (await this.profileRow(player))) ? player : null };
+    const item = { ...report, player: row ? player : null };
     if (known) { this.follow(item, known); return this.newNames(item); }
     if (!report.createdAt) return this.tell(item, "time", "The time of this case could not be read, so its inquiry is not counted.");
     // An old case nobody marked: what it had BEFORE this save may be in the old data.
@@ -318,8 +327,11 @@ export class InquiryBook {
         if (failed >= 3) { await this.hub.clear(id); await this.notice(id, `Inquiries wait: ${name} did not take them ${failed} times. They are kept and sent later. ${reason}`, { code: "failed" }); }
       }
     }
-    const left = ["waiting", "people WHERE todo = 1", "inquiries WHERE todo = 1", ...(this.done ? ["held"] : [])].some((where) => this.all(`SELECT 1 AS yes FROM ${where} LIMIT 1`).length);
-    if (!left) await this.storage.delete("inquiriesAt");
+    const some = (where, from = 0) => this.all(`SELECT 1 AS yes FROM ${where} LIMIT 1 OFFSET ${from}`).length > 0;
+    const left = ["people WHERE todo = 1", "inquiries WHERE todo = 1", ...(this.done ? ["held"] : [])].some((where) => some(where));
+    // For the script: when the last batch ended, and if it had to leave something (not a case that waits for its claim).
+    this.last = { at: this.now(), left: left || some("waiting", this.parked) };
+    if (!left && !some("waiting")) await this.storage.delete("inquiriesAt");
   }
 
   // ---- the Lark table: one row per player ----
@@ -338,33 +350,32 @@ export class InquiryBook {
   async sendTable() {
     const people = this.all("SELECT * FROM people WHERE todo = 1 ORDER BY player LIMIT ?", PEOPLE_BATCH);
     if (!people.length) return;
-    await this.findRows(people.filter((person) => !person.record_id));
+    const calls = { left: TABLE_CALLS, problem: null };
+    // New rows that are refused do not hold back the players who have one.
+    await this.findRows(people.filter((person) => !person.record_id), calls).catch((error) => { if (!(Number(error?.code) > 0) || error.retryable) throw error; calls.problem = error; });
     for (const some of parts(people.filter((person) => person.record_id), TABLE_BATCH)) {
       const counts = this.countsOf(some.map((person) => person.player));
-      await this.updateRows(some.map((person) => ({ person, recordId: person.record_id, fields: this.fieldsOf(person, counts.get(person.player)) })));
+      await this.updateRows(some.map((person) => ({ person, recordId: person.record_id, fields: this.fieldsOf(person, counts.get(person.player)) })), calls);
     }
+    if (calls.problem) throw calls.problem;
   }
-  async updateRows(updates) {
+  async updateRows(updates, calls) {
+    if (calls.left < 1) return; // the next batch
+    calls.left -= 1;
     try { await this.table.updateMany(updates); this.sent(updates); }
     catch (error) {
       if (!(Number(error?.code) > 0) || error.retryable) throw error;
-      // One bad row (removed in Lark, for example) must not hold back the others.
-      let problem = null;
-      for (const update of updates) {
-        try { await this.table.updateMany([update]); this.sent([update]); }
-        catch (one) {
-          if (!(Number(one?.code) > 0) || one.retryable) throw one;
-          if (Number(one.code) === 1254043) this.sql.exec("UPDATE people SET record_id = '' WHERE player = ?", update.person.player); // looked for again next time
-          problem = one;
-        }
-      }
-      if (problem) throw problem;
+      calls.problem = error;
+      // One bad row (removed in Lark, for example) must not hold back the others: it is looked for by halves.
+      if (updates.length > 1) for (const half of parts(updates, Math.ceil(updates.length / 2))) await this.updateRows(half, calls);
+      else if (Number(error.code) === 1254043) this.sql.exec("UPDATE people SET record_id = '' WHERE player = ?", updates[0].person.player); // looked for again next time
     }
   }
   sent(updates) { for (const { person } of updates) this.sql.exec("UPDATE people SET todo = 0 WHERE player = ?", person.player); }
   // The players' rows in the Lark table. For more than a few the whole table is read once: 36 calls instead of 1,000.
-  async findRows(people) {
-    let all = null, added = 0;
+  async findRows(people, calls) {
+    const none = [];
+    let all = null;
     if (people.length > LOOK_ONE_BY_ONE) {
       all = new Map(people.map((person) => [person.player, []]));
       for (let pageToken = "", more = true; more;) {
@@ -379,8 +390,9 @@ export class InquiryBook {
         this.sql.exec("UPDATE people SET todo = 2 WHERE player = ?", person.player);
         await this.notice(`inq:row:${person.player}`, `There are 2 or more rows for one player in the table Player Inquiry. Rows: ${several.map((one) => one.recordId).join(", ")}`, { brand: person.brand, code: "duplicate" });
       } else if (row) this.rowIs(person, row.recordId, valuesOf(row.fields));
-      else if (added < NEW_ROWS) { added += 1; await this.addRow(person, player); } // the others with the next batch
+      else none.push(person);
     }
+    if (none.length) await this.addRows(none, calls);
   }
   // What the row has now is kept before the app writes it for the first time.
   rowIs(person, recordId, values) {
@@ -390,17 +402,32 @@ export class InquiryBook {
     person.record_id = recordId;
     this.sql.exec("UPDATE people SET record_id = ?, base = ?, last_at = ?, last_inquiry = ?, total = total + ? WHERE player = ?", recordId, person.base, person.last_at, person.last_inquiry, first ? sumOf(values.c) : 0, person.player);
   }
-  async addRow(person, player) {
-    // The same token on every try: Lark then never makes a second row. Written down first that there was no row, or a row
-    // whose answer was lost would be taken for an old one the next time.
-    const token = (await this.storage.get(`newrow:${person.player}`)) || `${person.player}|${this.now()}`;
-    if (person.base === "" && !this.done) this.sql.exec("UPDATE people SET base = '{}' WHERE player = ?", person.player);
-    person.base ||= "{}";
-    await this.storage.put(`newrow:${person.player}`, token);
-    const made = await this.table.create({ ...player, username: this.spelled(player) }, this.fieldsOf(person, this.countsOf([person.player]).get(person.player)), token);
-    person.record_id = made.recordId;
-    this.sql.exec("UPDATE people SET record_id = ? WHERE player = ?", made.recordId, person.player);
-    await this.storage.delete(`newrow:${person.player}`);
+  // Up to 100 new rows in one call. A group without a clear answer goes first the next time, the same players with the same
+  // token: Lark then never makes a second row. (When the call did arrive, all its rows were found a moment ago.)
+  async addRows(people, calls) {
+    let open = await this.storage.get("newrows"), left = people;
+    for (let i = 0; i < NEW_CALLS && left.length && calls.left > 0; i++) {
+      const again = open && left.filter((person) => open.players.includes(person.player));
+      const group = again && again.length === open.players.length ? again : left.slice(0, NEW_ROWS);
+      const token = group === again ? open.token : `${group[0].player}|${group.length}|${this.now()}`;
+      open = null;
+      // Written down first that there was no row, or a row whose answer was lost would be taken for an old one the next time.
+      for (const person of group) {
+        if (person.base === "" && !this.done) this.sql.exec("UPDATE people SET base = '{}' WHERE player = ?", person.player);
+        person.base ||= "{}";
+      }
+      await this.storage.put("newrows", { token, players: group.map((person) => person.player) });
+      const counts = this.countsOf(group.map((person) => person.player));
+      calls.left -= 1;
+      let made;
+      try { made = await this.table.createMany(group.map((person) => ({ username: this.spelled({ key: person.player, username: person.username }), brand: person.brand, fields: this.fieldsOf(person, counts.get(person.player)) })), token); }
+      // Refused, so nothing was made: the next try is a new one.
+      catch (error) { if (Number(error?.code) > 0 && !error.retryable) await this.storage.delete("newrows"); throw error; }
+      const rows = new Map(made.map((row) => [playerOf(cell(toDisplay(row.fields[IF.username])), cell(toDisplay(row.fields[IF.brand])))?.key, row.recordId]));
+      for (const person of group) if (rows.has(person.player)) { person.record_id = rows.get(person.player); this.sql.exec("UPDATE people SET record_id = ? WHERE player = ?", person.record_id, person.player); }
+      await this.storage.delete("newrows");
+      left = left.filter((person) => !group.includes(person));
+    }
   }
 
   // ---- the Lark Sheet: one row per inquiry ----
@@ -414,13 +441,22 @@ export class InquiryBook {
   }
   isLine(row, line) { return this.says(row, line, JSON.parse(row.shown)); } // what was written there last
   isWritten(row, line) { return this.says(row, line, this.cells(row)); } // what it should say now
+  // The line that was given to this inquiry has its Case ID, but another text: the app wrote it, the answer was lost, and the
+  // case was changed since. Not when it is the line of the case's other inquiry.
+  isOurs(row, line) {
+    return cell(line[6]) === row.case_id && row.case_id !== "" && !this.all("SELECT * FROM inquiries WHERE case_id = ? AND case_id <> '' AND id <> ?", row.case_id, row.id).some((other) => (other.shown ? this.isLine(other, line) : this.isWritten(other, line)));
+  }
+  // Is there room for so many more calls in this batch?
+  room(more) { return this.sheet.calls() - this.sheetFrom + more <= SHEET_CALLS; }
   async sendSheet() {
-    const before = this.sheet.calls(), enough = () => this.sheet.calls() - before >= SHEET_CALLS; // the rest with the next batch
+    this.sheetFrom = this.sheet.calls();
+    // A search through the whole tab takes most of a batch, so never in two batches one after the other: new lines have to go too.
+    this.mayRead = !this.readWhole; this.readWhole = false; this.whole = new Map();
     const fixes = this.all("SELECT * FROM inquiries WHERE todo = 1 AND line > 0 AND shown <> '' ORDER BY id LIMIT 500");
-    for (const tab of new Set(fixes.map((row) => row.tab))) for (const some of parts(fixes.filter((row) => row.tab === tab), FIX_BATCH)) if (!enough()) await this.correct(tab, some);
+    for (const tab of new Set(fixes.map((row) => row.tab))) for (const some of parts(fixes.filter((row) => row.tab === tab), FIX_BATCH)) if (this.room(3)) await this.correct(tab, some);
     // Never written: a row that counted 0 before its turn came is not added at all.
     this.sql.exec("UPDATE inquiries SET todo = 0 WHERE todo = 1 AND line = 0 AND count = 0");
-    while (!enough()) {
+    while (this.room(12)) {
       // A batch without a clear answer comes first, on the lines it was given.
       let rows = this.all("SELECT * FROM inquiries WHERE todo = 1 AND line > 0 AND shown = '' ORDER BY tab, line LIMIT ?", SHEET_BATCH), fresh = false;
       if (!rows.length) { fresh = true; rows = await this.giveLines(this.all("SELECT * FROM inquiries WHERE todo = 1 AND line = 0 ORDER BY id LIMIT ?", SHEET_BATCH)); }
@@ -494,25 +530,30 @@ export class InquiryBook {
     const lines = fresh ? rows.map(() => [null]) : await this.sheet.read(tab, from, to);
     const open = fresh ? rows : rows.filter((row) => !this.isWritten(row, lines[row.line - from]));
     // Somebody typed on a line that was given out: those inquiries get new lines.
-    for (const row of open) if (!isEmpty(lines[row.line - from])) { this.sql.exec("UPDATE inquiries SET tab = '', line = 0 WHERE id = ?", row.id); row.line = 0; }
+    for (const row of open) if (!isEmpty(lines[row.line - from]) && !this.isOurs(row, lines[row.line - from])) { this.sql.exec("UPDATE inquiries SET tab = '', line = 0 WHERE id = ?", row.id); row.line = 0; }
     const left = open.filter((row) => row.line);
     // Runs of lines that follow each other: one write for each.
     const runs = [];
     for (const row of left) { const run = runs.at(-1); if (run && run.at(-1).line === row.line - 1) run.push(row); else runs.push([row]); }
-    for (const run of runs) { await this.sheet.format(tab, run[0].line, run.at(-1).line); await this.sheet.write(tab, run[0].line, run.map((row) => this.sheetRow(row))); }
-    for (const row of rows) if (row.line) this.shown(row);
+    for (const row of rows) if (row.line && !left.includes(row)) this.shown(row);
+    for (const run of runs) {
+      if (!this.room(2)) return; // they keep their lines, and go with the next batch
+      await this.sheet.format(tab, run[0].line, run.at(-1).line); await this.sheet.write(tab, run[0].line, run.map((row) => this.sheetRow(row)));
+      for (const row of run) this.shown(row);
+    }
   }
   shown(row) { this.sql.exec("UPDATE inquiries SET todo = 0, shown = ? WHERE id = ?", caseText(this.cells(row)), row.id); }
   async correct(tab, rows) {
     const known = rows.filter((row) => row.line > 0).map((row) => row.line);
     const found = known.length ? await this.sheet.readLines(tab, known) : new Map(), nothing = Array(7).fill(null);
-    let whole = null;
     const changes = [], done = [];
     for (const row of rows) {
       if (this.isWritten(row, found.get(row.line) || nothing)) { done.push(row); continue; } // written before, without a clear answer
       let { line } = row;
-      if (!this.isLine(row, found.get(line) || nothing)) {
-        whole ||= await this.readAll(tab);
+      const ours = !this.isLine(row, found.get(line) || nothing) && this.isOurs(row, found.get(line) || nothing);
+      if (!ours && !this.isLine(row, found.get(line) || nothing)) {
+        const whole = await this.readAll(tab);
+        if (whole === "later") continue;
         const fits = [...whole].filter(([, values]) => this.isLine(row, values)).map(([number]) => number);
         if (fits.length !== 1) {
           this.sql.exec("UPDATE inquiries SET todo = 2 WHERE id = ?", row.id);
@@ -523,14 +564,22 @@ export class InquiryBook {
         this.sql.exec("UPDATE inquiries SET line = ? WHERE id = ?", line, row.id);
       }
       const old = JSON.parse(row.shown), now = this.cells(row);
-      changes.push({ line, cells: Object.fromEntries(["C", "D", "E", "F"].map((column, i) => [column, now[i]]).filter((_, i) => now[i] !== old[i])) });
+      changes.push({ line, cells: Object.fromEntries(["C", "D", "E", "F"].map((column, i) => [column, now[i]]).filter((_, i) => ours || now[i] !== old[i])) });
       done.push(row);
     }
     if (changes.length) await this.sheet.correct(tab, changes);
     for (const row of done) this.shown(row);
   }
+  // Every line of a tab, read once in a batch. "later": not in this batch. A tab that is too long for one batch (about 130,000
+  // lines) is not searched: the admin's list has the row.
   async readAll(tab) {
-    const { rows = 0 } = (await this.sheet.tabs()).find((one) => one.id === tab) || {}, lines = new Map();
+    if (this.whole.has(tab)) return this.whole.get(tab);
+    if (!this.mayRead || !this.room(3)) return "later";
+    const { rows = 0 } = (await this.sheet.tabs()).find((one) => one.id === tab) || {}, lines = new Map(), calls = Math.ceil(rows / READ_ROWS);
+    if (calls + 4 > SHEET_CALLS) return lines;
+    if (!this.room(calls + 1)) return "later";
+    this.readWhole = true;
+    this.whole.set(tab, lines);
     for (let from = 2; from <= rows; from += READ_ROWS) (await this.sheet.read(tab, from, Math.min(rows, from + READ_ROWS - 1))).forEach((line, i) => { if (!isEmpty(line)) lines.set(from + i, line); });
     return lines;
   }
@@ -567,7 +616,8 @@ export class InquiryBook {
     if (!(await this.tabs()).some((one) => one.id === tab)) throw refused("Unknown tab.");
     return { lines: (await this.sheet.read(tab, from, to)).flatMap((line, i) => (isEmpty(line) ? [] : [[from + i, !!dayIn(line[0]), ...line.slice(2, 7).map(cell)]])) };
   }
-  // One page of the Lark table, compared with what the app would write there. Players the app has not written yet are left out.
+  // One page of the Lark table, compared with what the app would write there. With the last page: everybody who has a new
+  // inquiry, so a row that is not in the table is noticed too.
   comparePage({ pageToken = "" }) {
     return this.inLine(async () => {
       const { rows, next } = await this.table.page(pageToken), differs = [];
@@ -580,9 +630,10 @@ export class InquiryBook {
         const person = known.get(recordId);
         if (!person) continue;
         const wanted = this.fieldsOf(person, counts.get(person.player)), { c } = valuesOf(fields);
-        if (INQUIRY_COLUMNS.some((column) => (c[column] || 0) !== wanted[column]) || Number(cell(toDisplay(fields[IF.total])) || 0) !== wanted[IF.total]) differs.push({ brand: person.brand, recordId, waits: person.todo > 0 });
+        if (INQUIRY_COLUMNS.some((column) => (c[column] || 0) !== wanted[column]) || Number(cell(toDisplay(fields[IF.total])) || 0) !== wanted[IF.total]) differs.push({ brand: person.brand, recordId, waits: person.todo === 1 });
       }
-      return { checked: known.size, differs, next };
+      const people = next ? [] : this.all(`SELECT p.brand, p.record_id, p.todo FROM (SELECT DISTINCT player FROM inquiries WHERE id >= ${FIRST_NEW} AND count > 0) i JOIN people p ON p.player = i.player`).map((person) => ({ brand: person.brand, recordId: person.record_id, waits: person.todo === 1, twice: person.todo === 2 }));
+      return { checked: known.size, seen: [...known.keys()], people, differs, next };
     });
   }
   // The cases of the Customer Approaching table, a few players at a time. mode "check" writes nothing; "add" counts what is not
@@ -611,7 +662,7 @@ export class InquiryBook {
           } else if (nothingChosen(item.inquiry)) verdict = "none";
           else if (later(item)) {
             verdict = "later";
-            if (mode === "add") this.sql.exec("INSERT OR IGNORE INTO held (case_id, report) VALUES (?, ?)", item.caseId, JSON.stringify({ ...report, was: player }));
+            if (mode === "add") this.sql.exec("INSERT OR IGNORE INTO held (case_id, report) SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM waiting WHERE case_id = ?)", item.caseId, JSON.stringify({ ...report, was: player }), item.caseId); // saved a moment ago: the next batch holds it
           } else {
             const answer = compared.get(item.caseId);
             verdict = answer.verdict; added = answer.verdict === "changed" ? 0 : answer.missing.length;
@@ -630,6 +681,7 @@ export class InquiryBook {
     return {
       ready: !!(await this.storage.get("inquiriesReady")), rows: last >= FIRST_NEW ? last - FIRST_NEW + 1 : 0,
       waiting: count("waiting") + count("inquiries WHERE todo = 1") + count("people WHERE todo = 1"), held: count("held"),
+      batch: this.last || null, failed: Math.max((await this.storage.get("failed:table")) || 0, (await this.storage.get("failed:sheetdown")) || 0),
       old: old.end ? { done: old.done, phase: old.phase, have: old.done ? old.rows : Math.max(0, Math.min(old.next - 2, old.end - 1)), all: old.end - 1, at: old.doneAt || 0, next: old.at || 0, night: old.night || 0, stopped: old.stopped || "" } : null,
     };
   }

@@ -183,7 +183,7 @@ test("a sheet that was sorted by hand: the row is found by its Case ID; a row th
   const w = await start(t), a = w.openCase({}, { createdAt: AT }), b = w.openCase({}, { createdAt: AT + MIN }); await say(w, a, "KYC"); await say(w, b, "Feedback"); await batch(w);
   const tab = w.sheet.tabs[0]; [tab.lines[1], tab.lines[2]] = [tab.lines[2], tab.lines[1]];
   await say(w, a, "Game Tips"); await batch(w); assert.deepEqual(lines(w), [["Feedback", 1, b], ["Game tips", 1, a]]);
-  tab.lines.splice(1, 1); await say(w, b, "Game Tips"); await batch(w);
+  tab.lines.splice(1, 1); await say(w, b, "Game Tips"); await batch(w); await batch(w); // the whole tab is searched in every second batch at most
   assert.deepEqual([lines(w), await problems(w), w.inquiryRow()["Game tips"]], [[["Game tips", 1, a]], ["inq:sheet:sheet"], 2]);
 });
 
@@ -230,7 +230,7 @@ test("--add: refuses without a dry run of the last 60 minutes, needs YES; then O
   await only(w, "check"); await assert.rejects(only(w, "add", { tables: ["tblOther0001"] }), /other tables/);
   for (const answer of ["", "yes", "no"]) await assert.rejects(only(w, "add", { question: async () => answer }), /Not confirmed/);
   assert.deepEqual([(await w.hub.switches()).inquiries, writes(w)], [false, 0]);
-  const got = await script(w, "add", { log: out.log }); assert.deepEqual([got.added, got.match, got.matched, got.total, got.table.checked, (await w.hub.switches()).inquiries], [3, true, 3, 3, 2, true]); assert.match(out.all(), /THEY MATCH/); assert.ok(!/player1|0123/.test(out.all()));
+  const got = await script(w, "add", { log: out.log }); assert.deepEqual([got.added, got.match, got.matched, got.total, got.table.players, (await w.hub.switches()).inquiries], [3, true, 3, 3, 2, true]); assert.match(out.all(), /THEY MATCH/); assert.ok(!/player1|0123/.test(out.all()));
   const row = w.inquiryRow(); assert.deepEqual([row["Total Inquiries"], row["Promotion question"], row["Internal bonus"], row.KYC, row["Last Inquiry"], row["Last Inquiry Time"]], [8, 4, 2, 2, "KYC", FRESH]);
   assert.deepEqual([w.inquiryRow("0123", "VS")["Total Inquiries"], w.inquiryRow("0123", "VS")["Game tips"]], [2, 1]);
   assert.deepEqual(lines(w).slice(5), [["KYC", 1, a], ["TOP P&L", 1, a], ["Feedback", 1, b]]); assert.equal(w.sheet.rows()[7][3], "0123");
@@ -269,8 +269,65 @@ test("--compare finds what is not the same: a line that is gone, another inquiry
 test("many new players at once: the table is read once, not once for each; new rows come in parts, and all match", async (t) => {
   const w = await old(t); for (let i = 0; i < 130; i++) { w.player({ fields: { Username: `many${i}` } }); w.openCase({ Inquiry: ["KYC"], Username: `many${i}` }, { createdAt: FRESH + i * 1_000 }); if (i < 5) w.row(T.inquiry, { Username: `many${i}`, Brand: "RM", KYC: 10, "Total Inquiries": 10 }); }
   await copyAgain(w); w.calls.length = 0; const got = await script(w, "add");
-  assert.deepEqual([got.match, got.table.checked, w.inquiryRow("many3").KYC, w.inquiryRow("many100").KYC], [true, 130, 11, 1]);
-  assert.ok(w.calls.filter((call) => call.table === T.inquiry && call.kind === "search").length < 40); assert.equal(w.calls.filter((call) => call.table === T.inquiry && call.kind === "create").length, 125);
+  assert.deepEqual([got.match, got.table.players, w.inquiryRow("many3").KYC, w.inquiryRow("many100").KYC], [true, 130, 11, 1]);
+  assert.ok(w.calls.filter((call) => call.table === T.inquiry && call.kind === "search").length < 40); assert.equal(w.calls.filter((call) => call.table === T.inquiry && call.kind === "createMany").length, 2);
+});
+
+test("Lark refuses: at most 50 calls in one alarm, and the sheet still gets its lines; one bad row is found and the others go through", async (t) => {
+  const w = await start(t); for (let i = 0; i < 300; i++) { w.player({ fields: { Username: `many${i}` } }); if (i < 290) w.row(T.inquiry, { Username: `many${i}`, Brand: "RM" }); } await copyAgain(w);
+  const all = async (at, name) => { for (let i = 0; i < 300; i++) await say(w, w.openCase({ Username: `many${i}` }, { createdAt: at + i * 1_000 }), name); };
+  await all(AT, "KYC"); await batch(w); await batch(w); assert.deepEqual([w.inquiryRow("many299").KYC, w.inquiryRow("many0").KYC, lines(w).length], [1, 1, 300]);
+  // A column was renamed: every write is refused, for an hour.
+  w.onLark = ({ table, kind }) => (table === T.inquiry && kind !== "search" ? new Response(JSON.stringify({ code: 1254045, msg: "FieldNameNotFound" })) : null);
+  await all(AT + HOUR, "Feedback"); await w.pass(HOUR); assert.equal(lines(w).length, 600); assert.deepEqual(await problems(w), ["inq:table:failed"]); assert.ok(w.mostCalls <= 50);
+  w.onLark = null; await batch(w); await batch(w); assert.deepEqual([w.inquiryRow("many299").Feedback, await problems(w)], [1, []]);
+  // One row was removed by hand.
+  const [gone] = [...w.tables[T.inquiry].values()].filter((row) => row.fields.Username === "many150"); w.tables[T.inquiry].delete(gone.record_id);
+  await all(AT + 2 * HOUR, "KYC"); for (let i = 0; i < 4; i++) await batch(w); assert.deepEqual([w.inquiryRow("many299").KYC, w.inquiryRow("many150").KYC, await problems(w)], [2, 2, []]);
+});
+test("--compare while agents work: a case of the last minutes is not a mistake, and --add does not wait for the last of them", async (t) => {
+  const w = await old(t); w.openCase({ Inquiry: ["KYC"] }, { createdAt: FRESH }); let busy = true;
+  const work = async (time) => { for (let left = time; left > 0; left -= 2 * MIN) { if (busy && time >= 30_000) { await say(w, w.openCase({}, { createdAt: Date.now() }), "Feedback"); } await w.pass(Math.min(left, 2 * MIN)); } };
+  const got = await script(w, "add", { pause: work }); assert.equal(got.match, true);
+  await say(w, w.openCase({}, { createdAt: Date.now() }), "KYC"); const now = await script(w, "compare"); assert.equal(now.match, true); assert.ok(now.fresh.rows > 0);
+  busy = false; await w.pass(15 * MIN); const last = await script(w, "compare"); assert.deepEqual([last.match, last.fresh.rows, last.missing.length], [true, 0, 0]);
+});
+test("--compare never says MATCH when the table has no row, two rows or a refused row for a player", async (t) => {
+  const refused = await old(t); refused.player({ fields: { Username: "newone" } }); await copyAgain(refused); refused.openCase({ Inquiry: ["KYC"], Username: "newone" }, { createdAt: FRESH });
+  refused.onLark = ({ table, kind }) => (table === T.inquiry && kind === "createMany" ? new Response(JSON.stringify({ code: 1254045, msg: "FieldNameNotFound" })) : null);
+  assert.equal((await script(refused, "add")).match, false); refused.onLark = null; await batch(refused); assert.equal((await script(refused, "compare")).match, true);
+});
+test("--compare: a row that was removed by hand, and two rows for one player", async (t) => {
+  const w = await old(t); w.openCase({ Inquiry: ["KYC"] }, { createdAt: FRESH }); await script(w, "add"); const [first] = [...w.tables[T.inquiry].values()]; w.tables[T.inquiry].delete(first.record_id);
+  const gone = await script(w, "compare"); assert.deepEqual([gone.match, gone.table.gone.length], [false, 1]);
+  await say(w, w.openCase({}, { createdAt: AT }), "KYC"); await batch(w); await batch(w); await w.pass(10 * MIN); assert.equal((await script(w, "compare")).match, true);
+  w.player({ fields: { Username: "two" } }); await copyAgain(w); for (let i = 0; i < 2; i++) w.row(T.inquiry, { Username: "two", Brand: "RM" }); await say(w, w.openCase({ Username: "two" }, { createdAt: AT }), "KYC"); await batch(w); await w.pass(10 * MIN);
+  const twice = await script(w, "compare"); assert.deepEqual([twice.match, twice.table.twice], [false, 1]);
+});
+test("the sheet's answer was lost and the case is changed before the next try: one line, with the new inquiry", async (t) => {
+  const w = await start(t), c = w.openCase(); let lost = 0; await say(w, c, "KYC");
+  const answer = w.sheet.answer; w.sheet.answer = function (path, method, body) { const out = answer.call(this, path, method, body); if (/^values_batch_update/.test(path) && lost) { lost -= 1; throw new Error("timed out"); } return out; };
+  lost = 1; await batch(w); assert.equal(lost, 0); await say(w, c, "Feedback"); await batch(w); assert.deepEqual(lines(w), [["Feedback", 1, c]]);
+  // The same with a correction.
+  await say(w, c, "Game Tips"); lost = 1; await batch(w); assert.equal(lost, 0); await say(w, c, "OTP Failure"); await batch(w); assert.deepEqual([lines(w), await problems(w)], [[["OTP failure", 1, c]], []]);
+  // Two inquiries on one case never take each other's line.
+  const d = w.openCase({}, { createdAt: AT + MIN }); await say(w, d, ["KYC", "Feedback"]); lost = 1; await batch(w); await say(w, d, ["Feedback", "Game Tips"]); await batch(w); await batch(w);
+  assert.deepEqual(lines(w).filter((line) => line[1]).map((line) => line[0]).sort(), ["Feedback", "Game tips", "OTP failure"]);
+});
+test("the first claim of a player: the inquiry waits until the claim has added the Player Profile row", async (t) => {
+  const w = await world(t, { inquiries: true }); w.inPnl({ Username: "newone" }); const c = w.openCase({ Username: "newone" }, { createdAt: AT }); let fail = 30;
+  w.onLark = ({ table, kind }) => { if (table === T.ZYRA && kind === "create" && fail-- > 0) return new Response(JSON.stringify({ code: 1255040, msg: "internal server error" }), { status: 500 }); return null; };
+  await w.save(c); await w.settle(); await w.pass(20 * MIN); assert.deepEqual([w.counted("newone"), w.profiles().length], [[], 0]);
+  fail = 0; await w.pass(3 * HOUR); assert.deepEqual([w.counted("newone"), w.profiles().length, w.inquiryRow("newone")["Internal bonus"]], [["Grace Period:1"], 1, 1]); assert.deepEqual(await problems(w), []);
+  // No claim and no row: still nothing is stored, and nothing waits.
+  await say(w, w.openCase({ Username: "nobody" }, { createdAt: AT }), "KYC"); await batch(w); assert.equal((await w.hub.book.status()).waiting, 0);
+});
+test("the tab was sorted by hand: a correction is searched for, but new lines are never held back for it", async (t) => {
+  const w = await start(t), ids = []; for (let i = 0; i < 4; i++) { ids.push(w.openCase({}, { createdAt: AT + i * MIN })); await say(w, ids[i], "KYC"); } await batch(w);
+  const tab = w.sheet.tabs[0]; tab.rows = 110_000; tab.lines = [tab.lines[0], ...tab.lines.slice(1).reverse()];
+  await say(w, ids[0], "Feedback"); await batch(w); assert.deepEqual(lines(w).at(-1), ["Feedback", 1, ids[0]]);
+  await say(w, ids[1], "Feedback"); await say(w, w.openCase({}, { createdAt: AT + 9 * MIN }), "Game Tips"); await batch(w); assert.equal(lines(w).at(-1)[0], "Game tips"); await batch(w); assert.equal(lines(w)[2][0], "Feedback");
+  assert.ok(w.mostCalls <= 50); assert.deepEqual(await problems(w), []);
 });
 
 // ---- the old rows, every night ----
@@ -334,9 +391,24 @@ test("the table and the old lines differ for a player without a new inquiry: the
 });
 test("a player with old lines but no row in the table: the row begins with the new one, and has all when the old ones are in", async (t) => {
   let lost = 0; const w = await live(t, {}, (one) => { one.player({ fields: { Username: "gone1" } }); one.openCase({ Inquiry: ["Feedback"], Username: "gone1" }, { createdAt: FRESH });
-    one.onLark = ({ table, kind }, run) => { if (table === T.inquiry && kind === "create" && !lost++) { run(); throw new Error("timed out"); } }; return copyAgain(one); });
+    one.onLark = ({ table, kind }, run) => { if (table === T.inquiry && kind === "createMany" && !lost++) { run(); throw new Error("timed out"); } }; return copyAgain(one); });
   assert.equal(lost, 1); assert.deepEqual([w.inquiryRow("gone1")["Total Inquiries"], w.inquiryRow("gone1").Feedback], [1, 1]);
   await w.oldIn(); await batch(w); assert.deepEqual([w.inquiryRow("gone1")["Total Inquiries"], w.inquiryRow("gone1").KYC, await problems(w)], [2, 1, []]); assert.equal((await script(w, "compare")).match, true);
+});
+const night = (w) => w.pass(((20 * HOUR - (Date.now() % (24 * HOUR))) + 24 * HOUR) % (24 * HOUR));
+test("the last steps of the old rows: an old page mark, a sheet that changed four times, and a restart just before the end do not stop them for good", async (t) => {
+  const w = await live(t, {}, (one) => { one.openCase({ Inquiry: ["Feedback"] }, { createdAt: FRESH }); one.player({ fields: { Username: "gone1" } }); one.openCase({ Inquiry: ["Feedback"], Username: "gone1" }, { createdAt: FRESH }); return copyAgain(one); });
+  await night(w); await w.hub.book.load(); const { book } = w.hub, real = book.old_check; let changes = 5;
+  book.old_check = function () { if (this.kept.next > this.kept.end && changes-- > 0) this.kept.changed = 1; return real.call(this); };
+  const page = book.table.page; let refuse = true, asked = 0; book.table.page = async (token) => { asked += 1; if (token === "old") throw new Error("InvalidPageToken"); const got = await page.call(book.table, token); return refuse && !token ? { ...got, next: "old" } : got; };
+  await w.pass(3.5 * HOUR); assert.deepEqual([book.done, book.kept.phase], [false, "table"]); assert.ok(asked > 1); refuse = false;
+  const after = book.afterOld; book.afterOld = async () => { throw new Error("restart"); }; await w.pass(24 * HOUR); assert.equal(book.done, true); assert.equal(w.inquiryRow("gone1")["Total Inquiries"], 1);
+  book.afterOld = after; w.restart(); await w.hub.plan(); await w.pass(25 * HOUR); assert.equal(w.inquiryRow("gone1")["Total Inquiries"], 2); assert.equal((await w.hub.book.load()).after, false); assert.equal((await script(w, "compare")).match, true);
+});
+test("an old case saved just before --add and again after it: the last inquiry counts", async (t) => {
+  let c; const w = await old(t); c = w.openCase({}, { createdAt: ms("2026-12-28T20:00:10") }); await w.hub.inquiriesGoLive({ by: "a" });
+  await say(w, c, "Feedback"); await script(w, "add", { pause: async () => {} }).catch(() => {}); await say(w, c, "OTP Failure"); await batch(w); await w.oldIn(); await batch(w); await batch(w);
+  assert.deepEqual([w.inquiryRow()["OTP failure"], w.inquiryRow().Feedback], [1, undefined]);
 });
 test("a row removed by hand while the old rows come in: made again with everything it had", async (t) => {
   const w = await live(t, {}, (one) => { one.openCase({ Inquiry: ["Feedback"] }, { createdAt: FRESH }); }); const [id] = [...w.tables[T.inquiry].keys()]; w.tables[T.inquiry].delete(id);

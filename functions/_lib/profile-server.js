@@ -81,7 +81,7 @@ export function claimWatch(event, recordId, body, row, createdAt = 0) {
         const until = Date.now();
         const { player, after } = wanted(fields);
         // The case's inquiries. An undone claim says nothing: its inquiry stays counted until another one is chosen.
-        if (fields[CA.inquiry]?.length) event.waitUntil?.(deliver(env, { player, was, caseId: recordId, createdAt, table: TABLE_CUSTOMER_APPROACHING, before: namesIn(row?.[CA.inquiry]), after: namesIn(fields[CA.inquiry]), at: from }, "inquiry"));
+        if (fields[CA.inquiry]?.length) event.waitUntil?.(deliver(env, { player, was, caseId: recordId, createdAt, table: TABLE_CUSTOMER_APPROACHING, before: namesIn(row?.[CA.inquiry]), after: namesIn(fields[CA.inquiry]), claim: !!after, at: from }, "inquiry"));
         if (!playerOf(player.username, player.brand) && !playerOf(was.username, was.brand)) {
           if (after || held) console.log("Profile skipped: no profile table for this brand");
           return;

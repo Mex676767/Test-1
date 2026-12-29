@@ -67,6 +67,12 @@ test("Lark timed out and had NOT saved: written once by the retry, also after th
   await w.pass(60_000);
   assert.deepEqual(sums(w.profile(id)), { total: -518, balance: 1482, count: 11, grace: 5, ltv: 1 });
 });
+test("the answer was lost, then Lark was down: when the claim is found in the row, it is off the admin's list too", async (t) => {
+  const w = await world(t); w.inPnl(); const id = w.player(); let left = 3, wrote = false;
+  w.onLark = (call, run) => { if (call.table !== T.ZYRA || !left || (!wrote && call.kind !== "update")) return null; left -= 1; if (!wrote) { wrote = true; run(); } throw new Error("timed out"); };
+  await w.save(w.openCase()); await w.settle(); await w.pass(12 * 3_600_000);
+  assert.equal(sums(w.profile(id)).total, -518); const { problems, unwritten } = await w.hub.overview(); assert.deepEqual([problems, unwritten], [[], 0]);
+});
 test("Lark down for the profile: the claim is saved, waits, is listed after 5 tries, and Retry works", async (t) => {
   const w = await world(t); w.inPnl(); const id = w.player(); const c = w.openCase();
   let down = true;

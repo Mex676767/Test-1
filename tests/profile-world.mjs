@@ -106,14 +106,16 @@ export async function world(t, { write = true, read = false, seeded = true, serv
     }
     return { ...row, fields: out };
   };
+  // The searches go to Lark from the queue's server, all other calls count for the alarm that makes them.
   const lark = async (url, options) => {
+    if (w.alarmCalls !== null && !url.endsWith("/records/search") && !/\/records\/search\?/.test(url)) { w.alarmCalls += 1; w.mostCalls = Math.max(w.mostCalls, w.alarmCalls); if (w.alarmCalls > 50) { w.overLimit = true; throw new Error("Too many subrequests."); } }
     if (url.includes("tenant_access_token")) return json({ code: 0, tenant_access_token: "t", expire: 7200 });
     const { pathname, searchParams } = new URL(url);
     if (pathname.includes("/sheets/v2/")) return w.down ? json({ code: 90235, msg: "busy" }) : w.sheet.answer(url.split("/shtTest01/")[1], options.method || "GET", options.body ? JSON.parse(options.body) : null);
     const [, table, rest = ""] = pathname.match(/tables\/([^/]+)\/(.*)$/);
     const method = options.method || "GET", body = options.body ? JSON.parse(options.body) : {};
     const rows = (w.tables[table] ||= new Map());
-    const call = { table, method, rest, body, kind: rest === "fields" ? "fields" : rest.endsWith("search") ? "search" : method === "PUT" ? "update" : rest.endsWith("batch_update") ? "batch" : method === "POST" ? "create" : "get" };
+    const call = { table, method, rest, body, kind: rest === "fields" ? "fields" : rest.endsWith("search") ? "search" : method === "PUT" ? "update" : rest.endsWith("batch_update") ? "batch" : rest.endsWith("batch_create") ? "createMany" : method === "POST" ? "create" : "get" };
     w.calls.push(call);
     if (w.down) return json({ code: 1255040, msg: "internal server error" }, 500);
     const run = () => {
@@ -122,6 +124,11 @@ export async function world(t, { write = true, read = false, seeded = true, serv
         const found = [...rows.values()].filter((row) => (body.filter?.conditions || []).every(({ field_name: name, operator, value: [value] }) => (operator === "contains" ? words(row.fields[name]).toLowerCase().includes(value.toLowerCase()) : words(row.fields[name]) === value)));
         const from = Number(searchParams.get("page_token")) || 0, size = Number(searchParams.get("page_size"));
         return json({ code: 0, data: { items: found.slice(from, from + size).map((row) => shown(table, row)), has_more: found.length > from + size, page_token: String(from + size) } });
+      }
+      if (call.kind === "createMany") {
+        const token = searchParams.get("client_token"), again = [...rows.values()].filter((row) => row.token === token);
+        const made = again.length ? again : body.records.map(({ fields }) => { const row = rows.get(w.row(table, structuredClone(fields))); row.token = token; return row; });
+        return json({ code: 0, data: { records: made.map((row) => ({ record_id: row.record_id, fields: structuredClone(row.fields) })) } });
       }
       if (call.kind === "create") {
         const token = searchParams.get("client_token");
@@ -170,7 +177,7 @@ export async function world(t, { write = true, read = false, seeded = true, serv
     : (...args) => w.hub[name](...args)) });
   Object.assign(workerEnv, { PROFILE_HUB: { idFromName: (n) => n, get: () => hubStub }, PROFILE_PLAYER: { idFromName: (n) => n, get: (key) => ({ ask: async (what, input) => structuredClone(await ledgerFor(key)[what](input)) }) } });
 
-  w.livechat = null;
+  w.livechat = null; w.alarmCalls = null; w.mostCalls = 0;
   globalThis.fetch = async (url, options = {}) => {
     url = String(url);
     if (url.startsWith(SERVER)) {
@@ -189,7 +196,7 @@ export async function world(t, { write = true, read = false, seeded = true, serv
   w.pass = async (ms) => {
     const end = clock() + ms;
     for (let guard = 0; guard < 5_000; guard++) {
-      const due = [...[...objects.values()].map(({ storage, ledger }) => ({ storage, ring: () => ledger.run() })), { storage: hubStorage, ring: () => w.hub.alarm() }]
+      const due = [...[...objects.values()].map(({ storage, ledger }) => ({ storage, ring: () => ledger.run() })), { storage: hubStorage, ring: async () => { w.alarmCalls = 0; try { await w.hub.alarm(); } finally { w.alarmCalls = null; } if (w.overLimit) throw new Error("one alarm made more than 50 calls"); } }]
         .filter(({ storage }) => storage.alarmAt !== null && storage.alarmAt <= end).sort((a, b) => a.storage.alarmAt - b.storage.alarmAt)[0];
       if (!due) break;
       if (due.storage.alarmAt > clock()) w.offset += due.storage.alarmAt - clock();

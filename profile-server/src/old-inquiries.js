@@ -33,7 +33,7 @@ export const oldRows = {
   // When the next step is due; 0 when there is nothing to do. It begins after the catch-up of the new cases (`--add`).
   async oldDue() {
     const old = await this.load();
-    if (!old.end || old.done || !old.ready || !(await this.on())) return 0;
+    if (!old.end || (old.done && !old.after) || !old.ready || !(await this.on())) return 0;
     return old.at || (inNight(this.now()) ? this.now() : nextNight(this.now()));
   },
   // The new cases are in: the old rows may begin.
@@ -42,15 +42,18 @@ export const oldRows = {
   oldStep() {
     return this.inLine(async () => {
       const now = this.now(), today = dayStart(now), old = this.kept;
-      if (!old.end || old.done) return;
+      if (!old.end || (old.done && !old.after)) return;
       const tonight = old.day === today ? old.night || 0 : 0, used = await this.hub.used();
       if (!inNight(now) || tonight + STEP_WRITES > NIGHT_WRITES || used.written > DAY_WRITES || used.read > DAY_READS) return this.keep({ at: nextNight(now) });
       const before = this.hub.written();
       try {
+        if (old.after) { await this.afterOld(); await this.keep({ after: false, failed: 0, stopped: "" }); return; } // stopped just before the end
+        // Lark's mark for the next page is from another night, or was refused: the table is read from its first page again.
+        if (old.phase === "table" && old.token && (old.failed || old.day !== today)) await this.keep({ token: "", differs: 0, differRows: [] });
         const next = await this[`old_${old.phase}`]();
         const night = tonight + Math.max(0, this.hub.written() - before) + 2;
         await this.keep({ ...next, day: today, night, failed: 0, stopped: "", at: this.now() + STEP_EVERY_MS });
-        if (this.done) await this.afterOld();
+        if (this.done) { await this.afterOld(); await this.keep({ after: false }); }
       } catch (error) {
         const failed = (old.failed || 0) + 1, reason = String(error?.message || error).slice(0, 200);
         console.warn("Old inquiries wait", old.phase, reason);
@@ -78,10 +81,13 @@ export const oldRows = {
     return { next: to + 1 };
   },
   async old_check() {
-    const { tab, next, end, pass, changed, bad, badLines } = this.kept, to = Math.min(end, next + CHECKED_A_STEP - 1);
+    const { tab, next, end, pass, changed, bad } = this.kept, badLines = [...this.kept.badLines], to = Math.min(end, next + CHECKED_A_STEP - 1);
     if (next > end) {
       if (changed && pass < PASSES) return { next: 2, pass: pass + 1, changed: 0, bad: 0, badLines: [] };
-      if (changed) throw new Error("The old lines of the sheet change all the time. Leave them as they are for one night.");
+      if (changed) {
+        await this.keep({ next: 2, pass: 1, changed: 0, bad: 0, badLines: [] });
+        throw new Error("The old lines of the sheet change all the time. Leave them as they are for one night.");
+      }
       return { phase: "people", cursor: "" };
     }
     const lines = await this.sheet.read(tab, next, to), rows = new Map(this.all("SELECT * FROM inquiries WHERE id BETWEEN ? AND ?", next, to).map((row) => [row.id, row]));
@@ -133,7 +139,7 @@ export const oldRows = {
     const state = { differs: differs + n, differRows: [...differRows, ...listed].slice(0, 30) };
     if (next) return { ...state, token: next };
     const [{ rows: total, count }] = this.all(`SELECT COUNT(*) AS rows, COALESCE(SUM(count), 0) AS count FROM inquiries WHERE id < ${FIRST_NEW}`);
-    return { ...state, phase: "done", done: true, doneAt: this.now(), rows: total, count };
+    return { ...state, phase: "done", done: true, after: true, doneAt: this.now(), rows: total, count };
   },
   // Players whose row the app made while the old rows were missing, or could not write yet: now with the old ones. And what
   // the admin has to know.

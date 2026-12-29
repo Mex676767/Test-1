@@ -22,7 +22,7 @@ function madeUpLark() {
     table, added,
     lark: { find: async () => ({ row: null }), caseCreatedAt: async () => 0, page: async (group, token) => pageOf(Array.from({ length: PLAYERS / 2 }, (_, i) => { const at = group === "TC" ? i : PLAYERS / 2 + i, { username, brand } = who(at); return { recordId: `rec${at}`, createdAt: 1, fields: { Username: username, Brand: brand, Tier: "Tier 1", "Total Claim": -5 } }; }), token) },
     inquiries: {
-      table: { page: async (token) => pageOf(structuredClone([...table.values()]), token), find: async (player) => ({ row: structuredClone([...table.values()].find(({ fields }) => fields.Username === player.username)) || null, several: null }), updateMany: async (updates) => { for (const { recordId, fields } of updates) Object.assign(table.get(recordId).fields, fields); }, create: async () => { throw new Error("every player has a row"); } },
+      table: { page: async (token) => pageOf(structuredClone([...table.values()]), token), find: async (player) => ({ row: structuredClone([...table.values()].find(({ fields }) => fields.Username === player.username)) || null, several: null }), updateMany: async (updates) => { for (const { recordId, fields } of updates) Object.assign(table.get(recordId).fields, fields); }, createMany: async () => { throw new Error("every player has a row"); } },
       sheet: {
         firstTab: () => "tab1", calls: () => calls, tabs: async () => { calls += 1; return [{ id: "tab1", title: "Inquiry Log 1", index: 0, rows: size, columns: 7 }]; },
         read: async (_tab, from, to) => { calls += 1; return Array.from({ length: to - from + 1 }, (_, i) => { const line = from + i; return line === 1 ? HEADER : line <= OLD + 1 ? oldLine(line) : added.get(line) || Array(7).fill(null); }); },
