@@ -55,6 +55,7 @@ export async function handler(event) {
   if (!Array.isArray(scopes) || scopes.some(s => !['cases', 'claims', 'logs', 'blast', 'images'].includes(s))) return reply(400, { ok: false, error: 'Invalid maintenance scopes' });
   const now = Date.now();
   const cutoff = now - RETENTION_MS;
+  // claims stays 0: the Bonus Claim Log is kept for good (owner decision, 29/12/2026). The scope is still accepted, and does nothing.
   const deleted = { cases: 0, claims: 0, kv: 0 };
   const eligible = { cases: 0, claims: 0, kv: 0 };
   const warnings = [];
@@ -62,7 +63,6 @@ export async function handler(event) {
   try {
     const tables = [
       ['cases', TABLE_CUSTOMER_APPROACHING, env.QA_EXPORT_CREATED_TIME_FIELD],
-      ['claims', env.LARK_TABLE_BONUS_CLAIM_LOG, 'Claim Time'],
     ];
     for (const [kind, table, dateField] of tables) {
       if (!scopes.includes(kind)) continue;

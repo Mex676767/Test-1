@@ -1,6 +1,7 @@
 import { adapt } from "./_lib/adapt.js";
 import { isTrainingWrite, isTrainingRecord } from './_lib/training.js';
 import { persistClaimHistory, ATL_NOT_SAVED } from './_lib/claim-history.js';
+import { claimServerOn } from './_lib/claim-server.js';
 import { RETENTION_SECONDS } from './_lib/case-context.js';
 import { putRetained } from './_lib/retained-kv.js';
 
@@ -46,9 +47,12 @@ export async function handler(event) {
       inquiry: clean(claim.inquiry).slice(0, 80),
       amount: clean(claim.amount).slice(0, 60),
     };
+    // With the claim database, the line first: when the note below cannot be written, the widget sends this again, and the line
+    // stays one line. A site without the settings keeps its own order.
+    const saved = claimServerOn(event.env) ? await persistClaimHistory(event.env, body) : null;
     await putRetained(kv, `${claimPrefix(threadId, chatId, agent)}${program}`, "1", metadata);
     if (!(await kv.get("meta:claims-since"))) await kv.put("meta:claims-since", String(at));
-    const warnings = await persistClaimHistory(event.env, body);
+    const warnings = saved || await persistClaimHistory(event.env, body);
     return reply(200, { ok: true, warnings, ...(warnings.includes(ATL_NOT_SAVED) ? { atlNotSaved: true } : {}) });
   } catch (err) {
     return reply(500, { ok: false, error: err.message });

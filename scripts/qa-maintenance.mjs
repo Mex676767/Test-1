@@ -1,4 +1,4 @@
-// Deletes app records past the retention period (90 days) through POST /qa-retention. Dry-run unless --apply is supplied.
+// Deletes app records past the retention period (90 days) through POST /qa-retention, never the Bonus Claim Log. Dry-run unless --apply is supplied.
 // Run every day at 04:00 Malaysia time by .github/workflows/retention-cleanup.yml.
 // Credentials and the app origin come only from the scheduler environment.
 import { pathToFileURL } from 'node:url';
@@ -8,7 +8,7 @@ export async function maintain({ origin, key, apply = false, fetcher = fetch, ma
   if (!origin || !key) throw Error('QA_APP_BASE_URL and SCAN_KEY are required.');
   const url = new URL('/qa-retention', origin);
   if (url.protocol !== 'https:' && url.hostname !== '127.0.0.1' && url.hostname !== 'localhost') throw Error('Use HTTPS for maintenance.');
-  let scopes = ['cases', 'claims', 'logs', 'blast', 'images'];
+  let scopes = ['cases', 'logs', 'blast', 'images'];
   let cursor = {};
   const counts = {};
   let pages = 0;

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {webcrypto} from 'node:crypto';
+import { fakeIndexedDB, FakeKeyRange } from './helpers/fake-indexeddb.mjs';
 
 function boot({chats, identity, failures = {}}) {
   const values = new Map([
@@ -19,14 +20,14 @@ function boot({chats, identity, failures = {}}) {
   const browser = {
     location: {origin: 'https://widget.test', pathname: '/blast/index', search: '?account=lc2'},
     sessionStorage: storage, localStorage: storage, document: {getElementById: () => null},
-    addEventListener() {},
+    addEventListener() {}, indexedDB: fakeIndexedDB(), IDBKeyRange: FakeKeyRange,
     URL, URLSearchParams, Response, FormData, File, AbortSignal, atob, crypto: webcrypto,
     Date: class extends Date { static now() { time += 350; return time; } },
     setTimeout: (fn) => setTimeout(fn, 0), clearTimeout,
     async fetch(url, init = {}) {
       if (url === '/livechat-oauth-config') return Response.json({});
       const body = JSON.parse(init.body && typeof init.body === 'string' ? init.body : '{}');
-      if (url === '/blast-audit') { audit.push(body); return Response.json({ok: true}); }
+      if (url === '/blast-audit') { audit.push(...body.lines); return Response.json({ok: true}); }
       if (url === '/livechat-agent-identity') { calls.push({name: 'identity'}); return Response.json(identity); }
       if (url === '/livechat-chat-status') {
         const chat = chats[body.realChatId];

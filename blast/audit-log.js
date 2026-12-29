@@ -42,7 +42,7 @@
     if (busy) return;
     busy = true; more.disabled = true; field("auditSearch").disabled = true;
     const current = ++generation; const controller = new AbortController(); request = controller;
-    const timeout = setTimeout(() => controller.abort(), 15000);
+    let timeout = setTimeout(() => controller.abort(), 15000);
     try {
       if (!append) {
         cursor = null; rows = []; render(); more.hidden = true;
@@ -58,14 +58,18 @@
         cursor = null; rows = []; render(); more.hidden = true;
       }
       status.textContent = "Loading history…";
-      const response = await fetch("/blast-audit", {
-        method: "POST", headers: { "Content-Type": "application/json", "x-scan-key": document.getElementById("auditAdminKey").value.trim() },
-        body: JSON.stringify({ operation: "search", chatId, accountKey, cursor }), signal: request.signal,
-      });
-      const data = await response.json();
-      if (current !== generation) return;
-      if (!response.ok || !data.ok) throw new Error(data.error || "History unavailable");
-      rows.push(...data.events); cursor = data.cursor;
+      // The server looks through the saved groups a part at a time: ask on until it has seen them all.
+      do {
+        clearTimeout(timeout); timeout = setTimeout(() => controller.abort(), 15000);
+        const response = await fetch("/blast-audit", {
+          method: "POST", headers: { "Content-Type": "application/json", "x-scan-key": document.getElementById("auditAdminKey").value.trim() },
+          body: JSON.stringify({ operation: "search", chatId, accountKey, cursor }), signal: controller.signal,
+        });
+        const data = await response.json();
+        if (current !== generation) return;
+        if (!response.ok || !data.ok) throw new Error(data.error || "History unavailable");
+        rows.push(...data.events); cursor = data.cursor;
+      } while (String(cursor || "").startsWith("group:"));
       render(); more.hidden = !cursor;
       status.textContent = rows.length ? `${rows.length} entries for ${chatId}` : "No recorded history found for this chat in this workspace.";
     } catch (error) { if (current === generation) status.textContent = error.name === "AbortError" ? "Search timed out. Please try again." : error.message; }

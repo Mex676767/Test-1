@@ -405,7 +405,7 @@
     <div class="bulk-workspace">
 
     <div class="bulk-heading">
-      <div><span>Bulk outreach</span><strong>Build one queue, then send</strong><small>Paste up to 1,000 LiveChat links and choose how messages map to them.</small></div>
+      <div><span>Bulk outreach</span><strong>Build one queue, then send</strong><small>Paste up to 20,000 LiveChat links and choose how messages map to them.</small></div>
       <div class="bulk-message-mode" role="radiogroup" aria-label="Message mapping">
         <label><input type="radio" name="bulkMessageMode" value="same"><span>Same for everyone</span></label>
         <label><input type="radio" name="bulkMessageMode" value="rows" checked><span>Different per row</span></label>
@@ -419,23 +419,23 @@
     <div class="bulk-grid">
       <div class="bulk-col">
         <div class="bulk-col-label link">Links</div>
-        <textarea class="bulk-textarea" id="bulkLinks" placeholder="https://my.livechatinc.com/archives/…&#10;https://my.livechatinc.com/archives/…&#10;(one per line, max 1000)"></textarea>
-        <div class="bulk-counter" id="cntLinks">0 / 1000</div>
+        <textarea class="bulk-textarea" id="bulkLinks" placeholder="https://my.livechatinc.com/archives/…&#10;https://my.livechatinc.com/archives/…&#10;(one per line, max 20,000)"></textarea>
+        <div class="bulk-counter" id="cntLinks">0 / 20,000</div>
       </div>
       <div class="bulk-col">
         <div class="bulk-col-label msg" id="bulkMsgLabel1">Message 1 · everyone</div>
         <textarea class="bulk-textarea" id="bulkMsg1" placeholder="Write the first message sent to every chat…"></textarea>
-        <div class="bulk-counter" id="cntMsg1">0 / 1000</div>
+        <div class="bulk-counter" id="cntMsg1">0 / 20,000</div>
       </div>
       <div class="bulk-col">
         <div class="bulk-col-label msg" id="bulkMsgLabel2">Message 2 · everyone</div>
         <textarea class="bulk-textarea" id="bulkMsg2" placeholder="Optional second message for every chat…"></textarea>
-        <div class="bulk-counter" id="cntMsg2">0 / 1000</div>
+        <div class="bulk-counter" id="cntMsg2">0 / 20,000</div>
       </div>
       <div class="bulk-col">
         <div class="bulk-col-label msg" id="bulkMsgLabel3">Message 3 · everyone</div>
         <textarea class="bulk-textarea" id="bulkMsg3" placeholder="Optional third message for every chat…"></textarea>
-        <div class="bulk-counter" id="cntMsg3">0 / 1000</div>
+        <div class="bulk-counter" id="cntMsg3">0 / 20,000</div>
       </div>
       <div class="bulk-col">
         <div class="bulk-col-label img">🖼 Image</div>
@@ -475,7 +475,7 @@
 </div>
   <details class="audit-panel">
     <summary>Blast history · Admin only</summary>
-    <p>Admin only. Search this workspace's last 120 days by chat link or chat ID. Recent entries may take a minute to appear. History starts after this feature is deployed.</p>
+    <p>Admin only. Search this workspace's last 90 days by chat link or chat ID. While a blast runs, its entries can take 10 minutes to appear. History starts after this feature is deployed.</p>
     <form id="auditSearchForm">
       <label>Admin key <input id="auditAdminKey" type="password" autocomplete="off" required></label>
       <label>Workspace <select id="auditAccount"><option value="lc1">LC1</option><option value="lc2">LC2</option></select></label>
@@ -497,8 +497,8 @@
   </details>
 </main>
 
-<script src="web-adapter.js?v=20261202-2"></script>
-<script src="popup.js?v=20261223-1"></script>
-<script src="audit-log.js?v=20261203-2"></script>
+<script src="web-adapter.js?v=20261230-1"></script>
+<script src="popup.js?v=20261230-1"></script>
+<script src="audit-log.js?v=20261230-1"></script>
 </body>
 </html>
