@@ -50,7 +50,7 @@ const totalsOf = (database, cut) => compare(database, database.map((line) => ({ 
 export async function claimLog({ url, secret, mode = "check", fetcher = fetch, pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = console.log, question = askPerson }) {
   const address = claimAddress(url);
   secret = String(secret || "").trim();
-  if (!address) throw new Error(`CLAIM_LOG_URL ${String(url || "").trim() ? "is not a web address" : "is empty"}. Set it again. It looks like this: https://rtn-claim-log.<your name>.workers.dev`);
+  if (!address) throw new Error(`CLAIM_LOG_URL ${String(url || "").trim() ? "is not a web address" : "is empty"}. Set it again. Copy the real address from Cloudflare: Workers & Pages, rtn-claim-log, Domains.`);
   if (secret.length < 32) throw new Error(`CLAIM_LOG_SECRET ${secret ? "is too short (it has 32 characters or more)" : "is empty"}. Set it again.`);
   const ask = async (what, body = {}) => {
     for (let attempt = 0; ; attempt++) {

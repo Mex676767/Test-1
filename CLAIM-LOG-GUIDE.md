@@ -24,7 +24,7 @@ There is no new sheet to make. Both logs are in ONE Lark Sheet file, each with i
 ```powershell
 npx.cmd wrangler deploy --cwd "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\claim-log\claim-server"
 ```
-**You should see:** an address that starts with `https://rtn-claim-log.` and ends with `workers.dev`. Write it down.
+**You should see:** an address that starts with `https://rtn-claim-log.` and ends with `workers.dev`. Write it down. You find it again in Cloudflare: Workers & Pages, rtn-claim-log, Domains.
 
 ## 4. Set the Worker's secrets
 Each command asks for the value. `CLAIM_LOG_SECRET` is a new random text of 32 characters or more. Do not use `PROFILE_SECRET` again.
