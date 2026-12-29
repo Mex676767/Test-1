@@ -56,10 +56,11 @@ In Cloudflare, on **both** sites (test-1 and live-chat-widget.96ghq.com), add th
 | `PROFILE_SECRET` | the same text as in step 2 |
 | `LARK_TABLE_PROFILE_TC` | `tblO1cEAauDvqN6q` |
 | `LARK_TABLE_PROFILE_ZYRA` | `tbll61ZM9rgj2QoA` |
+| `LARK_TABLE_AGENT_LOGINS` | the ID of the table "Livechat App Agent Logins" (it starts with `tbl`). If a site has this setting already, leave it as it is. |
 
 Then tell Claude that steps 1 to 3 are done on both sites. Claude merges Part 1 into `main`, and the sites deploy.
 **You should see:** agents get the "New version available" notice once, and then work as before. People with the role Leader also get the QA tab. The admin page has a section "Player Profile" that says "Not live yet". **Check this on both sites.** If the second site still shows the old version, deploy it by hand.
-**If it is wrong:** "server is not set up yet" means a setting is missing, or the site was not deployed after you added it.
+**If it is wrong:** "server is not set up yet" means a setting is missing, or the site was not deployed after you added it. If a Leader does not get the QA tab, check `LARK_TABLE_AGENT_LOGINS` on that site, and the Role in that table.
 
 ### 4. Dry run
 ```powershell
