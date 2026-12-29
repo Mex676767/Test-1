@@ -85,6 +85,7 @@ export class ProfileHub {
     this.savedByApp = new Map(); // record id -> when the app itself last changed the row
     for (const statement of SCHEMA) this.sql.exec(statement);
     this.book = new InquiryBook({ ...inquiries, hub: this, background });
+    background?.(this.book.oldWake());
   }
   all(query, ...values) { return this.sql.exec(query, ...values).toArray(); }
   inLine(job) { const turn = this.line.then(job); this.line = turn.catch(() => {}); return turn; }
@@ -434,7 +435,7 @@ export class ProfileHub {
     if (batch && this.linksOneByOne) { this.linksOneByOne = 0; return this.plan(); }
     if (batch) await this.book.alarm();
     else {
-      // The old inquiries, some every night. Never together with a batch: the calls of one alarm are limited.
+      // The old inquiries, one small step. Never together with a batch: the calls of one alarm are limited.
       const oldAt = await this.book.oldDue();
       if (oldAt && oldAt <= this.now()) await this.book.oldStep();
     }

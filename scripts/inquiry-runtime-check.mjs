@@ -1,6 +1,6 @@
 // Runs the counting of inquiries on a real Durable Object database (scripts/inquiry-runtime/) with a made-up Lark, and looks
-// at how many rows it reads and writes. The free plan stops EVERY Durable Object of the account, the player search too, at 5
-// million rows read or 100,000 written in a day, and the fakes of the tests cannot see a query that reads the whole table.
+// at how many rows it reads and writes. Every row costs time and money (the account is on Workers Paid; on the free plan
+// the limits stopped every Durable Object), and the fakes of the tests cannot see a query that reads the whole table.
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -28,9 +28,9 @@ try {
   await ask("copy"); const copy = await ask("copy"); right(copy.read < 300 && copy.written < 60, "a reading of the profile tables without a change must cost nearly nothing", copy);
   await ask("live"); await ask("save", { from: 0, to: 400, names: ["KYC", "TOP P&L"] }); const first = await ask("batch");
   right(first.out.left === 0 && first.written < 400 * 30, "400 new cases with 2 inquiries each", first);
-  const nights = []; let night;
-  do { night = await ask("night"); nights.push(night.written); right(night.written <= 30_500 && night.out.used.written <= 60_000 && !night.out.stopped && nights.length < 6, "a night", night); } while (!night.out.done);
-  right(nights.length >= 2 && night.out.rows === 16_000 && night.out.count === 16_000 && !night.out.differs, "all old lines, in more than one night", { nights, ...night.out });
+  const old = await ask("old");
+  right(old.out.done && old.out.rows === 16_000 && old.out.count === 16_000 && !old.out.differs && !old.out.stopped && old.out.steps < 100, "all old lines, one small step after the other", old);
+  right(old.written < 16_000 * 3 && old.read < 16_000 * 12, "what the old lines cost", old);
   // With all old lines in: one saved case may never read the whole table.
   await ask("batch"); await ask("save", { from: 500, to: 501, names: ["Feedback"] }); const one = await ask("batch"); right(one.read < 400 && one.written < 40 && one.out.left === 0, "one new case after the old lines", one);
   const { out: now } = await ask("state"); right(now.lines === 801 && now.table === 16_801 && now.problems.length === 0 && now.overview.old.done, "the sheet and the table", now);
@@ -40,5 +40,5 @@ try {
     const { out } = await ask("report", query); right(out.total > 0, `report ${JSON.stringify(query)}`, out); if (group) right((await ask("detail", { query, group })).out === out.total, "the inquiries behind a group", out);
   }
   const { out: players } = await ask("players", { sort: "inquiries", down: true, inquiry: "Feedback" }); right(players.total === 2_000 && players.first === 10 && players.bonus.join() === "TOP P&L", "the player table", players);
-  await finish(`inquiry runtime check ok: one new inquiry reads ${one.read} and writes ${one.written} rows, 16,000 old lines came in within ${nights.length} nights (${nights.join(" + ")} rows written)`);
+  await finish(`inquiry runtime check ok: one new inquiry reads ${one.read} and writes ${one.written} rows, 16,000 old lines came in with ${old.out.steps} steps (${old.read} rows read, ${old.written} written, the longest step ${old.out.longest} ms)`);
 } catch (error) { await finish(error.message, true); }

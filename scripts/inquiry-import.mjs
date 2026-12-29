@@ -7,7 +7,7 @@
 //                                              ON), adds what is new, waits for the sheet and the table, and compares. A second run adds nothing.
 //   node scripts/inquiry-import.mjs --compare  only compares Customer Approaching with the sheet and the table. Writes nothing.
 //
-// The old rows of the sheet come into the app's database by themselves afterwards, some every night (profile-server/src/old-inquiries.js).
+// The old rows of the sheet come into the app's database by themselves afterwards, a small step at a time (profile-server/src/old-inquiries.js).
 //
 // PowerShell: $env:PROFILE_SERVER_URL = "https://..." and $env:PROFILE_SECRET = "..." first. Several Customer Approaching tables:
 // $env:CA_TABLES = "tblAAA,tblBBB" (the table in use first). A case that is also in a backup copy counts once.
@@ -210,7 +210,7 @@ export async function inquiryImport({ url, secret, tables = [CA_TABLE], mode = "
     }
     showCompare(seen);
     const { old } = await ask("inquirystatus");
-    if (old && !old.done) log(`\nOld lines in the database: ${n(old.have)} of ${n(old.all)}. The rest comes by itself, some every night from 04:00.`);
+    if (old && !old.done) log(`\nOld lines in the database: ${n(old.have)} of ${n(old.all)}. The rest comes by itself, 500 lines every 20 seconds.`);
     else if (old) log(`\nAll ${n(old.all)} old lines are in the database since ${time(old.at)}.`);
     return seen;
   };
