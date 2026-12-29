@@ -102,6 +102,8 @@ window.addEventListener('message', (event) => {
 });
 
 function renderAll() {
+  // The one-by-one list is not on screen (the Blast page shows the boxes only): thousands of hidden rows cost seconds.
+  if (!document.getElementById('tab-manual')?.classList.contains('active')) return;
   chatList.innerHTML = '';
   chatEntries.forEach((entry, i) => renderRow(entry, i));
 }
@@ -333,8 +335,10 @@ concurrencySelect.addEventListener('change', () => {
   chrome.storage.sync.set({ concurrency: Number(concurrencySelect.value), concurrencyVersion: 2 });
 });
 
+// Only the start of the list: it tells which LiveChat account the links belong to. The pasted boxes are kept as the draft
+// and a running queue in web-adapter.js; a whole list of 20,000 would fill the storage this widget shares.
 function save() {
-  const slim = chatEntries.map((entry) => { const { imageDataUrl, ...rest } = entry; return rest; });
+  const slim = chatEntries.slice(0, 200).map((entry) => { const { imageDataUrl, ...rest } = entry; return rest; });
   try {
     chrome.storage.local.set({ chatEntries: slim });
   } catch (error) {
@@ -359,6 +363,7 @@ function addLog(msg, type = '') {
   el.className = 'log-line ' + type;
   el.textContent = msg;
   log.appendChild(el);
+  while (log.childElementCount > 500) log.firstElementChild.remove();
   log.scrollTop = log.scrollHeight;
 }
 
@@ -389,17 +394,20 @@ chrome.runtime.onMessage.addListener((msg) => {
     running = false;
     paused = false;
     chrome.storage.sync.set({ isRunning: false, isPaused: false });
-    statusText.innerHTML = msg.stopped ? 'Stopped' : '✓ All chats completed';
+    const totals = msg.counts && !msg.stopped
+      ? ` Sent: ${rowCount(msg.counts.sent)}. Skipped (chat ongoing): ${rowCount(msg.counts.skipped)}. Failed: ${rowCount(msg.counts.failed)}.`
+      : '';
+    statusText.textContent = msg.text || (msg.stopped ? 'Stopped' : (msg.counts?.failed ? 'Finished.' : '✓ All chats completed.') + totals);
     prog.textContent = '';
     updateRunControls();
-    addLog(msg.stopped ? '■ Automation stopped' : '✓ Automation finished', msg.stopped ? 'info' : 'ok');
+    addLog(msg.stopped ? '■ ' + (msg.text || 'Automation stopped') : '✓ Automation finished.' + totals, msg.stopped ? 'info' : 'ok');
   }
   if (msg.type === 'PAUSED') {
     paused = true;
     chrome.storage.sync.set({ isPaused: true });
     statusText.textContent = msg.text || 'Pausing — active chats will finish safely';
     updateRunControls();
-    addLog('Ⅱ Paused before starting any more chats', 'info');
+    addLog('Ⅱ ' + (msg.text || 'Paused before starting any more chats'), msg.text ? 'err' : 'info');
   }
   if (msg.type === 'RESUMED') {
     paused = false;
@@ -500,7 +508,8 @@ stopBtn.addEventListener('click', () => {
   addLog('■ Automation stopped', 'info');
 });
 
-const MAX_ROWS = 1000;
+const MAX_ROWS = 20000;
+function rowCount(n) { return Number(n || 0).toLocaleString('en-US'); }
 
 const bulkLinks = document.getElementById('bulkLinks');
 const bulkMsg1  = document.getElementById('bulkMsg1');
@@ -545,7 +554,7 @@ function updateCounter(ta, counterId) {
     return;
   }
   const n = countNonEmpty(ta);
-  el.textContent = `${n} / ${MAX_ROWS}`;
+  el.textContent = `${rowCount(n)} / ${rowCount(MAX_ROWS)}`;
   el.className = 'bulk-counter' + (n > MAX_ROWS ? ' over' : '');
 }
 
@@ -596,7 +605,7 @@ function parseTabbedPaste(raw, startIndex = 0) {
   if (!dataRows.length) return;
 
   const boxes = tabbedBoxes();
-  const columns = Math.max(...dataRows.map((cols) => cols.length));
+  const columns = dataRows.reduce((most, cols) => Math.max(most, cols.length), 0);
   const fitting = boxes.length - startIndex;
   for (let c = 0; c < fitting; c += 1) {
     const box = boxes[startIndex + c];
@@ -623,7 +632,7 @@ function showBulkStatus(msg, type) {
 bulkClearBtn.addEventListener('click', () => {
   bulkLinks.value = bulkMsg1.value = bulkMsg2.value = bulkMsg3.value = '';
   ['cntLinks','cntMsg1','cntMsg2','cntMsg3'].forEach(id => {
-    document.getElementById(id).textContent = `0 / ${MAX_ROWS}`;
+    document.getElementById(id).textContent = `0 / ${rowCount(MAX_ROWS)}`;
     document.getElementById(id).className = 'bulk-counter';
   });
   if (document.getElementById('cntImg')) document.getElementById('cntImg').textContent = '—';
@@ -648,7 +657,7 @@ function prepareBulkQueue() {
   }
 
   if (links.length > MAX_ROWS) {
-    showBulkStatus(`⚠ Too many links (${links.length}). Maximum is ${MAX_ROWS}.`, 'err');
+    showBulkStatus(`⚠ Too many links (${rowCount(links.length)}). Maximum is ${rowCount(MAX_ROWS)}. Nothing was sent.`, 'err');
     return false;
   }
 
@@ -657,7 +666,7 @@ function prepareBulkQueue() {
   const m3nonEmpty = msgs3.filter(m => m.length > 0);
 
   if (!sameForEveryone && (m1nonEmpty.length > MAX_ROWS || m2nonEmpty.length > MAX_ROWS || m3nonEmpty.length > MAX_ROWS)) {
-    showBulkStatus(`⚠ One or more message columns exceed ${MAX_ROWS} rows.`, 'err');
+    showBulkStatus(`⚠ One or more message columns have more than ${rowCount(MAX_ROWS)} rows. Nothing was sent.`, 'err');
     return false;
   }
 
@@ -681,6 +690,11 @@ function prepareBulkQueue() {
     ? (bulkImgUrl ? bulkImgUrl.value.split('\n').map(l => l.trim()) : [])
     : [];
 
+  if (imgUrls.filter(Boolean).length > MAX_ROWS) {
+    showBulkStatus(`⚠ Too many image URLs. Maximum is ${rowCount(MAX_ROWS)}. Nothing was sent.`, 'err');
+    return false;
+  }
+
   const newEntries = links.map(({ url, rowIndex }) => {
     const rowMsgs = sameForEveryone ? sharedMessages : [
       msgs1[rowIndex] || '',
@@ -703,7 +717,7 @@ function prepareBulkQueue() {
   save();
   renderAll();
 
-  showBulkStatus(`✓ Starting ${newEntries.length} chat${newEntries.length !== 1 ? 's' : ''}${sameForEveryone ? ' with the shared message set' : ''}.`, 'ok');
+  showBulkStatus(`✓ Starting ${rowCount(newEntries.length)} chat${newEntries.length !== 1 ? 's' : ''}${sameForEveryone ? ' with the shared message set' : ''}.`, 'ok');
   return true;
 }
 
@@ -808,37 +822,75 @@ if (bulkImgUrl) {
   });
   bulkImgUrl.addEventListener('input', () => {
     const n = bulkImgUrl.value.split('\n').filter(l => l.trim()).length;
-    document.getElementById('cntImg').textContent = n > 0 ? `${n} / ${MAX_ROWS}` : '—';
+    document.getElementById('cntImg').textContent = n > 0 ? `${rowCount(n)} / ${rowCount(MAX_ROWS)}` : '—';
+    document.getElementById('cntImg').className = 'bulk-counter' + (n > MAX_ROWS ? ' over' : '');
   });
 }
 
 const blastDraftKey = globalThis.__blastSessionKey?.('draft');
 const draftFields = [bulkLinks, bulkMsg1, bulkMsg2, bulkMsg3, bulkImgUrl];
-function saveBlastDraft() {
-  if (!blastDraftKey) return;
+// A big paste does not fit in this tab's sessionStorage (5 million characters, shared with the whole widget). It goes to the
+// browser's database, a moment after the last change, and sessionStorage only says where it is.
+const DRAFT_IN_TAB = 1000000;
+let bigDraftId = '';
+let bigDraftTimer = 0;
+let bigDraftSaved = '';
+let draftLoading = false;
+const draftFailed = () => showBulkStatus('Draft could not be saved in this browser. Keep this widget open.', 'err');
+function saveBigDraft(draft) {
+  bigDraftTimer = 0;
+  const id = bigDraftId ||= globalThis.__blastBigDraft.newId();
+  globalThis.__blastBigDraft.save(id, draft).then(() => {
+    if (id === bigDraftId) sessionStorage.setItem(blastDraftKey, JSON.stringify({ big: id }));
+  }).catch(() => { bigDraftSaved = ''; draftFailed(); });
+}
+function saveBlastDraft(event) {
+  if (!blastDraftKey || draftLoading) return;
+  const draft = {
+    values: draftFields.map(field => field?.value || ''), mode: bulkMessageMode(),
+    imageMode: bulkImgMode, imageDataUrl: running ? null : bulkImgDataUrl, imageFileName: bulkImgFileName,
+  };
+  const size = draft.values.reduce((sum, value) => sum + value.length, (draft.imageDataUrl || '').length);
+  clearTimeout(bigDraftTimer);
+  if (size > DRAFT_IN_TAB && globalThis.__blastBigDraft) {
+    const store = () => {
+      const text = JSON.stringify(draft);
+      if (text === bigDraftSaved) return;
+      bigDraftSaved = text;
+      saveBigDraft(draft);
+    };
+    if (event?.type === 'pagehide') store(); else bigDraftTimer = setTimeout(store, 500);
+    return;
+  }
   try {
-    sessionStorage.setItem(blastDraftKey, JSON.stringify({
-      values: draftFields.map(field => field?.value || ''), mode: bulkMessageMode(),
-      imageMode: bulkImgMode, imageDataUrl: running ? null : bulkImgDataUrl, imageFileName: bulkImgFileName,
-    }));
-  } catch (_) { showBulkStatus('Draft could not be saved in this browser. Keep this widget open.', 'err'); }
+    sessionStorage.setItem(blastDraftKey, JSON.stringify(draft));
+    if (bigDraftId) { globalThis.__blastBigDraft.drop(bigDraftId); bigDraftId = ''; bigDraftSaved = ''; }
+  } catch (_) { draftFailed(); }
+}
+function showBlastDraft(draft) {
+  draftFields.forEach((field, i) => { if (field) field.value = draft.values?.[i] || ''; });
+  const mode = bulkMessageModeInputs.find(input => input.value === draft.mode);
+  if (mode) mode.checked = true;
+  if (draft.imageMode === 'file' && draft.imageDataUrl) {
+    imgSubFile.click();
+    bulkImgMode = 'file'; bulkImgDataUrl = draft.imageDataUrl; bulkImgFileName = draft.imageFileName;
+    imgFileName.textContent = draft.imageFileName || 'Saved image';
+    imgFileName.style.display = 'block'; imgFileClear.style.display = 'inline';
+    imgFileType.style.display = 'none'; imgFileWrap.classList.add('has-file');
+  }
+  syncBulkMessageMode();
+  updateCounter(bulkLinks, 'cntLinks');
 }
 try {
   const draft = JSON.parse(sessionStorage.getItem(blastDraftKey) || 'null');
-  if (draft) {
-    draftFields.forEach((field, i) => { if (field) field.value = draft.values?.[i] || ''; });
-    const mode = bulkMessageModeInputs.find(input => input.value === draft.mode);
-    if (mode) mode.checked = true;
-    if (draft.imageMode === 'file' && draft.imageDataUrl) {
-      imgSubFile.click();
-      bulkImgMode = 'file'; bulkImgDataUrl = draft.imageDataUrl; bulkImgFileName = draft.imageFileName;
-      imgFileName.textContent = draft.imageFileName || 'Saved image';
-      imgFileName.style.display = 'block'; imgFileClear.style.display = 'inline';
-      imgFileType.style.display = 'none'; imgFileWrap.classList.add('has-file');
-    }
-    syncBulkMessageMode();
-    updateCounter(bulkLinks, 'cntLinks');
-  }
+  if (draft?.big) {
+    bigDraftId = draft.big;
+    draftLoading = true;
+    globalThis.__blastBigDraft.load(draft.big)
+      .then((saved) => { if (!saved) throw new Error('gone'); showBlastDraft(saved); })
+      .catch(() => showBulkStatus('The pasted list could not be read back. Paste it again.', 'err'))
+      .finally(() => { draftLoading = false; });
+  } else if (draft) showBlastDraft(draft);
 } catch (_) { }
 document.addEventListener('input', saveBlastDraft);
 document.addEventListener('change', saveBlastDraft);

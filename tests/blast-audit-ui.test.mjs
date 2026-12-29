@@ -24,6 +24,11 @@ test('history filters Malaysia dates, paginates selected workspace and exports o
   app.get('auditAccount').value='lc2';app.fire('auditMore');await tick();assert.equal(calls[1].accountKey,'lc1');assert.equal(calls[1].cursor,'next');
   app.fire('auditClear');assert.equal(app.get('auditAdminKey').value,'');assert.equal(app.get('auditExport').disabled,true);
 });
+test('the search asks on by itself while the server is still looking through the saved groups',async()=>{
+  const cursors=[];const app=setup(async(_,options)=>{const {cursor}=JSON.parse(options.body);cursors.push(cursor);return {ok:true,json:async()=>({ok:true,events:cursor==='group:2'?[event('2026-12-30T00:00:00Z')]:[],cursor:[null,'group:1'].includes(cursor)?(cursor?'group:2':'group:1'):null})}});
+  app.fire('auditSearchForm','submit');await tick();await tick();
+  assert.deepEqual(cursors,[null,'group:1','group:2']);assert.match(app.get('auditStatus').textContent,/^1 entries/);assert.equal(app.get('auditMore').hidden,true);
+});
 test('locking discards an in-flight response',async()=>{
   let finish;const app=setup(()=>new Promise(resolve=>{finish=resolve}));app.fire('auditSearchForm','submit');app.fire('auditClear');
   finish({ok:true,json:async()=>({ok:true,events:[event('2026-12-03T00:00:00Z')],cursor:null})});await tick();

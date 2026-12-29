@@ -127,7 +127,7 @@ Lark does not document the order or atomicity of `batch_create`, so the Durable 
 ## 9. Map of the code
 
 - `app.js` — whole widget UI/state; `style.css`; `deployment-refresh.js` (update notice only; ⟳ Refresh does the reload).
-- `blast/` — bulk-send UI embedded as an iframe (`popup.js`, `web-adapter.js` journal/checkpoint sends; never resend on unconfirmed delivery).
+- `blast/` — bulk-send UI embedded as an iframe (`popup.js`, `web-adapter.js` journal/checkpoint sends; never resend on unconfirmed delivery). Up to 20,000 rows: at today's pace at least 6.7 hours with one message each, 10 hours with three, 13.3 hours with three and an image; the widget must stay open. Server requests: one per chat plus about one per 100 to 170 chats for the history (free plan: 100,000 requests and 1,000 KV writes a day for the whole account).
 - `functions/lark-search.js` — the lookup; time budgets near the top (first pass 22 s, retry ≤14 s, total ≈36 s; widget aborts at 45 s).
 - `functions/_lib/lark.js` — Lark client, paging, rate-limit handling, queue calls.
 - `functions/_middleware.js`, `_routes.json`, `_headers` — hiding, routing, caching.
