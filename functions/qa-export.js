@@ -3,6 +3,7 @@ import { adapt } from './_lib/adapt.js';
 import { listFields, getFieldOptionMap, searchPage, runAsBackgroundCall as runWithRequestStart, TABLE_CUSTOMER_APPROACHING } from './_lib/lark.js';
 import { text, RETENTION_MS, RETENTION_DAYS } from './_lib/case-context.js';
 import { CLAIM_FIELDS, claimWarningKey } from './_lib/claim-history.js';
+import { askClaimServer, claimServerOn } from './_lib/claim-server.js';
 import { CLAIM_ATL_FIELD, overAtlLimit } from './_lib/atl.js';
 import { EXCLUSION_PREFIX, exclusionItem, mytDay } from './_lib/exclusions.js';
 import { caseRowsOf, inBatches, sameChat, searchAny } from './_lib/case-chats.js';
@@ -160,6 +161,19 @@ export function exportClaim(record) {
   return { recordId: record.record_id, chatId: nullable(f['Chat ID']), threadId: nullable(f['Thread ID']), account: nullable(f['LiveChat Account']), agent: nullable(f['Agent Name']), brand: nullable(f.Brand), program: nullable(f.Program), inquiry: nullable(f.Inquiry), amount, time: numberOrNull(f['Claim Time']), caRecordId: nullable(f['CA Record ID']),
     atlApprovedBy: nullable(f[CLAIM_ATL_FIELD]), bonusOver300: overAtlLimit(amount) };
 }
+// The claims of every case on the page from the claim database: the same answer as claimsOfPage. null = the Base table still
+// counts (the database is not set up on this site, or its first copy was not compared yet).
+async function claimsOfDatabase(env, rows) {
+  if (!claimServerOn(env)) return null;
+  const found = new Map(), keyOf = (account, chatId) => JSON.stringify([account, chatId]);
+  const answer = rows.length ? await askClaimServer(env, 'lines', { chats: [...new Set(rows.map((row) => row.chatId))] }, 15_000) : { ready: true, rows: [] };
+  if (!answer?.rows) return answer?.ready === false ? null : () => null;
+  for (const claim of answer.rows) {
+    const key = keyOf(claim.fields['LiveChat Account'], claim.fields['Chat ID']);
+    found.set(key, [...(found.get(key) || []), claim]);
+  }
+  return (row) => found.get(keyOf(row.account, row.chatId)) || [];
+}
 // The claims of every case on the page, in one search per 50 chats instead of one per case.
 // Answers a function: the claim rows of a chat and account, or null when they could not be read.
 // A batch that fails is tried once more in tens, so one bad chat does not cost fifty cases their claims; not when
@@ -252,13 +266,14 @@ export async function handler(event) {
       if (!row.createdTime || row.createdTime < floor || row.createdTime >= q.to || (q.account !== 'all' && row.account !== q.account)) continue;
       rows.push(row);
     }
-    const joinable = (row) => row.chatId && row.account && claimTable;
+    const joinable = (row) => row.chatId && row.account && (claimTable || claimServerOn(env));
+    const fromDatabase = await claimsOfDatabase(env, rows.filter(joinable));
     // The optional ATL column is asked for only when the table has it: a search naming a missing column fails.
     let claimFieldNames = CLAIM_FIELDS;
-    if (claimTable && rows.some(joinable)) {
+    if (!fromDatabase && claimTable && rows.some(joinable)) {
       try { if ((await runWithRequestStart(() => listFields(claimTable))).some(f => f.field_name === CLAIM_ATL_FIELD)) claimFieldNames = [...CLAIM_FIELDS, CLAIM_ATL_FIELD]; } catch (_) { /* Claims are still exported, without ATL names. */ }
     }
-    const claimsOf = await claimsOfPage(claimTable, rows.filter(joinable), claimFieldNames);
+    const claimsOf = fromDatabase || await claimsOfPage(claimTable, rows.filter(joinable), claimFieldNames);
     await Promise.all(rows.map(async (row) => {
       row.claims = [];
       row.claimsComplete = true;

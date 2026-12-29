@@ -46,9 +46,10 @@ export async function handler(event) {
       inquiry: clean(claim.inquiry).slice(0, 80),
       amount: clean(claim.amount).slice(0, 60),
     };
+    // The claim log first: when the note below cannot be written, the widget sends this again, and the line stays one line.
+    const warnings = await persistClaimHistory(event.env, body);
     await putRetained(kv, `${claimPrefix(threadId, chatId, agent)}${program}`, "1", metadata);
     if (!(await kv.get("meta:claims-since"))) await kv.put("meta:claims-since", String(at));
-    const warnings = await persistClaimHistory(event.env, body);
     return reply(200, { ok: true, warnings, ...(warnings.includes(ATL_NOT_SAVED) ? { atlNotSaved: true } : {}) });
   } catch (err) {
     return reply(500, { ok: false, error: err.message });

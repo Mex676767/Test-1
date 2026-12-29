@@ -9051,16 +9051,39 @@ function reportClaim(chatId, claim) {
   s.lastClaimEventTime = eventTime;
   const body = { caseChatId: live ? live[1] : "", agentName: selectedAgent, username: s.username, brand: s.brand, caRecordId: s.caRecordId, accountKey: s.liveChatAccount || currentLiveChatAccount, eventTime, threadId, chatId: live ? live[1] : String(chatId), ...(claim ? { claim } : { remove: true }) };
   const send = (attempt = 0) => fetch("/claim-log", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
-    .then(response => response.json()).then(data => {
+    .then(response => { if (response.status && response.status !== 200 && response.status !== 400) throw new Error("not saved"); return response.json(); }).then(data => {
       if (data.ok && data.atlNotSaved && data.warnings?.length === 1) setStatus("Bonus claimed and logged, but the ATL name could not be saved in Lark. Tell your ATL. Do not claim again.", "error");
       else if (data.warnings?.length || !data.ok) setStatus("Bonus action completed, but claim logging needs attention. Do not claim again.", "error");
     })
     .catch(() => {
       if (attempt < 2) setTimeout(() => send(attempt + 1), 1000 * (attempt + 1));
+      else if (keepClaimReports([...keptClaimReports(), body])) setStatus("Bonus action completed. Its log line is sent again by itself. Do not claim again.", "info");
       else setStatus("Claim logging response was lost. Do not claim again.", "error");
     });
   send();
 }
+
+// Claim reports the server could not be given: kept in this browser and sent again every minute, oldest first.
+// The same report is one line in the claim log, however often it is sent.
+const CLAIM_REPORTS_KEY = "rc-claim-reports";
+function keptClaimReports() { try { const list = JSON.parse(localStorage.getItem(CLAIM_REPORTS_KEY) || "[]"); return Array.isArray(list) ? list : []; } catch (_) { return []; } }
+function keepClaimReports(list) {
+  try { if (list.length) localStorage.setItem(CLAIM_REPORTS_KEY, JSON.stringify(list)); else localStorage.removeItem(CLAIM_REPORTS_KEY); return true; } catch (_) { return false; }
+}
+let claimReportsBusy = false;
+async function sendKeptClaimReports() {
+  if (claimReportsBusy || previewMode) return;
+  claimReportsBusy = true;
+  try {
+    for (const body of keptClaimReports()) {
+      const response = await fetch("/claim-log", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      if (response.status !== 200 && response.status !== 400) return;
+      keepClaimReports(keptClaimReports().filter((other) => other.eventTime !== body.eventTime || other.chatId !== body.chatId));
+    }
+  } catch (_) { /* The next minute tries again. */ } finally { claimReportsBusy = false; }
+}
+setInterval(sendKeptClaimReports, 60_000);
+sendKeptClaimReports();
 
 // Unknown / Non-VVIP player (no ID, or the lookup said not VVIP): the chat is not stored in Customer Approaching.
 // Its row is removed unless a bonus was claimed on it; the server writes a KV exclusion record instead.

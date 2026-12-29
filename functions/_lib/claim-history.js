@@ -4,15 +4,17 @@ import { isTrainingWrite, isTrainingRecord } from './training.js';
 import { normalizeInquiries } from './inquiries.js';
 import { stableToken } from './idempotency.js';
 import { CLAIM_ATL_FIELD, atlName } from './atl.js';
+import { claimServerOn, sendClaim } from './claim-server.js';
 
 export const CLAIM_FIELDS = ['Chat ID', 'Thread ID', 'LiveChat Account', 'Agent Name', 'Brand', 'Program', 'Inquiry', 'Amount', 'Claim Time', 'CA Record ID'];
 // CLAIM_ATL_FIELD is deliberately not in CLAIM_FIELDS: a claim is saved with or without that column.
 export const ATL_NOT_SAVED = `Claim saved, but the ATL name was not: the Bonus Claim Log needs a text column "${CLAIM_ATL_FIELD}".`;
 export const claimWarningKey = (account, recordId) => `qa-claim-warning:${account}:${recordId}`;
 export const stableClaimToken = stableToken;
-export function claimFields(body, claim) {
+// anyAge: for the claim log Worker, which also takes a line that had to wait, or one from a PC whose clock is ahead.
+export function claimFields(body, claim, { anyAge = false } = {}) {
   const at = Number(body.eventTime);
-  if (!Number.isSafeInteger(at) || at <= 0 || at > Date.now() + 60000 || at < Date.now() - RETENTION_MS) throw Error('Claim event time is missing or outside retention.');
+  if (!Number.isSafeInteger(at) || at <= 0 || at > Date.now() + (anyAge ? 86400000 : 60000) || (!anyAge && at < Date.now() - RETENTION_MS)) throw Error('Claim event time is missing or outside retention.');
   if (!/^lc[12]$/.test(body.accountKey || '') || !body.chatId || !body.caRecordId) throw Error('Claim context is incomplete.');
   const amount = Number(claim.amount);
   if (!Number.isFinite(amount)) throw Error('Claim amount is not numeric.');
@@ -24,17 +26,20 @@ export function claimFields(body, claim) {
   };
 }
 
-export async function appendClaim(env, body, claim) {
+const isClaimLine = (body) => { try { claimFields(body, body.remove ? { amount: 0 } : body.claim, { anyAge: true }); return true; } catch (_) { return false; } };
+
+export async function appendClaim(env, body, claim, options) {
   if (body.readOnly || body.preview || isTrainingWrite(body) || isTrainingRecord(body.caRecordId)) return { skipped: true };
   const table = env?.LARK_TABLE_BONUS_CLAIM_LOG;
   if (!table) throw Error('Bonus Claim Log table is not configured.');
-  const fields = claimFields(body, claim);
+  const fields = claimFields(body, claim, options);
   const warnings = [];
   const safe = await supportedFields(table, fields, warnings);
   // Incomplete natural keys cannot be used safely for retries.
   if (warnings.length || Object.keys(safe).length !== CLAIM_FIELDS.length) throw Error('Bonus Claim Log schema is incomplete; claim history was not saved.');
   const identity = ['LiveChat Account', 'Chat ID', 'Thread ID', 'Program', 'Claim Time'];
-  const conditions = identity.map(name => ({ field_name: name, operator: 'is', value: name === 'Claim Time' ? ['ExactDate', String(fields[name])] : [fields[name]] }));
+  const conditions = identity.map(name => (fields[name] === '' ? { field_name: name, operator: 'isEmpty', value: [] }
+    : { field_name: name, operator: 'is', value: name === 'Claim Time' ? ['ExactDate', String(fields[name])] : [fields[name]] }));
   const existing = await searchPage(table, conditions, { pageSize: 100, fieldNames: CLAIM_FIELDS });
   const match = existing.items.find(r => identity.every(name => text(r.fields?.[name]) === String(fields[name])));
   if (match) return { recordId: match.record_id, existing: true };
@@ -67,6 +72,13 @@ export async function persistClaimHistory(env, body) {
   if (body.readOnly || body.preview || isTrainingWrite(body) || isTrainingRecord(body.caRecordId)) return [];
   if (!body.caRecordId || !body.accountKey) return ['Claim context is missing; Lark history is incomplete.'];
   if ('caseChatId' in body) body = { ...body, chatId: body.caseChatId };
+  // The claim database is the main record. Not set up on this site, or it can be told neither now nor later: the Base table as before.
+  if (claimServerOn(env) && isClaimLine(body)) {
+    const sent = await sendClaim(env, body);
+    if (sent === 'saved') return [];
+    // An undo worked out here could differ from the one the database may have made: the widget sends it again instead.
+    if (sent === 'no' && body.remove) throw Error('The undo could not be saved yet.');
+  }
   try {
     const kv = env.UNKNOWN_TICKS;
     const key = `qa-claim-pending:${await stableClaimToken([body.accountKey, body.chatId, body.threadId || '', body.caRecordId, body.agentName, body.eventTime, body.remove ? 'undo' : body.claim?.program])}`;
