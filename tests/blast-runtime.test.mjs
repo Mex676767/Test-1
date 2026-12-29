@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {webcrypto} from 'node:crypto';
+import { fakeIndexedDB, FakeKeyRange } from './helpers/fake-indexeddb.mjs';
 
 test('embedded Blast sends 151 chats and retries failed final cleanup without resending', async () => {
   const values = new Map([
@@ -16,7 +17,7 @@ test('embedded Blast sends 151 chats and retries failed final cleanup without re
     location:{origin:'https://widget.test',pathname:'/blast/index',search:'?account=lc2'},
     localStorage:storage,sessionStorage:storage,
     document:{getElementById:()=>null},
-    addEventListener(){},
+    addEventListener(){},indexedDB:fakeIndexedDB(),IDBKeyRange:FakeKeyRange,
     open(){throw new Error('Blast must stay embedded');},
     URL,URLSearchParams,Response,FormData,File,AbortSignal,crypto:webcrypto,
     Date:class extends Date {static now(){time+=350;return time;}},
@@ -92,6 +93,7 @@ for (const reloadAt of ['resume_chat', 'send_event', 'deactivate_chat', 'unconfi
     const storage={getItem:k=>values.get(k)||null,setItem:(k,v)=>values.set(k,String(v)),removeItem:k=>values.delete(k)};
     const chats=new Map();
     const calls=[];
+    const indexedDB=fakeIndexedDB();
     let destroyed=false;
     let notifyDestroyed;
     const destruction=new Promise(resolve=>notifyDestroyed=resolve);
@@ -101,7 +103,7 @@ for (const reloadAt of ['resume_chat', 'send_event', 'deactivate_chat', 'unconfi
       const browser={
         location:{origin:'https://widget.test',pathname:'/blast/index',search:'?account=lc2'},
         sessionStorage:storage,localStorage:storage,document:{getElementById:()=>null},
-        addEventListener:(name,fn)=>{events[name]=fn;},
+        addEventListener:(name,fn)=>{events[name]=fn;},indexedDB,IDBKeyRange:FakeKeyRange,
         URL,URLSearchParams,Response,FormData,File,AbortSignal,crypto:webcrypto,
         Date:class extends Date{static now(){time+=350;return time;}},
         setTimeout:fn=>setTimeout(fn,0),clearTimeout,

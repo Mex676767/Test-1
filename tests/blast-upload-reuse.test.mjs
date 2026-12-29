@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {webcrypto} from 'node:crypto';
+import { fakeIndexedDB, FakeKeyRange } from './helpers/fake-indexeddb.mjs';
 
 const adapter = readFileSync(new URL('../blast/web-adapter.js', import.meta.url), 'utf8');
 const PNG = 'data:image/png;base64,iVBORw0KGgo=';
@@ -18,7 +19,7 @@ async function blastRun({ reuse, chats = 3, concurrency = 1, failFirstUpload = f
   let time = Date.now(), uploads = 0;
   const browser = {
     location: { origin: 'https://widget.test', pathname: '/blast/index', search: '?account=lc2' },
-    localStorage: storage, sessionStorage: storage, document: { getElementById: () => null }, addEventListener() {},
+    localStorage: storage, sessionStorage: storage, document: { getElementById: () => null }, addEventListener() {}, indexedDB: fakeIndexedDB(), IDBKeyRange: FakeKeyRange,
     open() { throw new Error('Blast must stay embedded'); },
     URL, URLSearchParams, Response, FormData, File, AbortSignal, crypto: webcrypto, atob,
     Date: class extends Date { static now() { time += 350; return time; } },
@@ -99,10 +100,11 @@ async function quotaRun({ chats, imageKB, tweakJob }) {
   const image = 'data:image/png;base64,' + Buffer.alloc(imageKB * 1024, 7).toString('base64');
   const session = quotaStorage([['ca-livechat-agent-token:lc2', 'tok'], ['ca-livechat-agent-token-expiry:lc2', String(Date.now() + 3600000)]]);
   const events = [], calls = [];
+  const db = fakeIndexedDB();
   let time = Date.now();
   const browser = {
     location: { origin: 'https://w.test', pathname: '/blast/index', search: '?account=lc2' }, localStorage: quotaStorage(), sessionStorage: session,
-    document: { getElementById: () => null }, addEventListener() {}, open() {}, URL, URLSearchParams, Response, FormData, File, AbortSignal, crypto: webcrypto, atob,
+    document: { getElementById: () => null }, addEventListener() {}, indexedDB: db, IDBKeyRange: FakeKeyRange, open() {}, URL, URLSearchParams, Response, FormData, File, AbortSignal, crypto: webcrypto, atob,
     Date: class extends Date { static now() { time += 350; return time; } }, setTimeout: (f) => setTimeout(f, 0), clearTimeout,
     async fetch(url, init = {}) {
       if (url === '/livechat-oauth-config') return Response.json({});
@@ -118,8 +120,7 @@ async function quotaRun({ chats, imageKB, tweakJob }) {
   const jobs = Array.from({ length: chats }, (_, i) => ({ url: `https://my.livechatinc.com/chats/C${i}/T${i}`, messages: ['hi'], imageDataUrl: image, imageFileName: 'promo.png' }));
   browser.chrome.runtime.sendMessage({ type: 'START', concurrency: 1, delay: 0, jobs: tweakJob ? jobs.map(tweakJob) : jobs });
   const result = await done;
-  const firstWrite = (needle) => session._writes.find(([k]) => k.includes(needle))?.[1] || '';
-  return { result, events, calls, image, session, journalWrite: firstWrite('queue:'), imagesWrite: firstWrite('queue-images:'), lastJournalWrite: [...session._writes].reverse().find(([k]) => k.includes('queue:'))?.[1] || '' };
+  return { result, events, calls, image, session, runWrites: db.puts };
 }
 
 test('a realistic image x many chats no longer overruns browser storage: every chat gets its text AND its image', async () => {
@@ -130,16 +131,14 @@ test('a realistic image x many chats no longer overruns browser storage: every c
   assert.equal(calls.filter((c) => c === 'upload_file').length, 120);
 });
 
-test('the image is saved ONCE under its own key, and every checkpoint of the queue stays small', async () => {
-  const { journalWrite, imagesWrite, lastJournalWrite, image } = await quotaRun({ chats: 30, imageKB: 100 });
+test('the list and its image are saved ONCE, the image one time only, and the tab storage stays small', async () => {
+  const { runWrites, session, image } = await quotaRun({ chats: 30, imageKB: 100 });
   const marker = image.slice(0, 200);
-  assert.equal(imagesWrite.split(marker).length - 1, 1, 'one copy of the pixels in the images key');
-  assert.equal(journalWrite.includes(marker), false, 'the journal holds no pixels');
-  assert.equal(lastJournalWrite.includes(marker), false, 'and neither does any later checkpoint');
-  assert.ok(lastJournalWrite.length < 100_000, `checkpoint is ${lastJournalWrite.length} chars, not hundreds of KB`);
-  const saved = JSON.parse(journalWrite);
-  assert.ok(saved.jobs.every((j) => j.imageId && !j.imageDataUrl), 'jobs carry a reference');
-  assert.equal(Object.keys(JSON.parse(imagesWrite)).length, 1);
+  assert.equal(runWrites.length, 1, 'the whole list is written one time, not at every step');
+  assert.equal(JSON.stringify(runWrites[0]).split(marker).length - 1, 1, 'one copy of the pixels');
+  assert.ok(runWrites[0].jobs.every((j) => j.imageId && !j.imageDataUrl), 'jobs carry a reference');
+  const pointers = session._writes.filter(([k]) => k.includes('queue:'));
+  assert.ok(pointers.length > 0 && pointers.every(([, v]) => v.length < 300), 'sessionStorage only says which queue is this tab\'s own');
 });
 
 test('a job whose image reference cannot be resolved fails BEFORE any text is sent', async () => {
@@ -238,6 +237,7 @@ test('a destroyed iframe mid-run is recovered WITH the image: every chat still g
   ]);
   const storage = { getItem: (k) => values.get(k) || null, setItem: (k, v) => values.set(k, String(v)), removeItem: (k) => values.delete(k) };
   const chats = new Map(), calls = [];
+  const indexedDB = fakeIndexedDB();
   let destroyed = false, notifyDestroyed;
   const destruction = new Promise((resolve) => { notifyDestroyed = resolve; });
   function boot() {
@@ -245,7 +245,7 @@ test('a destroyed iframe mid-run is recovered WITH the image: every chat still g
     let time = Date.now();
     const browser = {
       location: { origin: 'https://widget.test', pathname: '/blast/index', search: '?account=lc2' }, sessionStorage: storage, localStorage: storage,
-      document: { getElementById: () => null }, addEventListener: (n, fn) => { events[n] = fn; },
+      document: { getElementById: () => null }, addEventListener: (n, fn) => { events[n] = fn; }, indexedDB, IDBKeyRange: FakeKeyRange,
       URL, URLSearchParams, Response, FormData, File, AbortSignal, crypto: webcrypto, atob,
       Date: class extends Date { static now() { time += 350; return time; } }, setTimeout: (fn) => setTimeout(fn, 0), clearTimeout,
       async fetch(url, init = {}) {
@@ -276,7 +276,7 @@ test('a destroyed iframe mid-run is recovered WITH the image: every chat still g
     jobs: Array.from({ length: 6 }, (_, i) => ({ url: `https://my.livechatinc.com/chats/C${i}/T${i}`, messages: [`Test ${i}`], imageDataUrl: PNG, imageFileName: 'promo.png' })) });
   await destruction;
   assert.ok(values.get('ca-livechat-engagement:queue:lc2'));
-  assert.ok(values.get('ca-livechat-engagement:queue-images:lc2'), 'the image store survives the reload');
+  assert.equal(Object.keys(indexedDB.rows('runs')[0][1].images).length, 1, 'the image survives the reload');
   const next = boot();
   const done = new Promise((resolve) => next.chrome.runtime.onMessage.addListener((event) => { if (event.type === 'DONE') resolve(event); }));
   next.__blastRestoreQueue();
@@ -286,5 +286,6 @@ test('a destroyed iframe mid-run is recovered WITH the image: every chat still g
     assert.deepEqual(types.sort(), ['file', 'message'], `chat C${i} got exactly one text and one image`);
   }
   assert.equal(values.get('ca-livechat-engagement:queue:lc2'), undefined);
-  assert.equal(values.get('ca-livechat-engagement:queue-images:lc2'), undefined, 'image store is cleaned up with the queue');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(['runs', 'rows', 'history'].map((name) => indexedDB.rows(name).length), [0, 0, 0], 'list, image and progress are cleaned up with the queue');
 });

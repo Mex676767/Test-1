@@ -20,8 +20,17 @@
   let activeRunId = 0;
   let journal = null;
   let recoveryIdle = false;
+  let heldFor = "";
   let unloading = false;
-  window.addEventListener("pagehide", () => { unloading = true; });
+  // Messages saved as "on its way" that did not go out yet. When the page closes at that very moment they are certain not to
+  // be sent (nothing goes out once unloading is true), and the next page is told so. Without that note (a crash) they count
+  // as possibly sent, and are not sent again.
+  const waitingToSend = new Set();
+  const notSentKey = () => `${prefix}not-sent:${selectedAccount()}`;
+  window.addEventListener("pagehide", () => {
+    unloading = true;
+    if (waitingToSend.size) try { sessionStorage.setItem(notSentKey(), JSON.stringify([...waitingToSend])); } catch (_) {}
+  });
 
   const setPaused = (next) => {
     pauseRequested = next;
@@ -67,20 +76,150 @@
   };
   const selectedAccount = () => detectedAccount() || validAccountKey(sessionStorage.getItem(SELECTED_ACCOUNT_KEY));
   const journalKey = () => `${prefix}queue:${selectedAccount()}`;
-  const imagesKey = () => `${prefix}queue-images:${selectedAccount()}`;
+  const imagesKey = () => `${prefix}queue-images:${selectedAccount()}`; // only of a queue saved before 30 Dec 2026
   let queueImages = {};
-  const readQueueImages = () => { try { return JSON.parse(sessionStorage.getItem(imagesKey()) || "{}") || {}; } catch (_) { return {}; } };
   const savedQueue = () => { try { return JSON.parse(sessionStorage.getItem(journalKey()) || "null"); } catch (_) { return null; } };
-  const checkpoint = () => {
+
+  // ---- Saved queue ----
+  // Kept in IndexedDB: Chrome's sessionStorage holds 5 million characters, 20,000 rows need several times that. The list is
+  // written once ("runs"); then every chat has its own small record ("rows"), so a save costs the same at row 20,000 as at
+  // row 1. This tab's sessionStorage only says which queue is its own, and whether it is paused.
+  // The rule that prevents a second send: the save is FINISHED before a message goes out. No save = no send.
+  const DB_NAME = "ca-blast";
+  const KEEP_SAVED_MS = 7 * 86400000; // what a closed tab left behind
+  let database = null;
+  const openDatabase = () => database ||= new Promise((resolve, reject) => {
+    const request = globalThis.indexedDB.open(DB_NAME, 1);
+    request.onupgradeneeded = () => { for (const name of ["runs", "rows", "history", "drafts"]) request.result.createObjectStore(name); };
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onversionchange = () => { db.close(); database = null; };
+      db.onclose = () => { database = null; };
+      resolve(db);
+    };
+  }).catch((error) => { database = null; throw error; });
+
+  // Resolves when the browser has really stored the change (or read the data), never before.
+  async function transact(names, mode, work) {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        const db = await openDatabase();
+        return await new Promise((resolve, reject) => {
+          const tx = db.transaction(names, mode, mode === "readwrite" ? { durability: "strict" } : undefined);
+          let requests;
+          tx.oncomplete = () => resolve(Array.isArray(requests) ? requests.map((item) => item.result) : requests?.result);
+          tx.onabort = () => reject(tx.error || new Error("The browser did not store it"));
+          try { requests = work(...names.map((name) => tx.objectStore(name))); } catch (error) { reject(error); tx.abort(); }
+        });
+      } catch (error) {
+        // The browser had closed the connection: nothing was written yet, so open it again, once.
+        if (attempt >= 2 || error?.name !== "InvalidStateError") throw error;
+        database = null;
+      }
+    }
+  }
+  const newSaveId = () => `${Date.now()}-${crypto.randomUUID()}`; // starts with its time, see dropOldSaves
+  const recordsOf = (id) => globalThis.IDBKeyRange.bound([id], [id, []]);
+
+  const saveRun = (run) => transact(["runs", "rows"], "readwrite", (runs, rows) => {
+    const first = JSON.stringify(run.jobs[0]?.messages);
+    const same = run.jobs.length > 1 && run.jobs.every((job) => JSON.stringify(job.messages) === first);
+    runs.put({
+      jobs: same ? run.jobs.map(({ messages, ...job }) => job) : run.jobs,
+      sharedMessages: same ? run.jobs[0].messages : null,
+      images: run.images, delay: run.delay, concurrency: run.concurrency,
+    }, run.id);
+    for (const [index, progress] of Object.entries(run.progress)) rows.put(progress, [run.id, Number(index)]);
+  });
+  async function loadRun(id) {
+    const [run, keys, rows, lines] = await transact(["runs", "rows", "history"], "readonly", (runs, saved, history) =>
+      [runs.get(id), saved.getAllKeys(recordsOf(id)), saved.getAll(recordsOf(id)), history.getAll(recordsOf(id))]);
+    if (!run) return null;
+    const jobs = run.sharedMessages ? run.jobs.map((job) => ({ ...job, messages: run.sharedMessages })) : run.jobs;
+    return { id, jobs, images: run.images || {}, delay: run.delay, concurrency: run.concurrency, lines,
+      progress: Object.fromEntries(keys.map((key, i) => [key[1], rows[i]])) };
+  }
+  const forgetRun = (id) => transact(["runs", "rows", "history"], "readwrite", (runs, rows, history) => {
+    runs.delete(id); rows.delete(recordsOf(id)); history.delete(recordsOf(id));
+  }).catch(() => {});
+  // What a closed tab left behind goes after a week. A queue's records without their list go at once.
+  async function dropOldSaves(ownId) {
+    const old = (id) => id !== ownId && Number.parseInt(id, 10) < Date.now() - KEEP_SAVED_MS;
+    const [runKeys, rowKeys, lineKeys, draftKeys] = await transact(["runs", "rows", "history", "drafts"], "readonly",
+      (...stores) => stores.map((store) => store.getAllKeys()));
+    const kept = new Set(runKeys.filter((id) => !old(id)));
+    const lost = (keys) => [...new Set(keys.map((key) => key[0]))].filter((id) => !kept.has(id));
+    await transact(["runs", "rows", "history", "drafts"], "readwrite", (runs, rows, history, drafts) => {
+      runKeys.filter(old).forEach((id) => runs.delete(id));
+      lost(rowKeys).forEach((id) => rows.delete(recordsOf(id)));
+      lost(lineKeys).forEach((id) => history.delete(recordsOf(id)));
+      draftKeys.filter(old).forEach((id) => drafts.delete(id));
+    });
+  }
+  const pointTo = (run) => sessionStorage.setItem(journalKey(), JSON.stringify({ v: 2, id: run.id, total: run.jobs.length, paused: Boolean(run.paused) }));
+  const savePaused = (paused) => {
+    if (journal) journal.paused = paused;
+    const pointer = savedQueue();
+    if (pointer) try { sessionStorage.setItem(journalKey(), JSON.stringify({ ...pointer, paused })); } catch (_) {}
+  };
+  // A queue that was running when the widget was updated is still whole in sessionStorage: it moves over with its progress.
+  async function readQueue(pointer) {
+    if (!Array.isArray(pointer.jobs)) {
+      const run = await loadRun(pointer.id);
+      let notSent = [];
+      try { notSent = JSON.parse(sessionStorage.getItem(notSentKey()) || "[]"); } catch (_) {}
+      if (run && notSent.length) {
+        const changed = Object.entries(run.progress).filter(([, row]) => {
+          const entries = Object.values(row.events || {}).filter((entry) => !entry.done && notSent.includes(entry.id));
+          entries.forEach((entry) => { entry.dispatched = false; });
+          return entries.length;
+        });
+        await transact(["rows"], "readwrite", (rows) => { changed.forEach(([index, row]) => rows.put(row, [run.id, Number(index)])); });
+      }
+      sessionStorage.removeItem(notSentKey());
+      return run;
+    }
+    let images = {};
+    try { images = JSON.parse(sessionStorage.getItem(imagesKey()) || "{}") || {}; } catch (_) {}
+    const run = { ...pointer, id: `${Date.now()}-${pointer.id}`, images, progress: pointer.progress || {} };
+    await saveRun(run);
+    pointTo(run);
+    sessionStorage.removeItem(imagesKey());
+    return { ...run, lines: [] };
+  }
+
+  // An error with "hold" is not the chat's fault: the whole run waits, and this chat is tried again after Resume.
+  const holdError = (hold, message, extra = {}) => Object.assign(new Error(message), { hold, ...extra });
+  const HOLD_TEXT = {
+    storage: "Paused: the browser could not save the progress, so nothing more is sent. Free some disk space, then press Resume.",
+    login: "Paused: your LiveChat login has ended. Connect LiveChat Account again, then press Resume.",
+    server: "Paused: the server or LiveChat did not answer for some minutes. Press Resume to continue.",
+  };
+  async function saveRow(runKey, index, progress, runId) {
     if (unloading) throw new Error("Widget reloading");
-    if (journal && !stopRequested) sessionStorage.setItem(journalKey(), JSON.stringify(journal));
+    if (stopRequested || runId !== activeRunId) return;
+    try { await transact(["rows"], "readwrite", (rows) => rows.put(progress, [runKey, index])); }
+    catch (error) { throw holdError("storage", `The progress could not be saved: ${error?.message || error}`); }
+  }
+
+  // A pasted list that is too big for sessionStorage (popup.js decides).
+  globalThis.__blastBigDraft = {
+    newId: newSaveId,
+    save: (id, draft) => transact(["drafts"], "readwrite", (drafts) => drafts.put(draft, id)),
+    load: (id) => transact(["drafts"], "readonly", (drafts) => drafts.get(id)),
+    drop: (id) => transact(["drafts"], "readwrite", (drafts) => { drafts.delete(id); }).catch(() => {}),
   };
   globalThis.__blastSavedQueue = savedQueue;
   globalThis.__blastSessionKey = name => `${prefix}${name}:${selectedAccount()}`;
   const accountStorageKey = (base, accountKey) => `${base}:${accountKey || selectedAccount()}`;
-  const token = (accountKey = selectedAccount()) => accountKey && Number(sessionStorage.getItem(accountStorageKey(TOKEN_EXPIRY_KEY, accountKey)) || 0) > Date.now()
-    ? sessionStorage.getItem(accountStorageKey(TOKEN_KEY, accountKey)) || ""
-    : "";
+  let refusedToken = ""; // a login LiveChat turned down before its time
+  const token = (accountKey = selectedAccount()) => {
+    const value = accountKey && Number(sessionStorage.getItem(accountStorageKey(TOKEN_EXPIRY_KEY, accountKey)) || 0) > Date.now()
+      ? sessionStorage.getItem(accountStorageKey(TOKEN_KEY, accountKey)) || ""
+      : "";
+    return value === refusedToken ? "" : value;
+  };
   globalThis.__blastAgentConnected = () => Boolean(token());
   let nextActionAt = 0;
   let actionThrottle = Promise.resolve();
@@ -101,7 +240,7 @@
     const cached = sessionStorage.getItem(storageKey);
     if (cached) return cached;
     const accessToken = token(accountKey);
-    if (!accessToken) throw new Error("Your agent authorization expired. Connect LiveChat again.");
+    if (!accessToken) throw holdError("login", "Your agent authorization expired. Connect LiveChat again.");
     const response = await fetch("https://accounts.livechat.com/v2/info", {
       headers: { Authorization: `Bearer ${accessToken}` },
     });
@@ -144,10 +283,14 @@
     } catch (_) { return { chatId: "", threadId: "" }; }
   }
 
-  function recordFailure(job, index, stage, reason) {
-    const old = readArea("local");
-    const entry = { timestamp: new Date().toISOString(), jobNumber: Number(job?.queueIndex ?? index) + 1, threadId: extractIds(job?.url || "").threadId, url: job?.url || "", stage, reason };
-    writeArea("local", { ...old, failureLog: [entry, ...(old.failureLog || [])].slice(0, 500) }, old);
+  function recordFailures(failures) {
+    const entries = failures.map(({ job, index, stage, reason }) => ({ timestamp: new Date().toISOString(), jobNumber: Number(job?.queueIndex ?? index) + 1, threadId: extractIds(job?.url || "").threadId, url: job?.url || "", stage, reason })).reverse();
+    try {
+      const old = readArea("local");
+      writeArea("local", { ...old, failureLog: [...entries, ...(old.failureLog || [])].slice(0, 2000) }, old);
+    } catch (_) {
+      emit({ type: "PROGRESS", log: "Warning: the failed-chat log could not be saved in this browser.", logType: "err" });
+    }
   }
 
   async function detectAccountFromUrl(url) {
@@ -162,15 +305,32 @@
     return response.ok && data.ok ? validAccountKey(data.accountKey) : "";
   }
 
-  async function resolveChat(url) {
+  const sleepUnlessStopped = async (ms, runId) => {
+    const until = Date.now() + ms;
+    while (Date.now() < until && !runWasStopped(runId)) await sleep(1000);
+  };
+  // No answer, or LiveChat's request limit: that is not this chat's fault. It waits, longer each time, and after about five
+  // minutes the run pauses, so that a lost connection does not use up the rest of the list.
+  const STATUS_WAITS_S = [2, 4, 8, 15, 30, 60, 60, 60, 60];
+  async function chatStatus(body, runId) {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        const response = await fetch("/livechat-chat-status", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+        const data = await response.json();
+        if (response.status < 500 && response.status !== 429 && !data.limited) return { response, data };
+      } catch (_) {}
+      if (runWasStopped(runId)) throw new Error("Stopped by user");
+      if (attempt >= STATUS_WAITS_S.length) throw holdError("server", "The server or LiveChat did not answer.");
+      if (!attempt) emit({ type: "PROGRESS", log: "No answer from the server or LiveChat. Waiting, then trying again.", logType: "info" });
+      await sleepUnlessStopped(STATUS_WAITS_S[attempt] * 1000, runId);
+      if (runWasStopped(runId)) throw new Error("Stopped by user");
+    }
+  }
+
+  async function resolveChat(url, runId) {
     const ids = extractIds(url);
     if (ids.chatId) {
-      const response = await fetch("/livechat-chat-status", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ chatId: ids.threadId || ids.chatId, realChatId: ids.chatId }),
-      });
-      const data = await response.json();
+      const { response, data } = await chatStatus({ chatId: ids.threadId || ids.chatId, realChatId: ids.chatId }, runId);
       if (!response.ok || !data.ok || data.notFound || !data.chatId) {
         throw new Error(data.error || "This LiveChat chat could not be found.");
       }
@@ -180,8 +340,7 @@
       return { chatId: data.chatId, threadId: ids.threadId, isActive: data.isActive, users: data.raw?.users || [] };
     }
     if (!ids.threadId) throw new Error("The LiveChat archive link is invalid.");
-    const response = await fetch("/livechat-chat-status", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chatId: ids.threadId }) });
-    const data = await response.json();
+    const { response, data } = await chatStatus({ chatId: ids.threadId }, runId);
     if (!response.ok || !data.ok || !data.chatId) throw new Error(data.error || "This archive is outside the recent lookup window.");
     if (data.accountKey && data.accountKey !== selectedAccount()) {
       throw new Error("This chat belongs to the other LiveChat workspace. Open the app there and reconnect before sending.");
@@ -194,48 +353,99 @@
     const response = await fetch("/blast-audit", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ...body, accountKey: selectedAccount(), agentToken: token() }),
-      signal: AbortSignal.timeout(7000),
+      signal: AbortSignal.timeout(20000),
     });
     const data = await response.json();
     if (!response.ok || !data.ok) throw new Error(data.error || "Blast history unavailable");
     return data;
   }
   let auditWarningShown = false;
-  async function auditEvent(chatId, actionName, outcome, messageId = "") {
+  // Blast history goes to the server in groups: one save for up to 1,000 lines or 150 chats, at least every 10 minutes and
+  // when the run pauses or ends. One save per line was 6 to 10 a chat, and Cloudflare's free plan allows 1,000 a day.
+  // Lines not sent yet are also kept in the browser, so a reload does not lose them.
+  const HISTORY_LINES = 1000;
+  const HISTORY_CHATS = 150;
+  const HISTORY_WAIT_MS = 10 * 60000;
+  let historyLines = [];
+  let historyChats = new Set();
+  let historyCount = 0;
+  let historyRetryAt = 0;
+  let historyBusy = false;
+  let historySending = Promise.resolve(true);
+  const saveHistoryLines = (work) => transact(["history"], "readwrite", (history) => { work(history); }).catch(() => {});
+  function auditEvent(chatId, actionName, outcome, messageId = "") {
     const context = auditContexts.get(chatId);
     if (!context) return;
-    try {
-      await auditRequest({ operation: "append", eventId: crypto.randomUUID(), chatId, ...context,
-        action: actionName, outcome, messageId });
-    } catch (_) {
-      if (!auditWarningShown) {
-        auditWarningShown = true;
-        emit({ type: "PROGRESS", log: "Warning: blast history could not be saved. Delivery continues; this run's audit history may be incomplete.", logType: "err" });
-      }
-    }
+    const at = Date.now();
+    const line = { id: `${at.toString(36)}-${(historyCount += 1).toString(36)}`, at, chatId, ...context, action: actionName, outcome, messageId };
+    historyLines.push(line);
+    historyChats.add(chatId);
+    void saveHistoryLines((history) => history.put(line, [line.runId, line.id]));
+    const due = historyLines.length >= HISTORY_LINES || historyChats.size >= HISTORY_CHATS || at - historyLines[0].at >= HISTORY_WAIT_MS;
+    if (due && !historyBusy && at >= historyRetryAt) void sendHistory(false);
   }
+  // all = also the last, smaller group.
+  function sendHistory(all) {
+    historyBusy = true;
+    historySending = historySending.then(async () => {
+      while (historyLines.length) {
+        const chats = new Set();
+        const group = [];
+        for (const line of historyLines) {
+          chats.add(line.chatId);
+          if (group.length >= HISTORY_LINES || chats.size > HISTORY_CHATS) break;
+          group.push(line);
+        }
+        try {
+          await auditRequest({ operation: "append_group", lines: group.map(({ at, ...line }) => ({ ...line, ageMs: Math.max(0, Date.now() - at) })) });
+        } catch (_) {
+          historyRetryAt = Date.now() + HISTORY_WAIT_MS;
+          if (!auditWarningShown) {
+            auditWarningShown = true;
+            emit({ type: "PROGRESS", log: "Warning: blast history could not be saved. Delivery continues; this run's audit history may be incomplete.", logType: "err" });
+          }
+          return false;
+        }
+        historyLines = historyLines.slice(group.length);
+        historyChats = new Set(historyLines.map((line) => line.chatId));
+        void saveHistoryLines((history) => group.forEach((line) => history.delete([line.runId, line.id])));
+        if (!all) return true;
+      }
+      return true;
+    }).finally(() => { historyBusy = false; });
+    return historySending;
+  }
+  // Each action used to wait for two history saves. It still takes about that long, so that the slower "chats at a time"
+  // settings do not send faster than before (LiveChat's request limit is shared by the whole account).
+  const ACTION_PACE_MS = 400;
   async function action(name, body, formData, beforeDispatch) {
     const chatId = body?.chat_id || body?.chat?.id || body?.id;
     const tracked = ["resume_chat", "send_event", "deactivate_chat", "add_user_to_chat", "remove_user_from_chat"].includes(name);
-    if (tracked) await auditEvent(chatId, name, "attempt", body?.event?.custom_id);
+    if (tracked) auditEvent(chatId, name, "attempt", body?.event?.custom_id);
     try {
       const result = await liveChatAction(name, body, formData, beforeDispatch);
-      if (tracked) await auditEvent(chatId, name, "accepted", body?.event?.custom_id);
+      if (tracked) auditEvent(chatId, name, "accepted", body?.event?.custom_id);
       return result;
     } catch (error) {
-      if (tracked && !unloading) await auditEvent(chatId, name, "failed_or_unknown", body?.event?.custom_id);
+      if (tracked && !unloading) auditEvent(chatId, name, "failed_or_unknown", body?.event?.custom_id);
       throw error;
+    } finally {
+      if (tracked && !unloading) await sleep(ACTION_PACE_MS);
     }
   }
 
   async function liveChatAction(name, body, formData, beforeDispatch) {
-    const accessToken = token();
-    if (!accessToken) throw new Error("Your agent authorization expired. Connect LiveChat again.");
+    let accessToken = token();
+    // notSent: certain that LiveChat did not do it, so it may be done again later.
+    let notSent = true;
+    if (!accessToken) throw holdError("login", "Your agent authorization expired. Connect LiveChat again.", { action: name, notSent });
     const maxAttempts = 8;
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       await waitForActionSlot();
       if (unloading) throw new Error("Widget reloading");
-      beforeDispatch?.();
+      await beforeDispatch?.();
+      if (unloading) throw new Error("Widget reloading");
+      waitingToSend.delete(body?.event?.custom_id);
       let response;
       let text;
       try {
@@ -247,6 +457,7 @@
         text = await response.text();
       } catch (error) {
         if (unloading) throw new Error("Widget reloading");
+        notSent = false;
         if (attempt >= maxAttempts) throw error;
         await sleep(Math.min(8000, 1000 * (2 ** (attempt - 1))) + Math.floor(Math.random() * 400));
         if (name === "send_event" && body?.event?.custom_id) {
@@ -257,6 +468,12 @@
       }
       let data = {}; try { data = text ? JSON.parse(text) : {}; } catch (_) {}
       const errorType = String(data.error?.type || data.error?.code || "").toLowerCase();
+      if (response.status === 401 || errorType === "authentication") {
+        const renewed = token();
+        if (renewed && renewed !== accessToken && attempt < maxAttempts) { accessToken = renewed; continue; }
+        refusedToken = accessToken;
+        throw holdError("login", "LiveChat no longer accepts your login. Connect LiveChat again.", { action: name, notSent });
+      }
       const isTransient = response.status === 429 || response.status >= 500 || ["too_many_requests", "request_timeout", "service_unavailable", "internal"].includes(errorType);
       if (isTransient && attempt < maxAttempts && (name !== "send_event" || response.status === 429)) {
         const retryAfter = Number(response.headers?.get?.("retry-after"));
@@ -341,7 +558,7 @@
 
   const runWasStopped = (runId) => unloading || stopRequested || runId !== activeRunId;
 
-  async function sendCheckpointed(body, progress, key) {
+  async function sendCheckpointed(body, progress, key, save) {
     const saved = progress.events[key];
     if (saved?.done) return;
     if (saved?.dispatched) {
@@ -350,23 +567,35 @@
         throw new Error("Delivery could not be confirmed after widget reload; this chat was not resent. Check its history.");
       }
     } else {
-      progress.events[key] = { id: saved?.id || crypto.randomUUID(), done: false, dispatched: false };
-      checkpoint();
-      await action("send_event", { ...body, event: { ...body.event, custom_id: progress.events[key].id } }, null, () => {
-        progress.events[key].dispatched = true;
-        checkpoint();
-      });
+      const entry = progress.events[key] = { id: saved?.id || crypto.randomUUID(), done: false, dispatched: false };
+      await save();
+      try {
+        // Saved as "on its way" before it goes out. If that cannot be saved, it does not go out.
+        await action("send_event", { ...body, event: { ...body.event, custom_id: entry.id } }, null, async () => {
+          if (entry.dispatched) return;
+          entry.dispatched = true;
+          waitingToSend.add(entry.id);
+          try { await save(); } catch (error) { if (!unloading) waitingToSend.delete(entry.id); entry.dispatched = false; throw error; }
+        });
+      } catch (error) {
+        if (error.hold === "login" && error.action === "send_event" && error.notSent) entry.dispatched = false;
+        throw error;
+      }
     }
     progress.events[key].done = true;
-    checkpoint();
+    await save();
   }
 
   const retryableError = (error) => error?.name === "TypeError"
     || /failed to fetch|network|load failed|rate limited|timed? ?out|temporar|unavailable|busy|too many|\(5\d\d\)|\(429\)/i.test(String(error?.message || ""));
 
+  // Answers with the reason when the chat has to wait until Resume, otherwise with nothing: then it is finished with.
   async function runJob(job, index, total, delay, runId) {
     const progress = journal.progress[index] ||= { events: {} };
-    if (progress.done) return;
+    if (progress.done) return null;
+    const runKey = journal.id;
+    const save = () => saveRow(runKey, index, progress, runId);
+    let held = null;
     let resumed = Boolean(progress.resumed);
     let temporarilyAddedAgent = Boolean(progress.added);
     let agentAccountId = progress.agentAccountId || "";
@@ -377,22 +606,22 @@
         try {
           if (job.imageId && !jobImageDataUrl(job)) throw new Error("The image for this queue is missing (it was not saved). Start the run again.");
           emit({ type: "PROGRESS", text: `Opening chat ${index + 1} of ${total}…`, progress: `${index + 1}/${total}`, log: `Opening ${job.url}`, logType: "info" });
-          const chat = await resolveChat(job.url);
+          const chat = await resolveChat(job.url, runId);
           if (runWasStopped(runId)) throw new Error("Stopped by user");
           chatId = chat.chatId;
-          auditContexts.set(chatId, { runId: journal.id, requestedThreadId: chat.threadId || "" });
+          auditContexts.set(chatId, { runId: runKey, requestedThreadId: chat.threadId || "" });
           progress.chatId = chatId;
-          checkpoint();
+          await save();
           if (progress.delivered || progress.deliveryFinished) {
             return;
           }
           // A saved resume belongs to this blast; preserve recovery of its unfinished delivery.
           if (chat.isActive === true && !resumed && !temporarilyAddedAgent && !enteredChat) {
             progress.skipped = "Chat is ongoing";
-            await auditEvent(chatId, "skip_ongoing", "skipped");
+            auditEvent(chatId, "skip_ongoing", "skipped");
             progress.deliveryFinished = true;
             progress.done = true;
-            checkpoint();
+            await save();
             emit({ type: "PROGRESS", text: "Skipped: chat is ongoing", progress: `${index + 1}/${total}`, log: `Skipped: chat is ongoing — ${job.url}`, logType: "info" });
             return;
           }
@@ -401,10 +630,12 @@
             try {
               progress.resumed = true;
               resumed = true;
-              checkpoint();
+              await save();
               await action("resume_chat", { chat: { id: chat.chatId } });
               resumed = true;
             } catch (error) {
+              // Certainly not opened by this blast: nothing to close, and if somebody else opens it meanwhile, it is theirs.
+              if (error.hold === "storage" || (error.hold && error.notSent)) { progress.resumed = false; resumed = false; }
               if (!/already.+active|active.+already/i.test(error.message)) throw error;
             }
             enteredChat = true;
@@ -418,12 +649,13 @@
                 try {
                   progress.added = true;
                   progress.agentAccountId = id;
-                  checkpoint();
+                  await save();
                   await action("add_user_to_chat", { chat_id: chat.chatId, user_id: id, user_type: "agent", visibility: "all", ignore_requester_presence: true });
                   added = id;
                   break;
                 } catch (error) {
                   lastError = error;
+                  if (error.hold) { if (error.hold === "storage" || error.notSent) progress.added = false; throw error; }
                   if (/already/i.test(error.message)) { added = ""; break; }
                   if (!/user_id|not found/i.test(error.message)) throw error;
                 }
@@ -435,25 +667,26 @@
           }
           for (let i = 0; i < job.messages.length; i += 1) {
             if (runWasStopped(runId)) throw new Error("Stopped by user");
-            await sendCheckpointed({ chat_id: chat.chatId, event: { type: "message", text: job.messages[i], visibility: "all" } }, progress, `message:${i}`);
+            await sendCheckpointed({ chat_id: chat.chatId, event: { type: "message", text: job.messages[i], visibility: "all" } }, progress, `message:${i}`, save);
             if (i < job.messages.length - 1) await sleep(delay);
           }
           if (runWasStopped(runId)) throw new Error("Stopped by user");
-          if (!progress.events.image?.done) await sendImage(chat.chatId, job, (_name, body) => sendCheckpointed(body, progress, "image"));
+          if (!progress.events.image?.done) await sendImage(chat.chatId, job, (_name, body) => sendCheckpointed(body, progress, "image", save));
           progress.delivered = true;
-          checkpoint();
+          await save();
           break;
         } catch (error) {
-          if (runWasStopped(runId) || unloading || attempt >= 3 || !retryableError(error)) throw error;
+          if (runWasStopped(runId) || unloading || error.hold || attempt >= 3 || !retryableError(error)) throw error;
           emit({ type: "PROGRESS", text: `Chat ${index + 1}: retrying…`, progress: `${index + 1}/${total}`, log: `↻ Chat ${index + 1}: ${error.message}. Trying again (${attempt + 1}/3)`, logType: "info" });
           await sleep(2000 * attempt);
         }
       }
     } catch (error) {
-      if (unloading) return;
+      if (unloading) return null;
       const stopped = runWasStopped(runId) || error.message === "Stopped by user";
-      if (!stopped) recordFailure(job, index, "LiveChat API", error.message);
-      emit({
+      if (error.hold && !stopped) held = error;
+      else if (!stopped) recordFailures([{ job, index, stage: "LiveChat API", reason: error.message }]);
+      if (!held) emit({
         type: "PROGRESS",
         text: stopped ? "Stopping…" : `Chat ${index + 1} failed`,
         progress: `${index + 1}/${total}`,
@@ -461,9 +694,12 @@
         logType: stopped ? "info" : "err",
       });
     } finally {
-      if (unloading) return;
-      progress.deliveryFinished = true;
-      checkpoint();
+      if (unloading) return null;
+      const keep = async () => { try { await save(); } catch (error) { if (error.hold) held ||= error; } };
+      if (!held) progress.deliveryFinished = true;
+      await keep();
+      // Without a login or a connection the chat cannot be closed now: that happens after Resume.
+      if (held && held.hold !== "storage") return held;
       let cleanupFailed = false;
       if (temporarilyAddedAgent && chatId && agentAccountId) {
         try {
@@ -473,41 +709,71 @@
             user_type: "agent",
           });
           progress.added = false;
-          checkpoint();
-        } catch (error) { cleanupFailed = true; }
+          await keep();
+        } catch (error) { cleanupFailed = true; if (error.hold) held ||= error; }
       }
       if (resumed && chatId) {
         try {
           try {
             await action("deactivate_chat", { id: chatId, ignore_requester_presence: true });
           } catch (error) {
+            if (error.hold) throw error;
             const current = await action("get_chat", { chat_id: chatId });
             if (current.thread?.active !== false) throw error;
           }
           const closed = await action("get_chat", { chat_id: chatId });
           if (closed.thread?.active === true) throw new Error("Chat is still active");
           progress.resumed = false;
-          checkpoint();
-        } catch (error) { cleanupFailed = true; }
+          await keep();
+        } catch (error) { cleanupFailed = true; if (error.hold) held ||= error; }
       }
-      if (unloading) return;
-      progress.done = !cleanupFailed;
-      checkpoint();
+      if (unloading) return null;
+      progress.done = !cleanupFailed && !held;
+      await keep();
+      if (held) { progress.done = false; return runWasStopped(runId) ? null : held; }
       if (cleanupFailed) emit({ type: "PROGRESS", text: `Retrying cleanup for chat ${index + 1}…`, log: `Chat ${index + 1}: delivery finished; cleanup still pending`, logType: "info" });
       else if (progress.delivered) emit({ type: "PROGRESS", text: `Completed chat ${index + 1} of ${total}`, progress: `${index + 1}/${total}`, log: `✓ Chat ${index + 1} sent and cleaned up`, logType: "ok" });
+      return null;
     }
+  }
+
+  // Pauses the whole run for a reason that is not one chat's fault. Resume continues with the same chats.
+  function holdRun(error) {
+    if (pauseRequested && heldFor === error.hold) return;
+    heldFor = error.hold;
+    const open = Object.values(journal?.progress || {}).filter((row) => row.resumed && !row.done).length;
+    savePaused(true);
+    setPaused(true);
+    emit({ type: "PAUSED", text: HOLD_TEXT[error.hold] + (open ? ` ${open} chat${open === 1 ? " stays" : "s stay"} open until then.` : "") });
+    if (error.hold === "login") renderConnection(oauthConfig);
+    else void sendHistory(true);
   }
 
   async function runJobs(jobs, delay, concurrency, runId) {
     let cursor = 0;
+    const rows = journal.progress;
+    const runToEnd = async (job, index) => {
+      let held = null;
+      for (;;) {
+        await waitWhilePaused();
+        if (runWasStopped(runId)) break;
+        held = await runJob(job, index, jobs.length, delay, runId);
+        if (!held || runWasStopped(runId)) break;
+        holdRun(held);
+      }
+      // Stopped while this chat was waiting for Resume: close it if this blast had opened it.
+      const row = rows[index];
+      if (held && !unloading && row?.resumed && row.chatId && token()) {
+        try { await action("deactivate_chat", { id: row.chatId, ignore_requester_presence: true }); } catch (_) {}
+      }
+    };
     const linkQueues = new Map();
     const runInLinkOrder = async (job, index) => {
       const key = String(job.url || '').trim().toLowerCase();
       const previous = (linkQueues.get(key) || Promise.resolve()).catch(() => {});
       const current = previous.then(async () => {
-        await waitWhilePaused();
-        if (runWasStopped(runId)) return;
-        await runJob(job, index, jobs.length, delay, runId);
+        if (rows[index]?.done) return;
+        await runToEnd(job, index);
       });
       linkQueues.set(key, current);
       try {
@@ -532,24 +798,29 @@
       await sleep(1000 * (attempt + 1));
       for (const { job, index } of pending) {
         if (runWasStopped(runId)) return;
-        await waitWhilePaused();
-        await runJob(job, index, jobs.length, delay, runId);
+        await runToEnd(job, index);
       }
     }
     if (!unloading && runId === activeRunId) {
       if (jobs.some((_, index) => !journal.progress[index]?.done)) {
-        journal.paused = true;
-        checkpoint();
+        savePaused(true);
         setPaused(true);
         recoveryIdle = true;
+        void sendHistory(true);
         emit({ type: "PAUSED", text: "Messages processed; chat cleanup is pending. Resume retries cleanup only." });
         return;
       }
+      await sendHistory(true);
+      if (unloading || runId !== activeRunId) return;
+      const finished = Object.values(rows);
+      const counts = { sent: finished.filter((row) => row.delivered).length, skipped: finished.filter((row) => row.skipped).length };
+      counts.failed = jobs.length - counts.sent - counts.skipped;
+      const { id } = journal;
       sessionStorage.removeItem(journalKey());
-      sessionStorage.removeItem(imagesKey());
       queueImages = {};
       journal = null;
-      emit({ type: "DONE", stopped: stopRequested });
+      emit({ type: "DONE", stopped: stopRequested, counts });
+      await forgetRun(id);
     }
   }
 
@@ -557,8 +828,8 @@
     auditWarningShown = false;
     auditContexts.clear();
     recoveryIdle = false;
+    heldFor = "";
     journal = saved;
-    queueImages = readQueueImages();
     stopRequested = false;
     setPaused(Boolean(saved.paused));
     const runId = ++runSequence;
@@ -572,8 +843,31 @@
         emit({ type: "DONE", stopped: false });
         return;
       }
-      journal = latest;
-      await runJobs(latest.jobs, latest.delay, latest.concurrency, runId);
+      let run;
+      try { run = await readQueue(latest); }
+      catch (error) {
+        if (runWasStopped(runId)) return;
+        savePaused(true);
+        setPaused(true);
+        recoveryIdle = true;
+        emit({ type: "PAUSED", text: `Paused: the saved list could not be read (${error?.message || error}). Press Resume to try again.` });
+        return;
+      }
+      if (runWasStopped(runId)) return;
+      if (!run) {
+        sessionStorage.removeItem(journalKey());
+        journal = null;
+        emit({ type: "DONE", stopped: true, text: "The saved list is no longer in this browser. Check Blast history before you send it again." });
+        return;
+      }
+      journal = run;
+      journal.paused = pauseRequested;
+      queueImages = run.images;
+      const known = new Set(historyLines.map((line) => line.id));
+      historyLines = [...run.lines.filter((line) => !known.has(line.id)), ...historyLines];
+      historyChats = new Set(historyLines.map((line) => line.chatId));
+      try { await runJobs(run.jobs, run.delay, run.concurrency, runId); }
+      finally { if (!unloading && runId !== activeRunId) await sendHistory(true); }
     };
     const task = globalThis.navigator?.locks
       ? navigator.locks.request(`blast-delivery:${selectedAccount()}`, run)
@@ -723,41 +1017,57 @@
       openOptionsPage() { location.href = "settings.html"; },
       sendMessage(message) {
         if (message?.type === "STOP") {
+          const id = journal?.id || savedQueue()?.id;
           sessionStorage.removeItem(journalKey());
           sessionStorage.removeItem(imagesKey());
-          queueImages = {};
           journal = null;
+          if (id) void forgetRun(id);
           stopRequested = true;
           activeRunId = ++runSequence;
           setPaused(false);
         }
         if (message?.type === "PAUSE" && !stopRequested) {
-          if (journal) { journal.paused = true; checkpoint(); }
+          savePaused(true);
           setPaused(true);
           emit({ type: "PAUSED" });
+          void sendHistory(true);
         }
         if (message?.type === "RESUME" && !stopRequested) {
-          if (journal) { journal.paused = false; checkpoint(); }
+          savePaused(false);
+          if (heldFor === "login") renderConnection(oauthConfig);
+          heldFor = "";
           setPaused(false);
           if (recoveryIdle && journal) launchQueue(journal);
           emit({ type: "RESUMED" });
         }
-        if (message?.type === "LOG_FAILURES") (message.failures || []).forEach((failure) => recordFailure(failure.job, failure.index, failure.stage || "queue validation", failure.reason || "Invalid queue item"));
+        if (message?.type === "LOG_FAILURES") recordFailures((message.failures || []).map((failure) => ({ ...failure, stage: failure.stage || "queue validation", reason: failure.reason || "Invalid queue item" })));
         if (message?.type === "START") {
           if (!token()) {
             setTimeout(() => emit({ type: "AUTH_REQUIRED" }), 0);
           } else {
             if (journal) return Promise.resolve();
             const packed = dedupeJobImages(message.jobs || []);
-            const saved = { id: crypto.randomUUID(), jobs: packed.jobs, delay: Number(message.delay) || 0, concurrency: Number(message.concurrency) || 1, progress: {}, paused: false };
-            try {
-              sessionStorage.setItem(imagesKey(), JSON.stringify(packed.images));
-              sessionStorage.setItem(journalKey(), JSON.stringify(saved));
-              launchQueue(saved);
-            } catch (error) {
-              emit({ type: "ERROR", text: `Cannot save recoverable queue: ${error.message}` });
+            const run = { id: newSaveId(), jobs: packed.jobs, images: packed.images, delay: Number(message.delay) || 0, concurrency: Number(message.concurrency) || 1, progress: {}, paused: false };
+            journal = run;
+            stopRequested = false;
+            recoveryIdle = false;
+            setPaused(false);
+            const startId = ++runSequence;
+            activeRunId = startId;
+            // The whole list is stored before the first chat is opened.
+            saveRun(run).then(() => {
+              if (runWasStopped(startId)) return forgetRun(run.id);
+              run.paused = pauseRequested;
+              pointTo(run);
+              void dropOldSaves(run.id).catch(() => {});
+              launchQueue(run);
+            }).catch((error) => {
+              if (runWasStopped(startId)) return;
+              journal = null;
+              void forgetRun(run.id);
+              emit({ type: "ERROR", text: `Cannot save recoverable queue: ${error?.message || error}. Nothing was sent.` });
               emit({ type: "DONE", stopped: true });
-            }
+            });
           }
         }
         return Promise.resolve();
