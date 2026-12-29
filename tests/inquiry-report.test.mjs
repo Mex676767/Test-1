@@ -1,10 +1,10 @@
 // The Inquiry report: numbers, filters, who may open it, and the player table's new columns. Made-up data only.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { SECRET, T, world } from "./profile-world.mjs";
+import { T, world } from "./profile-world.mjs";
 import { handler as reportHandler } from "../functions/inquiry-report.js";
 import { handler as profileHandler } from "../functions/player-profile-admin.js";
-import { inquiryImport } from "../scripts/inquiry-import.mjs";
+import { ADMIN_READS } from "../profile-server/src/hub.js";
 
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status });
 // Made-up logins: "leader", "admin" and "agent".
@@ -19,15 +19,14 @@ function office(w) {
   };
 }
 const ask = async (w, who, action, extra = {}, handler = reportHandler) => { const answer = await handler(w.event({ accountKey: "lc1", agentToken: who, action, ...extra })); return { status: answer.statusCode, ...JSON.parse(answer.body) }; };
-const filled = async (t) => {
+const filled = async (t, more = () => {}) => {
   const w = await world(t, { write: false, read: true }); office(w);
   w.player({ fields: { Tier: "Tier 3" } }); w.player({ table: T.TC, fields: { Username: "0123", Brand: "JOM", Tier: "Tier V" } });
   const add = (day, time, brand, username, inquiry, count) => w.sheet.old(day, time, brand, username, inquiry, count);
   add("2026-10-01", "month only", "RM", "player1", "KYC", 5); add("2026-10-01", "month only", "JOM", "0123", "TOP P&L", 2);
   for (let i = 0; i < 60; i++) add("2026-12-01", `10:${String(i).padStart(2, "0")}`, "RM", "player1", "Game tips", 1);
   add("2026-12-03", "09:00", "JOM", "0123", "TOP P&L"); add("2026-12-03", "09:01", "JOM", "0123", "KYC"); add("2026-12-07", "09:00", "RM", "player1", "KYC");
-  await inquiryImport({ url: "https://profile.test", secret: SECRET, mode: "import", tables: [T.ca], pause: async () => {}, log: () => {} }); await w.pass(3_700_000);
-  return w;
+  more(add); await w.oldIn(); return w;
 };
 const report = async (w, query) => { const answer = await ask(w, "leader", "report", { query }); assert.equal(answer.ok, true, answer.error); return answer.report; };
 const rows = (got) => got.rows.map((row) => [row.k1, ...(row.k2 === undefined ? [] : [row.k2]), row.n, row.players]);
@@ -55,7 +54,9 @@ test("groups: day, week, month, brand, inquiry and player, one or two levels; mo
 test("filters: dates, table, brand, tier, inquiry or bonus, username; a part of a month leaves month-only rows out", async (t) => {
   const w = await filled(t), total = async (query) => (await report(w, { by: ["brand"], ...query })).total;
   assert.deepEqual([await total({ from: "2026-12-02", to: "2026-12-03" }), await total({ group: "TC" }), await total({ brand: "RM" }), await total({ tier: "Tier V" }), await total({ inquiry: "KYC" }), await total({ inquiry: "Internal bonus" }), await total({ inquiry: "TOP P&L" }), await total({ username: "PLAYER" })], [2, 4, 66, 4, 7, 3, 3, 66]);
-  w.sheet.old("2026-09-30", "month only", "RM", "player1", "KYC", 3); await inquiryImport({ url: "https://profile.test", secret: SECRET, mode: "import", tables: [T.ca], pause: async () => {}, log: () => {} });
+});
+test("month-only rows and a range that has the whole month, or only a part of it", async (t) => {
+  const w = await filled(t, (add) => add("2026-09-30", "month only", "RM", "player1", "KYC", 3));
   const september = await report(w, { by: ["month"], from: "2026-09-01", to: "2026-09-30" }), end = await report(w, { by: ["month"], from: "2026-09-15", to: "2026-09-30" });
   assert.deepEqual([september.total, september.leftOut, end.total, end.leftOut], [3, 0, 0, 3]);
   const whole = await report(w, { by: ["month"], from: "2026-10-01", to: "2026-10-31" }), part = await report(w, { by: ["month"], from: "2026-10-01", to: "2026-10-15" });
@@ -75,4 +76,22 @@ test("player table: total, last inquiry and its time, sorting, filters, and the 
   assert.deepEqual(await table({ inquiry: "TOP P&L" }), [["0123", 4, "KYC"]]); assert.deepEqual(await table({ lastFrom: "2026-12-04" }), [["player1", 66, "KYC"]]); assert.deepEqual(await table({ lastTo: "2026-12-03" }), [["0123", 4, "KYC"]]);
   const { rows: [row] } = await ask(w, "leader", "players", { query: { brand: "JOM" } }, profileHandler), { player } = await ask(w, "leader", "player", { id: row.id }, profileHandler);
   assert.deepEqual([player.inquiries.total, player.inquiries.last, player.inquiries.list], [4, "KYC", [{ col: "Internal bonus", name: "TOP P&L", count: 3 }, { col: "KYC", name: "KYC", count: 1 }]]);
+});
+test("while the old lines come in, the report and the player table say so; new inquiries are there at once", async (t) => {
+  const w = await world(t, { write: false, read: true }); office(w); w.player(); w.sheet.old("2026-12-01", "10:00", "RM", "player1", "KYC"); w.row(T.inquiry, { Username: "player1", Brand: "RM", KYC: 1, "Total Inquiries": 1 });
+  await w.pass(3_700_000); await w.hub.inquiriesGoLive({ by: "a" }); await w.hub.inquiriesAdded({ epoch: 1 });
+  await w.save(w.openCase(), { inquiry: ["Feedback"], status: "Done", releasedAmount: "", claimSecret: false }); await w.settle(); await w.pass(400_000);
+  const during = await report(w, { by: ["month"] }); assert.deepEqual([during.total, during.old], [1, { have: 0, all: 1 }]);
+  const players = async () => { const { rows: [row], old } = await ask(w, "leader", "players", { query: {} }, profileHandler); return [row.inquiries, old, (await ask(w, "leader", "player", { id: row.id }, profileHandler)).player.inquiries.list.map((one) => [one.name, one.count])]; };
+  assert.deepEqual(await players(), [2, { have: 0, all: 1 }, [["Feedback", 1], ["KYC", 1]]]);
+  await w.oldIn(); w.offset += 700_000; assert.deepEqual(await players(), [2, null, [["Feedback", 1], ["KYC", 1]]]);
+  const after = await report(w, { by: ["month"] }); assert.deepEqual([after.total, after.old], [2, null]);
+});
+test("the free daily limit is nearly used up: the admin's lists wait and say why, the agents' lookup and saving do not", async (t) => {
+  const w = await filled(t), day = new Date(Date.now()).toISOString().slice(0, 10);
+  await w.hubStorage.put("used", { day, read: ADMIN_READS + 1, written: 0 });
+  for (const answer of [await ask(w, "leader", "report", { query: {} }), await ask(w, "leader", "detail", { query: {}, group: ["RM"] }), await ask(w, "leader", "download", { query: {} }), await ask(w, "leader", "players", { query: {} }, profileHandler)]) { assert.equal(answer.ok, false); assert.match(answer.error, /waits until 08:00/); }
+  const { profileSwitches } = await import("../functions/_lib/profile-server.js"); assert.equal((await profileSwitches(w.env)).inquiries, true);
+  assert.equal((await w.save(w.openCase(), { inquiry: ["KYC"], releasedAmount: "", claimSecret: false })).ok, true); await w.settle(); await w.pass(400_000); assert.equal(w.inquiryRow().Feedback, undefined); assert.equal(w.sheet.rows().at(-1)[4], "KYC");
+  await w.hubStorage.put("used", { day: "2020-01-01", read: ADMIN_READS + 1, written: 0 }); assert.equal((await ask(w, "leader", "report", { query: {} })).ok, true);
 });

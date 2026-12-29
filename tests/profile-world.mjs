@@ -28,9 +28,9 @@ class Storage {
     this.sql = { exec: (query, ...values) => {
       if (values.length > 100) throw new Error("too many SQL variables");
       const statement = db.prepare(query);
-      if (/^\s*SELECT/i.test(query)) { const rows = statement.all(...values).map((row) => ({ ...row })); return { toArray: () => rows }; }
+      if (/^\s*SELECT/i.test(query)) { const rows = statement.all(...values).map((row) => ({ ...row })); return { toArray: () => rows, rowsRead: rows.length, rowsWritten: 0 }; }
       const { changes } = statement.run(...values); if (/^\s*(INSERT|UPDATE|DELETE)/i.test(query)) this.sqlWrites += Number(changes);
-      return { toArray: () => [] };
+      return { toArray: () => [], rowsRead: 0, rowsWritten: Number(changes) || 0 };
     } };
   }
   async get(key) { if (!Array.isArray(key)) return structuredClone(this.map.get(key)); return new Map(key.filter((k) => this.map.has(k)).map((k) => [k, structuredClone(this.map.get(k))])); }
@@ -38,6 +38,7 @@ class Storage {
   async delete(key) { if (Array.isArray(key) && key.length > 128) throw new Error("too many keys"); for (const k of [].concat(key)) this.map.delete(k); }
   async list({ prefix = "", limit = Infinity } = {}) { return new Map([...this.map].filter(([k]) => k.startsWith(prefix)).sort(([a], [b]) => (a < b ? -1 : 1)).slice(0, limit).map(([k, v]) => [k, structuredClone(v)])); }
   async setAlarm(at) { this.alarmAt = at; }
+  async getAlarm() { return this.alarmAt; }
   async deleteAlarm() { this.alarmAt = null; }
 }
 export class Kv {
@@ -165,6 +166,7 @@ export async function world(t, { write = true, read = false, seeded = true, serv
   };
   const hubStub = new Proxy({}, { get: (_, name) => (name === "inquiries" ? (what, ...input) => w.hub.book[what](...input).catch((error) => { if (error.status === 400) return { refused: error.message }; throw error; })
     : name === "inquiryReport" ? async (query) => w.hub.reportOf(query) : name === "inquiryDetail" ? async (query, how) => w.hub.detail(query, how) : name === "inquiryOptions" ? async () => w.hub.options()
+    : name === "inquiriesGoLive" ? (input) => w.hub.inquiriesGoLive(input).catch((error) => { if (error.status === 400) return { refused: error.message }; throw error; })
     : (...args) => w.hub[name](...args)) });
   Object.assign(workerEnv, { PROFILE_HUB: { idFromName: (n) => n, get: () => hubStub }, PROFILE_PLAYER: { idFromName: (n) => n, get: (key) => ({ ask: async (what, input) => structuredClone(await ledgerFor(key)[what](input)) }) } });
 
@@ -186,7 +188,7 @@ export async function world(t, { write = true, read = false, seeded = true, serv
   // Time passes: every alarm that comes due rings, in order.
   w.pass = async (ms) => {
     const end = clock() + ms;
-    for (let guard = 0; guard < 500; guard++) {
+    for (let guard = 0; guard < 5_000; guard++) {
       const due = [...[...objects.values()].map(({ storage, ledger }) => ({ storage, ring: () => ledger.run() })), { storage: hubStorage, ring: () => w.hub.alarm() }]
         .filter(({ storage }) => storage.alarmAt !== null && storage.alarmAt <= end).sort((a, b) => a.storage.alarmAt - b.storage.alarmAt)[0];
       if (!due) break;
@@ -224,6 +226,13 @@ export async function world(t, { write = true, read = false, seeded = true, serv
     return fields ? Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== 0)) : null;
   };
   w.counted = (username = "player1") => w.hub.all("SELECT inquiry, count FROM inquiries WHERE username = ? ORDER BY id", username).map((row) => `${row.inquiry}:${row.count}`);
+  // Nights go by until all old rows of the sheet are in the database.
+  w.oldIn = async () => {
+    if (!(await w.hub.book.load()).end) await w.hub.inquiriesGoLive({ by: "a" });
+    await w.hub.inquiriesAdded({ epoch: (await w.hub.switches()).inquiryEpoch });
+    let nights = 0; while (!(await w.hub.book.load()).done) { if (++nights > 12) throw new Error("the old rows do not get in"); await w.pass(86_400_000); }
+    return nights;
+  };
   w.writes = () => w.calls.filter((call) => [T.TC, T.ZYRA].includes(call.table) && ["update", "create", "batch"].includes(call.kind));
   return w;
 }

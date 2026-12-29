@@ -38,12 +38,16 @@ const LAST_COLUMN = "G";
 
 export function inquirySheet(env) {
   initEnv(env);
+  let calls = 0;
+  // The setting may be the whole link of the sheet.
+  const token = () => /\/sheets\/([A-Za-z0-9]+)/.exec(env.LARK_SHEET_INQUIRY_TOKEN)?.[1] || String(env.LARK_SHEET_INQUIRY_TOKEN).trim();
   const call = async (path, method = "GET", body = undefined) => {
     if (!env.LARK_SHEET_INQUIRY_TOKEN) throw new Error("LARK_SHEET_INQUIRY_TOKEN is not set in the profile Worker.");
     for (let attempt = 0; ; attempt++) {
-      const token = await runWithRequestStart(() => getTenantToken());
-      const response = await fetch(`https://open.larksuite.com/open-apis/sheets/v2/spreadsheets/${env.LARK_SHEET_INQUIRY_TOKEN}/${path}`, {
-        method, headers: { "Content-Type": "application/json; charset=utf-8", Authorization: `Bearer ${token}` }, ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(30_000),
+      const access = await runWithRequestStart(() => getTenantToken());
+      calls += 1;
+      const response = await fetch(`https://open.larksuite.com/open-apis/sheets/v2/spreadsheets/${token()}/${path}`, {
+        method, headers: { "Content-Type": "application/json; charset=utf-8", Authorization: `Bearer ${access}` }, ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(30_000),
       });
       const data = await response.json().catch(() => ({ code: -1, msg: `HTTP ${response.status}` }));
       if (data.code === 0) return data.data || {};
@@ -54,7 +58,7 @@ export function inquirySheet(env) {
   const lines = (tab, from, to) => `${tab}!A${from}:${LAST_COLUMN}${to}`;
   const render = "valueRenderOption=UnformattedValue"; // dates as numbers, text as text
   return {
-    configured: () => !!env.LARK_SHEET_INQUIRY_TOKEN && !!env.LARK_SHEET_INQUIRY_TAB,
+    calls: () => calls,
     firstTab: () => String(env.LARK_SHEET_INQUIRY_TAB || "").trim(),
     tabs: async () => ((await call("metainfo")).sheets || []).map(({ sheetId, title, index, rowCount, columnCount }) => ({ id: sheetId, title: String(title || ""), index: Number(index) || 0, rows: Number(rowCount) || 0, columns: Number(columnCount) || 0 })),
     // Always as many rows as asked for, each with 7 cells.

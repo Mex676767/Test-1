@@ -148,6 +148,16 @@ test("the copy: both tables read at once, then within every hour; unchanged rows
   assert.equal((await w.hub.overview()).tables[1].warning, true);
   assert.equal(w.writes().length, 0);
 });
+test("the copy: a page that did not change is not compared row by row; a reading that stops half-way still finds the rows that are gone; once a day all is compared", async (t) => {
+  const w = await world(t, { read: true }); for (let i = 0; i < 1_100; i++) w.player({ fields: { Username: `many${i}` } }); await w.pass(COPY_EVERY_MS + 60_000);
+  const asked = []; const { sql } = w.hubStorage, exec = sql.exec; sql.exec = (query, ...values) => { if (/FROM rows WHERE (record_id IN|grp)/.test(query)) asked.push(query.slice(0, 20)); return exec(query, ...values); };
+  await w.pass(COPY_EVERY_MS + 60_000); assert.equal(asked.length, 0, "nothing changed: no row is read");
+  const all = [...w.tables[T.ZYRA].keys()]; w.tables[T.ZYRA].delete(all[3]); let calls = 0;
+  w.onLark = (call) => { if (call.kind === "search" && call.table === T.ZYRA && ++calls === 3) throw new Error("no connection"); };
+  await w.pass(COPY_EVERY_MS); w.onLark = null; await w.pass(COPY_EVERY_MS); assert.equal((await w.hub.players({ q: "many3" })).rows.some((row) => row.username === "many3"), false); assert.equal((await w.hub.players()).total, 1_099);
+  // Something went wrong in the copy itself: the daily full comparison puts it right.
+  w.hub.sql.exec("UPDATE rows SET fields = '{}', tier = 'wrong' WHERE username = 'many7'"); await w.pass(2 * COPY_EVERY_MS); assert.equal((await w.hub.players({ q: "many7", tier: "wrong" })).total, 1); await w.pass(24 * 3_600_000); assert.equal((await w.hub.players({ q: "many7", tier: "wrong" })).total, 0);
+});
 test("the copy: several pages; a page that was on its way does not go over what the app just wrote; an error starts again later; write switch only = once a night", async (t) => {
   const w = await world(t, { read: true }); w.inPnl(); const id = w.player(); const c = w.openCase();
   for (let i = 0; i < 1_100; i++) w.player({ fields: { Username: `many${i}` } });

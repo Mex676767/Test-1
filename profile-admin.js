@@ -11,9 +11,10 @@
     sheet: ["Fixed by hand", "Did you correct this row in the sheet yourself? The app then leaves it as it is.", "Yes, it is corrected"],
     time: ["Leave it out", "Leave this case out? Its inquiry is then not counted.", "Yes, leave it out"],
     name: ["Internal bonus is right", "Is this option an internal bonus? It is then not listed again.", "Yes, it is"],
-    tab: ["OK, seen", "Take this line off the list?", "Yes"], player: ["OK, seen", "Take this line off the list?", "Yes"],
+    tab: ["OK, seen", "Take this line off the list?", "Yes"], old: ["OK, seen", "Take this line off the list?", "Yes"],
+    differs: ["The sheet is right", "Is the sheet right for these players? The app then changes their numbers in the table Player Inquiry to those of the sheet.", "Yes, the sheet is right"],
   };
-  const doneText = (item) => (item.kind === "inquiry" ? INQUIRY_DONE[item.code] : item.claimId ? ["Fixed by hand", "Did you correct the player's row in Lark yourself? The app then takes this claim as done and writes nothing.", "Yes, it is corrected"] : null);
+  const doneText = (item) => (item.kind === "inquiry" ? INQUIRY_DONE[item.id === "inq:old:differs" ? "differs" : item.code] : item.claimId ? ["Fixed by hand", "Did you correct the player's row in Lark yourself? The app then takes this claim as done and writes nothing.", "Yes, it is corrected"] : null);
   const TABLES = { TC: "Player Profile - TC", ZYRA: "Player Profile - ZYRA" };
   let data = null, asking = "", busy = false, lastLogin = "";
 
@@ -51,13 +52,20 @@
   }
 
   const confirmBox = (id, question, yes) => (asking === id ? `<div class="pg-confirm"><span>${question}</span><button type="button" class="secondary-btn" data-pp-no>Cancel</button><button type="button" class="secondary-btn" data-pp-yes="${esc(id)}">${yes}</button></div>` : "");
+  // The old lines of the inquiry sheet come into the app's database some every night.
+  function oldText(inquiries) {
+    const old = inquiries?.old, number = (value) => value.toLocaleString("en-US");
+    if (!old) return "";
+    if (old.done) return ` All ${number(old.all)} old lines of the sheet are in the app's database since ${dateTime(old.at)}.`;
+    return ` Old lines of the sheet in the app's database: ${number(old.have)} of ${number(old.all)}. The rest comes by itself, some every night from 04:00.${inquiries.held ? ` ${number(inquiries.held)} older case(s) that were saved again wait for that.` : ""}`;
+  }
   function draw() {
     el("ppBody").hidden = !data;
     if (!data) { list = null; return; }
     el("ppCatchUp").innerHTML = (data.catchUp ? `<p class="pp-catchup"><strong>Run the top-up to catch up.</strong> Claims were not written to the profile from ${dateTime(data.catchUp.from)} to ${dateTime(data.catchUp.to)}. Command: <span class="mono">node scripts/profile-topup.mjs --top-up</span></p>` : "")
       + (data.inquiries?.catchUp ? `<p class="pp-catchup"><strong>Run the inquiry script to catch up.</strong> Inquiries were not saved from ${dateTime(data.inquiries.catchUp.from)} to ${dateTime(data.inquiries.catchUp.to)}. Command: <span class="mono">node scripts/inquiry-import.mjs --add</span></p>` : "");
     el("ppTables").innerHTML = `<p class="bonus-admin-help">Old claims saved as already applied: ${data.seeded ? `${data.seeded.claims}, ${dateTime(data.seeded.at)}` : "not yet"}.</p>
-      <p class="bonus-admin-help">Inquiries in the app's database: ${data.inquiries?.rows ? `${data.inquiries.rows.toLocaleString("en-US")} rows, ${data.inquiries.total.toLocaleString("en-US")} inquiries` : "none yet"}. Old cases marked as counted: ${data.inquiries?.ready ? "yes" : "not yet"}.${data.inquiries?.waiting ? ` ${data.inquiries.waiting} wait for the next batch (every 5 minutes).` : ""}</p>`
+      <p class="bonus-admin-help">Counting of inquiries: ${data.inquiries?.ready ? `ON, ${data.inquiries.rows.toLocaleString("en-US")} new ones saved` : "not ON yet"}.${data.inquiries?.waiting ? ` ${data.inquiries.waiting.toLocaleString("en-US")} change(s) wait for the next batch (every 5 minutes).` : ""}${oldText(data.inquiries)}</p>`
       // "Left Secret Wallet" in P&L only takes off what is in the profile, so a claim that is not there yet is shown in red.
       + (data.unwritten ? `<p class="bonus-admin-help pp-warning">${data.unwritten} claim(s) are not written to the Player Profile yet, so "Left Secret Wallet" is too high for these players. The app keeps trying; see Problems.</p>` : "")
       + (data.waiting ? `<p class="bonus-admin-help pp-warning">${data.waiting}${data.waiting >= 100 ? " or more" : ""} change(s) could not be sent to the profile server yet. They are sent again with the next saves and lookups.</p>` : "")
@@ -65,7 +73,7 @@
       + data.tables.map((table) => `<p class="bonus-admin-help${table.warning ? " pp-warning" : ""}">${TABLES[table.group]}: ${table.rows === null ? "not counted yet" : `${table.rows.toLocaleString("en-US")} rows, counted ${dateTime(table.at)}`}${table.warning ? ". More than 18,000 rows: Lark stops at 20,000." : ""}</p>`).join("");
     el("ppProblems").innerHTML = data.problems.length ? `<table class="tc-table"><thead><tr><th>Brand</th><th>Case ID</th><th>Reason</th><th>Since</th><th></th></tr></thead><tbody>${data.problems.map((item) => { const done = doneText(item); return `<tr>
       <td>${esc(item.brand)}</td><td class="mono">${esc(item.claimId || "—")}</td><td>${esc(item.reason)}</td><td>${dateTime(item.since)}</td>
-      <td><div class="pp-actions">${["name", "tab", "player"].includes(item.kind && item.code) ? "" : `<button type="button" class="secondary-btn" data-pp-retry="${esc(item.id)}">Retry</button>`}${done ? `<button type="button" class="secondary-btn" data-pp-ask="accept:${esc(item.id)}">${done[0]}</button>` : ""}</div>
+      <td><div class="pp-actions">${["name", "tab", "old"].includes(item.kind && item.code) ? "" : `<button type="button" class="secondary-btn" data-pp-retry="${esc(item.id)}">Retry</button>`}${done ? `<button type="button" class="secondary-btn" data-pp-ask="accept:${esc(item.id)}">${done[0]}</button>` : ""}</div>
       ${done ? confirmBox(`accept:${item.id}`, done[1], done[2]) : ""}</td></tr>`; }).join("")}</tbody></table>` : '<p class="bonus-admin-help">No problems.</p>';
     el("ppLog").innerHTML = data.log.length ? `<table class="tc-table"><thead><tr><th>When</th><th>What</th><th>Change</th><th>By</th><th>Access from</th></tr></thead><tbody>${data.log.map((line) => `<tr><td>${dateTime(line.at)}</td>${line.what === "download" ? "<td>Inquiry report</td><td>Excel download</td>" : line.what === "fixed" ? `<td>${line.kind === "inquiry" ? `Inquiry ${line.claimId ? `<span class="mono">${esc(line.claimId)}</span>` : ""}` : `Claim <span class="mono">${esc(line.claimId)}</span>`}${line.brand ? ` (${esc(line.brand)})` : ""}</td><td>${line.kind === "inquiry" ? "Taken off the list" : "Fixed by hand"}</td>` : `<td>${SWITCHES.find(([name]) => name === line.name)?.[1] || ""}</td><td>${line.on ? "ON" : "OFF"}</td>`}<td>${esc(line.by)}</td><td>${esc(line.via || "")}</td></tr>`).join("")}</tbody></table>` : '<p class="bonus-admin-help">No changes yet.</p>';
   }

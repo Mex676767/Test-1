@@ -1,11 +1,11 @@
 # Go-live guide: Player Profile (Part 1) and Player Inquiry (Part 2)
 
-Run the commands in PowerShell, one at a time. Nothing is on until you run the go-live scripts. They turn each part ON by themselves, and it stays ON; there are no ON/OFF buttons. Both of these scripts need a dry run of the last 60 minutes, show its numbers again, and wait until you type YES. Do Part 1 first. Do Part 2 when Part 1 has worked well.
+Run the commands in PowerShell, one at a time. Nothing is on until you run the go-live scripts. They turn each part ON by themselves, and it stays ON; there are no ON/OFF buttons. Both of these scripts need a dry run of the last 60 minutes, show its numbers again, and wait until you type YES. Part 1 comes first. It is live since 29/12/2026.
 
 **Before you start**
 - Choose a quiet time.
 - The deletion of old rows in Customer Approaching must be finished.
-- Cloudflare: Part 2 needs the paid Workers plan. The import would use up the free daily limit, and that would also stop lookups and the greeting server until 08:00. The paid plan is better for Part 1 too.
+- Cloudflare: the free plan is enough. The old inquiries (91,846 lines) come into the app's database by themselves, a safe amount every night, so player search never stops.
 - Keep the secret keys in your password manager. Never paste them in a chat.
 
 ---
@@ -139,75 +139,64 @@ node scripts/profile-topup.mjs
 
 ## Part 2: Player Inquiry
 
-Part 1 must be live for 10 minutes or more.
+For test-1 only. No branch has to be switched: every command has the full folder in it. They work in the old Windows PowerShell (5.1).
 
-### 1. Let the Lark app use the sheet
-In the Lark developer console, give the app the permission **View, comment, edit, and manage Sheets**, and publish the new version of the app. Then open the sheet "VIP RTN - Player Inquiry Detail (all records)" and add the app with **can edit** (Share > add document app).
+The order: new inquiries first, then everything since 28/12/2026 22:16, and the old lines last, by themselves.
 
-### 2. Deploy the Worker again
+### 1. Give the Worker the link of the sheet
+The Lark app must have the permission **View, comment, edit, and manage Sheets** and **can edit** on the file (the Bonus Claim Log uses the same file, so this is done already). Paste the whole link of the sheet when it asks:
 ```powershell
-cd "C:\Users\Mexha\Documents\ChatGPT\Livechat App"
+npx.cmd wrangler secret put LARK_SHEET_INQUIRY_TOKEN --name rtn-player-profile
 ```
-```powershell
-git switch feat/player-inquiry
-```
-```powershell
-cd profile-server
-```
-```powershell
-npx wrangler deploy
-```
-```powershell
-npx wrangler secret put LARK_SHEET_INQUIRY_TOKEN
-```
-The value is the token in the sheet's link. Then tell Claude to merge Part 2. **The Worker must come first, then the sites.**
-**You should see:** a new section "Inquiry report" on the admin page. Nothing is counted yet.
+**You should see:** "Success".
 
-### 3. Import the old rows
-In the same PowerShell window as Part 1 (or set the two `$env:` lines again):
+### 2. Deploy the Worker
+At a quiet time:
 ```powershell
-cd "C:\Users\Mexha\Documents\ChatGPT\Livechat App"
+npx.cmd wrangler deploy --cwd "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\player-inquiry\profile-server"
 ```
-```powershell
-node scripts/inquiry-import.mjs --import
-```
-**You should see:** 91846 rows and 108340 in total, for the sheet and for the database, and two lines with OK. Then how many players differ from the Lark table (it should be 0). Nothing in Lark changes. A second run adds nothing.
-**If it is wrong:** "forbidden" or "permission": step 1 is not finished. "STOP": do not go on, send the text to Claude. "LOOK": the sheet has other numbers than on 28/12; go on only if you know why.
+**You should see:** the address `https://rtn-player-profile.mextest67.workers.dev`. Nothing is counted yet. Wait 10 minutes.
 
-### 4. Test the 0 at the start of a username
+### 3. Check the setup
+Use one window for steps 3 to 6. The secret stays hidden while you paste it:
 ```powershell
-node scripts/inquiry-import.mjs --test-row
+$env:PROFILE_SERVER_URL = "https://rtn-player-profile.mextest67.workers.dev"
 ```
-**You should see:** "OK: the 0 at the start is kept" and a line number. Look at that line in the sheet: the username is `0123`. Then delete the row by hand.
-**If it is wrong:** do not go on. Tell Claude.
+```powershell
+$env:PROFILE_SECRET = (New-Object System.Net.NetworkCredential("", (Read-Host "PROFILE_SECRET" -AsSecureString))).Password
+```
+```powershell
+node "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\player-inquiry\scripts\inquiry-import.mjs" --setup
+```
+**You should see:** OK on each line, 91,846 lines and 108,340 inquiries, and "EVERYTHING IS READY". Nothing is written.
+**If it is wrong:** "forbidden" or "permission": step 1 is not finished. "NOT READY: the copy": wait 10 minutes and run it again. "The Worker is still the old version": do step 2. Any other text: send it to Claude.
 
-### 5. Dry run
+### 4. Dry run
 ```powershell
-node scripts/inquiry-import.mjs
+node "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\player-inquiry\scripts\inquiry-import.mjs"
 ```
-**You should see:** "DRY RUN: nothing was written", how many cases are already in the old data, which older cases are missing there, and how many inquiries will be added, and "This dry run is good for 60 minutes, until (time)".
-**If it is wrong:** if hundreds of cases are "NOT in the old data", stop and ask Claude first.
+**You should see:** the rows and inquiries since 28/12/2026 22:16, what is left out and why, your own count next to it, and "DRY RUN: nothing was written". Send this text to Claude. There are no player names in it.
 
-### 6. Mark the old cases (this turns the counting ON)
+Then tell Claude **"setup is done"**. Claude merges, and test-1 deploys. Wait until Claude says it is live.
+
+### 5. Turn it ON and add everything since 28/12/2026 22:16
+If the dry run is older than 60 minutes, do step 4 again first.
 ```powershell
-node scripts/inquiry-import.mjs --mark-old
+node "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\player-inquiry\scripts\inquiry-import.mjs" --add
 ```
-It reads everything again and changes nothing yet. Then it shows the numbers of your dry run, and the new numbers if something changed. Type `YES` in capital letters to go on. Any other answer stops it, and nothing is written.
-**You should see:** "The old cases are marked" and "Inquiries are saved from now on". Go straight on to step 7.
-**If it is wrong:** "There was no dry run in the last 60 minutes": do step 5 again. "Stopped halfway. Nothing was turned ON": run the same command again; nothing counts twice. "are not the same" means a player's row in Player Inquiry differs from the sheet. Correct that row, or, if the sheet is right:
+Compare the numbers and type `YES` in capital letters. Any other answer stops it, and nothing is written. Leave the window open, it can take up to 45 minutes: it waits for the sheet and the table, and then compares them with Customer Approaching.
+**You should see:** "The counting is ON", "Added: ...", and at the end "THEY MATCH."
+**If it is wrong:** "There was no dry run in the last 60 minutes": do step 4 again. If it stops half-way, run the same command again: nothing counts twice.
+
+### 6. Compare again, whenever you want
+It only looks:
 ```powershell
-node scripts/inquiry-import.mjs --mark-old --sheet-is-right
+node "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\player-inquiry\scripts\inquiry-import.mjs" --compare
 ```
 
-### 7. Add the rest
-```powershell
-node scripts/inquiry-import.mjs --add
-```
-Wait 6 minutes. **You should see:** new rows at the bottom of the sheet, and higher totals in Player Inquiry. Run the same command again: "Inquiries added: 0".
-**If it is wrong:** tell Claude. For an emergency stop, see the end of this guide.
-
-### 8. The next day
-Look at the problem list on the admin page and at the Inquiry report.
+### 7. The old lines
+Nothing to do. They come in every night between 04:00 and 07:45, for about 7 to 8 nights. The page Player Profile shows how many are in. Until then the Inquiry report shows too few inquiries for the months before 29/12/2026, and says so. The totals in the table Player Inquiry are right from the first day.
+**Do not sort the tab "Inquiry Log 1" and do not insert or delete lines** while the old lines come in.
 
 ---
 
@@ -215,14 +204,18 @@ Look at the problem list on the admin page and at the Inquiry report.
 
 There is no OFF button. If the app writes something wrong:
 0. If you already changed "Left Secret Wallet" (Part 1, step 7), put the old formula back first. Otherwise new claims are not taken off.
-1. In Cloudflare, delete the setting `PROFILE_SERVER_URL` on **both** sites and deploy them again. Agents work as before Part 1.
+1. In Cloudflare, delete the setting `PROFILE_SERVER_URL` on test-1 (and on any other site that has it) and deploy it again. Agents work as before Part 1, and nothing new is counted.
 2. Tell Claude what is wrong.
 3. When it is solved, add the setting again, deploy, and run both commands. They catch up what was missed, and nothing counts twice:
 ```powershell
 node scripts/profile-topup.mjs --top-up
 ```
+The second one needs its dry run first:
 ```powershell
-node scripts/inquiry-import.mjs --add
+node "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\player-inquiry\scripts\inquiry-import.mjs"
+```
+```powershell
+node "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\player-inquiry\scripts\inquiry-import.mjs" --add
 ```
 4. Do Part 1, step 7 again to go back to the new formula.
 

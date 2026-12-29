@@ -102,6 +102,7 @@
     if (!report) return;
     el("irTiles").innerHTML = [["Inquiries", report.total], ["Different players", report.players], ["Groups", report.groups]].map(([name, value]) => `<div><span>${name}</span><strong>${number(value)}</strong></div>`).join("");
     const notes = [];
+    if (report.old) notes.push(`The old inquiries (before 29/12/2026) are still coming in: ${number(report.old.have)} of ${number(report.old.all)}. Until all are there, numbers of those months are too low. New inquiries are complete.`);
     if (report.leftOut) notes.push(`${number(report.leftOut)} old inquiries only have a month, no day. They are ${report.by.some((level) => ["day", "week"].includes(level)) ? "left out of day and week groups" : "left out because this period has only a part of their month"}.`);
     if (report.monthOnly) notes.push(`${number(report.monthOnly)} of these are old inquiries that only have a month, no day.`);
     el("irNote").hidden = !notes.length; el("irNote").textContent = notes.join(" ");

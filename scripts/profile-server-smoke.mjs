@@ -34,7 +34,7 @@ try {
   await check((await post("overview", {}, "wrong")).status === 401, "a wrong secret must be refused");
   const start = await post("switches");
   await check(start.ok && start.read === false && start.write === false, `the switches must start OFF: ${JSON.stringify(start)}`);
-  for (const what of ["switch", "seeded", "inquirymarked"]) await check((await post(what, { name: "write", on: true })).status === 404, `${what}: only the two go-live requests may turn anything ON`);
+  for (const what of ["switch", "seeded", "inquirymarked", "inquiryimport", "inquirytestrow"]) await check((await post(what, { name: "write", on: true })).status === 404, `${what}: only the two go-live requests may turn anything ON`);
   const player = { username: "smokeplayer", brand: "RM" }, old = "recSmokeOld1";
   const seeded = await post("seed", { players: [{ player, claims: [{ caseId: old, cents: 1800, counter: "Grace Period", at: 1 }] }] });
   await check(seeded.answers?.[0].saved === 1, `seed: ${JSON.stringify(seeded)}`);
@@ -57,20 +57,12 @@ try {
   const list = await post("players", { q: "SMOKE", brand: "RM", sort: "balance", down: true });
   await check(list.total === 1 && list.rows[0].balance === 82 && list.rows[0].claims === 2, `players: ${JSON.stringify(list)}`);
   await check((await post("player", { id: "recSmokeRow1" })).player?.wallet.total === -18, "one player");
-  // Inquiries: nothing is kept before the old cases are marked; then counted once in the database, and the report's SQL runs here.
+  // Inquiries: nothing is kept before they are ON, and without the sheet they cannot go ON. The counting itself is checked in
+  // this runtime by scripts/inquiry-runtime-check.mjs, with a made-up Lark.
   await check((await post("inquiry", { caseId: "recSmokeInq0", at: now })).off === true, "inquiry switch OFF must keep nothing");
-  await check((await post("inquirygolive", { by: "smoke" })).switches?.inquiries.on === true, "inquiries go live");
-  const inquiry = { caseId: "recSmokeInq1", createdAt: Date.parse("2027-01-04T10:00:00+08:00"), table: "tblSmoke00001", player, was: player, before: [], after: ["Game Tips", "TOP P&L"], at: now };
-  for (let i = 0; i < 2; i++) await check((await post("inquiry", inquiry)).kept === true, "inquiry kept");
-  await post("inquiry", { ...inquiry, after: ["Feedback", "TOP P&L"], at: now + 1 }); await wait(1_000);
-  for (const by of [["day"], ["week"], ["month", "inquiry"], ["brand", "player"], ["name"]]) {
-    const { report } = await post("inquiryreport", { query: { by, tier: "(empty)" } });
-    await check(report?.total === 2 && report.players === 1, `report by ${by}: ${JSON.stringify(report)}`);
-  }
-  const file = await post("inquirydownload", { query: { by: ["inquiry"] }, group: ["Feedback"], page: 1, by: "smoke", via: "test" });
-  await check(file.detail?.rows.length === 1 && file.detail.rows[0].case_id === "recSmokeInq1", `detail: ${JSON.stringify(file.detail)}`);
-  await check((await post("overview")).log[0].what === "download", "the download is written down");
-  await check((await post("players", { sort: "inquiries", down: true, inquiry: "Feedback", lastFrom: "2027-01-04" })).rows?.[0]?.inquiries === 2, "player table with inquiries");
+  await check((await post("inquirygolive", { by: "smoke" })).ok !== true && (await post("switches")).inquiries === false, "without the sheet nothing goes ON");
+  await check((await post("inquiryreport", { query: { by: ["week"] } })).report?.total === 0, "the report's SQL");
+  await check((await post("inquirystatus")).old === null, "inquiry status");
   await check((await post("inquirycases", { mode: "check", players: [] })).status === 400, "the script needs the copy of the profile tables first");
   await finish(0, "profile server smoke ok: secret, switches, old claims and a waiting change, the player table and the inquiries in the real runtime");
 } catch (error) { await finish(1, error.stack || error.message); }

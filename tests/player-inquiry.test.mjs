@@ -3,7 +3,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { AT, HEADER, SECRET, T, world } from "./profile-world.mjs";
 import { inquiriesOf, inquiryOf, INQUIRY_COLUMNS } from "../functions/_lib/inquiry-groups.js";
-import { weekOf } from "../profile-server/src/inquiries.js";
+import { FIRST_NEW, weekOf } from "../profile-server/src/inquiries.js";
+import { inNight, LINES_A_STEP, NIGHT_WRITES } from "../profile-server/src/old-inquiries.js";
 import { inquiryImport } from "../scripts/inquiry-import.mjs";
 
 const MIN = 60_000, HOUR = 60 * MIN;
@@ -15,8 +16,10 @@ const batch = (w) => w.pass(6 * MIN);
 const lines = (w, title) => w.sheet.rows(title).map(([, , , , inquiry, count, id]) => [inquiry, count, id]);
 const memory = () => { const kept = {}; return { kept, read: (part) => kept[part] || null, write: (part, value) => { kept[part] = JSON.parse(JSON.stringify(value)); } }; };
 const only = (w, mode, over = {}) => inquiryImport({ url: "https://profile.test", secret: SECRET, tables: [T.ca], mode, pause: async () => {}, log: () => {}, dryRuns: w.dryRuns ||= memory(), question: async () => "YES", ...over });
-// As in the guide: a dry run before the old cases are marked.
-const script = async (w, mode, over = {}) => { if (mode === "mark") await only(w, "check", over); return only(w, mode, over); };
+// The script waits for real minutes; here the time just goes by.
+const pause = (w) => async (time) => { if (time >= 30_000) await w.pass(time); };
+// As in the guide: a dry run before --add.
+const script = async (w, mode, over = {}) => { if (mode === "add") await only(w, "check", over); return only(w, mode, { pause: pause(w), ...over }); };
 const problems = async (w) => (await w.hub.overview()).problems.map((item) => `${item.id.split(":").slice(0, 2).join(":")}:${item.code}`);
 
 test("the 30 columns: every option of the owner's list, capital letters ignored, internal bonuses keep their name", () => {
@@ -79,14 +82,11 @@ test("no profile row, no username and brand AS: nothing is saved", async (t) => 
   assert.deepEqual([w.tables[T.inquiry]?.size || 0, w.sheet.rows().length, w.hub.all("SELECT COUNT(*) AS n FROM inquiries")[0].n, await problems(w)], [0, 0, 0, []]);
   assert.equal(said.filter((line) => /Inquiry skipped/.test(line)).length, 1);
 });
-test("username 0123 stays text in the sheet, and in the test row", async (t) => {
+test("username 0123 stays text in the sheet", async (t) => {
   const w = await start(t); w.player({ fields: { Username: "0123" } });
   await say(w, w.openCase({ Username: "0123" }), "KYC"); await batch(w);
   assert.equal(w.sheet.rows()[0][3], "0123");
   assert.equal(w.sheet.tabs[0].formats.get("0:2"), "yyyy/MM/dd");
-  const row = await script(w, "test-row"); assert.deepEqual([row.kept, row.line], [true, 3]);
-  await say(w, w.openCase({}, { createdAt: AT + HOUR }), "KYC"); await batch(w); // the test row is not written over
-  assert.deepEqual(lines(w).map((l) => l[2] === "TEST ROW" ? "test" : l[0]), ["KYC", "test", "KYC"]);
 });
 test("Last Inquiry only moves forward", async (t) => {
   const w = await start(t), late = w.openCase({}, { createdAt: AT }), early = w.openCase({}, { createdAt: AT - HOUR });
@@ -95,7 +95,7 @@ test("Last Inquiry only moves forward", async (t) => {
 });
 test("deleted cases change nothing", async (t) => {
   const w = await start(t), c = w.openCase(); await say(w, c, "KYC"); await batch(w);
-  w.tables[T.ca].delete(c); await batch(w); await script(w, "add"); await w.pass(100 * 24 * HOUR);
+  w.tables[T.ca].delete(c); await batch(w); await script(w, "add"); await w.pass(10 * 24 * HOUR);
   assert.deepEqual([w.inquiryRow().KYC, w.counted(), lines(w)], [1, ["KYC:1"], [["KYC", 1, c]]]);
 });
 test("another option than the list: counted as Internal bonus, shown to the admin once, and gone after 'Fixed by hand'", async (t) => {
@@ -138,10 +138,10 @@ test("the profile server is down: the case is saved, the inquiry is counted late
   await sendOutbox(w.env, { force: true }); await sendOutbox(w.env, { force: true }); await w.settle(); await batch(w);
   assert.equal(w.inquiryRow().KYC, 1); assert.equal([...w.kv.map.keys()].filter((key) => key.startsWith("profile-out:")).length, 0);
 });
-test("switch OFF: nothing is written; it needs the marked old cases first", async (t) => {
+test("switch OFF: nothing is written; it needs a look at the sheet first", async (t) => {
   const w = await world(t, { write: false }); w.player(); await say(w, w.openCase(), "KYC"); await w.pass(HOUR);
   assert.deepEqual([w.tables[T.inquiry]?.size || 0, w.sheet.calls.length, w.hub.all("SELECT COUNT(*) AS n FROM waiting")[0].n], [0, 0, 0]);
-  await assert.rejects(w.hub.setSwitch({ name: "inquiries", on: true, by: "a" }), /--mark-old/);
+  await assert.rejects(w.hub.setSwitch({ name: "inquiries", on: true, by: "a" }), /--add/);
 });
 test("turned OFF with work waiting: nothing is written until it is ON again; the claims switches do not matter", async (t) => {
   const w = await start(t); await say(w, w.openCase(), "KYC"); await w.hub.setSwitch({ name: "inquiries", on: false, by: "a" }); await w.pass(HOUR);
@@ -187,7 +187,7 @@ test("a sheet that was sorted by hand: the row is found by its Case ID; a row th
   assert.deepEqual([lines(w), await problems(w), w.inquiryRow()["Game tips"]], [[["Game tips", 1, a]], ["inq:sheet:sheet"], 2]);
 });
 
-// ---- the old rows and the old cases ----
+// ---- go-live: new inquiries first ----
 const old = async (t, options) => {
   const w = await world(t, { write: false, ...options }); w.player(); w.player({ fields: { Username: "0123", Brand: "VS" } });
   w.sheet.old("2026-09-01", "month only", "RM", "player1", "Promotion question", 4);
@@ -199,95 +199,167 @@ const old = async (t, options) => {
   while (!(await w.hub.copyStep()).done); // the copy of the two Player Profile tables
   return w;
 };
+const copyAgain = async (w) => { for (let done = (await w.hub.copyStep({ restart: true })).done; !done;) ({ done } = await w.hub.copyStep()); };
 const expected = { rows: 5, count: 8 };
-test("import: the numbers are checked, a second run adds nothing, Lark is not changed", async (t) => {
-  const w = await old(t), before = JSON.stringify(w.sheet.tabs[0].lines);
-  const first = await script(w, "import", { expected });
-  assert.deepEqual([first.rows, first.count, first.added, first.kept.rows, first.kept.count, first.same, first.asExpected, first.table.differs, first.table.missing], [5, 8, 5, 5, 8, true, true, 0, 0]);
-  const second = await script(w, "import", { expected }); assert.deepEqual([second.added, second.kept.rows, second.kept.count], [0, 5, 8]);
-  assert.equal(JSON.stringify(w.sheet.tabs[0].lines), before); assert.ok(w.sheet.calls.every((call) => call.method === "GET")); assert.ok(w.calls.every((call) => call.kind === "search"));
-  assert.equal((await script(w, "import")).asExpected, false);
+const FRESH = ms("2026-12-29T10:00:05");
+const lark = (w) => JSON.stringify([w.sheet.tabs.map((tab) => tab.lines), [...(w.tables[T.inquiry]?.values() || [])].map((row) => row.fields)]);
+const writes = (w) => w.sheet.calls.filter((call) => call.method !== "GET").length + w.calls.filter((call) => call.kind !== "search").length;
+const text = () => { const said = []; const log = (line) => said.push(String(line)); return { log, all: () => said.join("\n") }; };
+
+test("--setup only looks: the old lines, the tab, the table; a wrong tab or header is refused", async (t) => {
+  const w = await old(t), before = lark(w), out = text(), got = await script(w, "setup", { expected, log: out.log });
+  assert.deepEqual([got.ready, got.lines, got.count, writes(w), lark(w) === before, (await w.hub.switches()).inquiries], [true, 5, 8, 0, true, false]);
+  assert.match(out.all(), /EVERYTHING IS READY/); assert.ok(!out.all().includes("player1")); assert.equal((await script(w, "setup")).ready, false);
+  w.sheet.tabs[0].lines[0][3] = "Name"; await assert.rejects(script(w, "setup"), /first row of the tab/); w.sheet.tabs[0].lines[0][3] = "Username";
+  w.sheet.tabs[0].title = "Claim Log 1"; await assert.rejects(script(w, "setup"), /not "Inquiry Log 1"/);
+  await only(w, "check"); await assert.rejects(only(w, "add"), /not "Inquiry Log 1"/); assert.deepEqual([(await w.hub.switches()).inquiries, writes(w)], [false, 0]);
 });
-test("import: many parts, bad lines are named, and a line that changed since adds nothing", async (t) => {
-  const w = await old(t); for (let i = 0; i < 6_000; i++) w.sheet.old("2026-11-02", "10:00", "RM", `many${i}`, "KYC"); w.sheet.tabs[0].rows = 6_100;
-  w.sheet.tabs[0].lines[3_000][5] = "x"; const said = [];
-  const first = await script(w, "import", { log: (line) => said.push(line) }); assert.deepEqual([first.kept.rows, first.bad], [6_004, ['"Inquiry Log 1" line 3001']]); assert.ok(said.some((line) => /line 3001/.test(line)));
-  w.sheet.tabs[0].lines[2][4] = "Feedback"; const again = await script(w, "import"); assert.deepEqual([again.differs, again.kept.rows], [1, 6_004]);
+test("dry run: rows, inquiries, what is left out and why, and the owner's own count; nothing is written", async (t) => {
+  const w = await old(t), before = lark(w), out = text(), open = (over, at = FRESH) => w.openCase(over, { createdAt: at });
+  open({ Inquiry: ["KYC", "TOP P&L"] }); open({ Inquiry: ["Feedback"], Username: "0123", Brand: "VS" }, ms("2026-12-28T22:17:00")); open({}); open({ Inquiry: ["No Inquiry"] }); open({ Inquiry: ["KYC"], Username: "" });
+  open({ Inquiry: ["KYC"], Brand: "AS" }); open({ Inquiry: ["KYC"], Username: "stranger" }); open({ Inquiry: ["KYC"] }, ms("2026-12-28T22:16:59")); open({ Inquiry: ["KYC"] }, ms("2026-12-30T09:00:00"));
+  const got = await only(w, "check", { log: out.log, owner: { until: ms("2026-12-29T21:30:00"), rows: 7, filled: 6, empty: 1 } });
+  assert.deepEqual([got.rows, got.filled, got.inquiries, got.toAdd, got.already], [8, 7, 7, 4, 0]);
+  assert.deepEqual(Object.fromEntries(Object.entries(got.left).filter(([, one]) => one.rows).map(([why, one]) => [why, one.rows])), { none: 1, not: 1, noName: 1, noTable: 1, skip: 1 });
+  assert.deepEqual(got.owner, { rows: 7, filled: 6 }); assert.match(out.all(), /now\s+7 \/ 6 \/ 1\s+OK/); assert.match(out.all(), /left out: 1 rows, 1 inquiries: the player has no Player Profile row/);
+  assert.deepEqual([writes(w), lark(w) === before, w.hub.all("SELECT COUNT(*) AS n FROM cases")[0].n, (await w.hub.switches()).inquiries, out.all().includes("stranger")], [0, true, 0, false, false]);
 });
-test("old cases: found, missing, changed, several and without a username; the dry run writes nothing; --add counts all in one go", async (t) => {
-  const w = await old(t); await script(w, "import");
-  const found = w.openCase({ Inquiry: ["TOP P&L"] }, { createdAt: OLD }), missing = w.openCase({ Inquiry: ["Feedback"] }, { createdAt: ms("2026-12-26T11:00:00") });
-  const changed = w.openCase({ Inquiry: ["OTP Failure"] }, { createdAt: ms("2026-12-27T15:00:40") }), fresh = w.openCase({ Inquiry: ["KYC"] }, { createdAt: ms("2026-12-28T22:17:00") });
-  w.openCase({ Inquiry: ["KYC"], Username: "stranger" }, { createdAt: OLD }); w.openCase({ Inquiry: ["KYC"], Username: "" }, { createdAt: OLD }); w.openCase({}, { createdAt: OLD }); w.openCase({ Inquiry: ["KYC"], Brand: "AS" }, { createdAt: OLD });
-  for (let i = 0; i < 2; i++) w.sheet.old("2026-12-20", "10:00", "VS", "0123", "KYC"); const several = w.openCase({ Inquiry: ["KYC"], Username: "0123", Brand: "VS" }, { createdAt: ms("2026-12-20T10:00:10") });
-  w.sheet.tabs[0].rows = 210; await script(w, "import");
-  const dry = await script(w, "check"); assert.deepEqual(dry.totals, { found: 1, known: 0, new: 1, missing: 1, changed: 1, edited: 0, several: 1, copy: 0, none: 1, skip: 2 }); assert.deepEqual([dry.added, dry.nameless], [2, 1]);
-  assert.deepEqual(dry.listed.map((item) => [item.verdict, item.caseId]).sort(), [["changed", changed], ["missing", missing], ["several", several]].sort());
-  assert.deepEqual([w.hub.all("SELECT COUNT(*) AS n FROM cases")[0].n, await problems(w)], [0, []]);
-  await assert.rejects(script(w, "add"), /--mark-old/); await assert.rejects(script(w, "mark"), /not the same/);
-  await script(w, "mark", { sheetIsRight: true }); assert.deepEqual((await problems(w)).sort(), ["inq:case:several", "inq:nameless:player"]);
-  const writes = () => w.sheet.calls.filter((call) => call.method !== "GET").length + w.calls.filter((call) => call.kind !== "search").length; assert.equal(writes(), 0);
-  assert.equal((await w.hub.switches()).inquiries, true, "marking turns the counting ON"); await batch(w); assert.equal(writes(), 0);
-  await script(w, "add"); await batch(w);
-  const row = w.inquiryRow(); assert.deepEqual([row["Total Inquiries"], row["Promotion question"], row["Internal bonus"], row.KYC, row.Feedback, row["OTP failure"], row["Last Inquiry"]], [8, 4, 1, 1, 1, 1, "KYC"]);
-  assert.deepEqual(w.sheet.rows().slice(3).map((r) => [r[1], r[4], r[6]]).filter((r) => r[0] !== "10:00"), [["15:00", "OTP failure", null], ["16:00", "KYC", null], ["11:00", "Feedback", missing], ["22:17", "KYC", fresh]]);
-  assert.equal((await w.hub.overview()).inquiries.catchUp, null); assert.equal((await script(w, "add")).added, 0); await batch(w); assert.equal(w.inquiryRow()["Total Inquiries"], 8);
-  // "Fixed by hand" takes the case as counted; nothing is added.
-  await w.hub.book.resolve(`inq:case:${several}`, "accept"); assert.equal((await script(w, "check")).totals.several, 0); await batch(w); assert.equal(w.counted("0123").length, 3);
-  // An old case saved again without a change: nothing changes. With a change: the old row is corrected.
-  const lineCount = w.sheet.rows().length; await say(w, found, "TOP P&L"); await batch(w); assert.deepEqual([w.sheet.rows()[1][4], w.inquiryRow()["Total Inquiries"]], ["TOP P&L", 8]);
-  await say(w, found, "KYC"); await batch(w); assert.deepEqual([w.sheet.rows()[1], w.sheet.rows().length, w.inquiryRow().KYC, w.inquiryRow()["Internal bonus"]], [[46383, "14:05", "RM", "player1", "KYC", 1, null], lineCount, 2, undefined]);
+test("--add: refuses without a dry run of the last 60 minutes, needs YES; then ON, added below the old lines, on top of the table's totals, and all match", async (t) => {
+  const w = await old(t), out = text(), a = w.openCase({ Inquiry: ["KYC", "TOP P&L"] }, { createdAt: FRESH }), b = w.openCase({ Inquiry: ["Feedback"], Username: "0123", Brand: "VS" }, { createdAt: FRESH + MIN }), empty = w.openCase({}, { createdAt: FRESH + 2 * MIN });
+  await assert.rejects(only(w, "add"), /no dry run in the last 60 minutes/); await only(w, "check"); w.offset += 61 * MIN; await assert.rejects(only(w, "add"), /no dry run in the last 60 minutes/);
+  await only(w, "check"); await assert.rejects(only(w, "add", { tables: ["tblOther0001"] }), /other tables/);
+  for (const answer of ["", "yes", "no"]) await assert.rejects(only(w, "add", { question: async () => answer }), /Not confirmed/);
+  assert.deepEqual([(await w.hub.switches()).inquiries, writes(w)], [false, 0]);
+  const got = await script(w, "add", { log: out.log }); assert.deepEqual([got.added, got.match, got.matched, got.total, got.table.checked, (await w.hub.switches()).inquiries], [3, true, 3, 3, 2, true]); assert.match(out.all(), /THEY MATCH/); assert.ok(!/player1|0123/.test(out.all()));
+  const row = w.inquiryRow(); assert.deepEqual([row["Total Inquiries"], row["Promotion question"], row["Internal bonus"], row.KYC, row["Last Inquiry"], row["Last Inquiry Time"]], [8, 4, 2, 2, "KYC", FRESH]);
+  assert.deepEqual([w.inquiryRow("0123", "VS")["Total Inquiries"], w.inquiryRow("0123", "VS")["Game tips"]], [2, 1]);
+  assert.deepEqual(lines(w).slice(5), [["KYC", 1, a], ["TOP P&L", 1, a], ["Feedback", 1, b]]); assert.equal(w.sheet.rows()[7][3], "0123");
+  const again = await script(w, "add"); assert.deepEqual([again.added, again.match, w.inquiryRow()["Total Inquiries"], lines(w).length], [0, true, 8, 8]);
+  // The row without an inquiry: counted when the agent fills it in, once.
+  await say(w, empty, "Game Tips"); await say(w, empty, "Game Tips"); await batch(w); const last = await script(w, "compare"); assert.deepEqual([last.match, last.total, w.inquiryRow()["Total Inquiries"]], [true, 4, 9]);
 });
-test("a deleted old case lowers nothing, and an old case that nobody marked is compared when it is saved again", async (t) => {
-  const w = await old(t); await script(w, "import"); await script(w, "mark"); await w.hub.setSwitch({ name: "inquiries", on: true, by: "a" });
-  const c = w.openCase({ Inquiry: ["TOP P&L"] }, { createdAt: OLD }); await say(w, c, "TOP P&L"); await batch(w); assert.equal(w.inquiryRow()["Total Inquiries"], 6);
-  await say(w, c, "Feedback"); await batch(w); assert.deepEqual([w.inquiryRow()["Total Inquiries"], w.inquiryRow().Feedback], [6, 1]);
-  w.tables[T.ca].clear(); await script(w, "add"); await batch(w); assert.equal(w.inquiryRow()["Total Inquiries"], 6);
+test("saved by an agent before, during and after --add: every case counts once", async (t) => {
+  const w = await old(t), ids = Array.from({ length: 4 }, (_, i) => w.openCase({ Inquiry: ["KYC"] }, { createdAt: FRESH + i * MIN })); let n = 0;
+  await say(w, ids[0], "KYC"); // merged, but the counting is not ON yet
+  await only(w, "check");
+  await only(w, "add", { pause: pause(w), fetcher: async (url, options) => { const answer = await fetch(url, options); if (/inquirycases$/.test(url) && (await w.hub.switches()).inquiries && !n++) await say(w, ids[1], "Feedback"); if (/inquirygolive$/.test(url)) await say(w, ids[2], "KYC"); return answer; } });
+  await say(w, ids[3], "KYC"); await say(w, w.openCase({}, { createdAt: Date.now() }), "KYC"); await batch(w);
+  const got = await script(w, "compare"); assert.deepEqual([got.match, got.total, w.inquiryRow()["Total Inquiries"], w.inquiryRow().Feedback, w.inquiryRow().KYC], [true, 5, 11, 1, 5]);
 });
-test("a backup copy with other record IDs, or the new month's table with the same cases, never counts twice", async (t) => {
-  const w = await old(t); await script(w, "import"); w.openCase({ Inquiry: ["KYC"] }, { createdAt: ms("2026-12-29T10:00:05") }); w.openCase({ Inquiry: ["Feedback"] }, { createdAt: ms("2026-12-20T10:00:05") });
-  for (const row of [...w.tables[T.ca].values()]) w.row("tblBackup001", row.fields, { createdAt: row.created_time });
-  const tables = [T.ca, "tblBackup001"]; await script(w, "mark", { tables }); await w.hub.setSwitch({ name: "inquiries", on: true, by: "a" });
-  assert.equal((await script(w, "add", { tables })).added, 2); const alone = await script(w, "add", { tables: ["tblBackup001"] }); assert.deepEqual([alone.added, alone.totals.copy], [0, 2]);
-  await batch(w); assert.equal(w.inquiryRow()["Total Inquiries"], 8);
-});
-test("--mark-old refuses without a dry run of the last 60 minutes, shows its numbers and needs YES", async (t) => {
-  const w = await old(t); await only(w, "import"); w.openCase({ Inquiry: ["TOP P&L"] }, { createdAt: OLD }); const shown = [], log = (text) => shown.push(text);
-  const nothing = async () => assert.deepEqual([(await w.hub.switches()).inquiries, await w.hubStorage.get("inquiriesReady"), w.hub.all("SELECT COUNT(*) AS n FROM cases")[0].n], [false, undefined, 0]);
-  await assert.rejects(only(w, "mark"), /no dry run in the last 60 minutes/);
-  await only(w, "check"); w.offset += 61 * MIN; await assert.rejects(only(w, "mark"), /no dry run in the last 60 minutes/);
-  await only(w, "check"); await assert.rejects(only(w, "mark", { tables: ["tblOther0001"] }), /other tables/);
-  for (const answer of ["", "yes", "no"]) await assert.rejects(only(w, "mark", { log, question: async () => answer }), /Not confirmed/);
-  await nothing(); assert.match(shown.join("\n"), /1  already in the old data/); assert.match(shown.join("\n"), /the same numbers/); assert.ok(!shown.join("\n").includes("player1"));
-  w.openCase({ Inquiry: ["KYC"] }, { createdAt: ms("2026-12-29T10:00:05") }); shown.length = 0;
-  await only(w, "mark", { log, question: async () => { await nothing(); return "YES"; } }); assert.match(shown.join("\n"), /CHANGED since the dry run/);
-  assert.equal((await w.hub.switches()).inquiries, true);
-});
-test("--mark-old that stops at any request turns nothing ON; run again and --add gives the same totals, also when a case changed in between", async (t) => {
+test("--add that stops at any request: run again, and the totals are the same", async (t) => {
   const day = async (stopAt) => {
-    const w = await old(t); await only(w, "import"); let n = 0;
-    const found = w.openCase({ Inquiry: ["TOP P&L"] }, { createdAt: OLD }); w.openCase({ Inquiry: ["Feedback"] }, { createdAt: ms("2026-12-26T11:00:00") }); w.openCase({ Inquiry: ["KYC"], Username: "" }, { createdAt: OLD });
-    w.openCase({ Inquiry: ["Game Tips"], Username: "0123", Brand: "VS" }, { createdAt: ms("2026-12-27T14:05:10") }); w.openCase({ Inquiry: ["KYC"] }, { createdAt: ms("2026-12-29T10:00:05") });
-    await only(w, "check");
-    const counting = { fetcher: async (...args) => { if (++n >= stopAt) throw new TypeError("cable out"); return fetch(...args); } };
-    if (stopAt < Infinity) {
-      await assert.rejects(only(w, "mark", counting), /no answer/); assert.deepEqual([(await w.hub.switches()).inquiries, await w.hubStorage.get("inquiriesReady")], [false, undefined], `request ${stopAt}`);
-    }
-    await say(w, found, "KYC"); // changed before the counting is ON
-    if (stopAt < Infinity) await only(w, "mark"); else await only(w, "mark", counting);
-    await only(w, "add"); await batch(w); await only(w, "add"); await batch(w);
-    return { requests: n, totals: [w.inquiryRow(), w.inquiryRow("0123"), w.sheet.rows().map((row) => row[4]).sort()] };
+    const w = await old(t); let n = 0, off = false;
+    const c = w.openCase({ Inquiry: ["KYC"] }, { createdAt: FRESH }); w.openCase({ Inquiry: ["Feedback", "TOP P&L"] }, { createdAt: FRESH + MIN }); w.openCase({ Inquiry: ["Game Tips"], Username: "0123", Brand: "VS" }, { createdAt: FRESH });
+    w.openCase({ Inquiry: ["OTP Failure"] }, { createdAt: ms("2026-12-27T15:00:10"), modifiedAt: FRESH });
+    await only(w, "check"); const fetcher = async (...args) => { if (++n === stopAt) off = true; if (off) throw new TypeError("cable out"); return fetch(...args); };
+    if (stopAt < Infinity) await assert.rejects(only(w, "add", { fetcher, pause: pause(w) }), /no answer/); else await only(w, "add", { fetcher, pause: pause(w) });
+    await batch(w); if (stopAt < Infinity) await script(w, "add");
+    await say(w, c, "Feedback"); await batch(w); await w.oldIn(); await batch(w);
+    return { requests: n, totals: [w.inquiryRow(), w.inquiryRow("0123", "VS"), w.sheet.rows().map((row) => row[4]).sort()] };
   };
-  const whole = await day(Infinity); assert.ok(whole.requests > 7); assert.equal(whole.totals[0]["Total Inquiries"], 8);
+  const whole = await day(Infinity); assert.ok(whole.requests > 10); assert.equal(whole.totals[0]["Total Inquiries"], 9);
   for (let stopAt = 1; stopAt <= whole.requests; stopAt++) assert.deepEqual((await day(stopAt)).totals, whole.totals, `request ${stopAt}`);
 });
-test("the table and the sheet differ: marking stops, unless the sheet is said to be right", async (t) => {
-  const w = await old(t); [...w.tables[T.inquiry].values()][0].fields.KYC = 5; await script(w, "import");
-  await assert.rejects(script(w, "mark"), /not the same/); await script(w, "mark", { sheetIsRight: true }); assert.equal(await w.hubStorage.get("inquiriesReady") !== undefined, true);
+test("--compare finds what is not the same: a line that is gone, another inquiry, a wrong total; an undone or deleted case is not an error", async (t) => {
+  const w = await old(t), ids = ["KYC", "Feedback", "Game Tips", "OTP Failure"].map((name, i) => w.openCase({ Inquiry: [name] }, { createdAt: FRESH + i * MIN })); await script(w, "add");
+  w.tables[T.ca].delete(ids[3]); const fine = await script(w, "compare"); assert.deepEqual([fine.match, fine.matched, fine.more], [true, 3, 1]);
+  w.sheet.tabs[0].lines[6] = []; w.sheet.tabs[0].lines[7][4] = "KYC"; [...w.tables[T.inquiry].values()][0].fields.KYC = 1;
+  const got = await script(w, "compare"); assert.deepEqual([got.match, got.missing.map((one) => one.caseId), got.different.map((one) => one.caseId), got.table.differs.length], [false, [ids[0]], [ids[1]], 1]);
+});
+test("many new players at once: the table is read once, not once for each; new rows come in parts, and all match", async (t) => {
+  const w = await old(t); for (let i = 0; i < 130; i++) { w.player({ fields: { Username: `many${i}` } }); w.openCase({ Inquiry: ["KYC"], Username: `many${i}` }, { createdAt: FRESH + i * 1_000 }); if (i < 5) w.row(T.inquiry, { Username: `many${i}`, Brand: "RM", KYC: 10, "Total Inquiries": 10 }); }
+  await copyAgain(w); w.calls.length = 0; const got = await script(w, "add");
+  assert.deepEqual([got.match, got.table.checked, w.inquiryRow("many3").KYC, w.inquiryRow("many100").KYC], [true, 130, 11, 1]);
+  assert.ok(w.calls.filter((call) => call.table === T.inquiry && call.kind === "search").length < 40); assert.equal(w.calls.filter((call) => call.table === T.inquiry && call.kind === "create").length, 125);
+});
+
+// ---- the old rows, every night ----
+const live = async (t, options, before = () => {}) => { const w = await old(t, options); await before(w); await script(w, "add"); return w; };
+const saved = (w) => w.hub.all(`SELECT COUNT(*) AS n FROM inquiries WHERE id < ${FIRST_NEW}`)[0].n;
+test("the old rows come in by themselves, only at night; Lark is only read, the totals stay, and nothing starts before --add", async (t) => {
+  const w = await old(t); await w.hub.inquiriesGoLive({ by: "a" }); await w.pass(24 * HOUR); assert.equal(saved(w), 0);
+  await script(w, "add"); assert.equal(saved(w), 0, "not in the day"); const before = lark(w); let done = 0;
+  const step = w.hub.book.oldStep; w.hub.book.oldStep = function () { done += 1; assert.ok(inNight(Date.now()) || Date.now() % (24 * HOUR) >= 23.75 * HOUR, new Date(Date.now()).toISOString()); return step.call(this); };
+  assert.equal(await w.oldIn(), 1); assert.ok(done > 3); assert.deepEqual([saved(w), lark(w) === before], [5, true]);
+  assert.deepEqual((await w.hub.book.status()).old.done, true); assert.deepEqual(await problems(w), []);
+  await say(w, w.openCase(), "KYC"); await batch(w); assert.equal(w.inquiryRow()["Total Inquiries"], 7); assert.equal((await script(w, "compare")).match, true);
+});
+test("more old rows than one night may add: a safe amount each night, it goes on after a restart, and nothing is there twice", async (t) => {
+  const w = await old(t); for (let i = 0; i < 6_000; i++) w.sheet.old("2026-11-02", "10:00", "RM", `many${i % 700}`, "KYC"); w.sheet.tabs[0].rows = 6_100; w.sheet.tabs[0].lines[3_000][5] = "x";
+  await script(w, "add"); const perNight = [];
+  for (let night = 0; night < 9 && !w.hub.book.done; night++) {
+    await w.pass(((20 * HOUR - (Date.now() % (24 * HOUR))) + 24 * HOUR) % (24 * HOUR) - MIN);
+    // Most of the night's amount is used already, so each night does three steps.
+    if (w.hub.book.kept.phase === "rows") await w.hub.book.keep({ day: Math.floor(Date.now() / (24 * HOUR)) * 24 * HOUR, night: NIGHT_WRITES - 1_600 - 2.5 * LINES_A_STEP });
+    const had = saved(w); await w.pass(HOUR); if (saved(w) > had) perNight.push(saved(w) - had); if (night === 1) w.restart(); await w.hub.book.load(); await w.pass(4 * HOUR);
+  }
+  assert.ok(perNight.length >= 4 && perNight.every((n) => n <= 3 * LINES_A_STEP), String(perNight));
+  assert.deepEqual([saved(w), w.hub.all("SELECT SUM(count) AS n FROM inquiries")[0].n, await problems(w)], [6_004, 8 + 5_999, ["inq:old:old"]]); assert.match((await w.hub.overview()).problems[0].reason, /line 3001/);
+});
+test("a busy day: no old rows that night, so the free limit is left for the agents; the next night goes on", async (t) => {
+  const w = await live(t); await w.pass(((20 * HOUR - (Date.now() % (24 * HOUR))) + 24 * HOUR) % (24 * HOUR) - MIN);
+  await w.hubStorage.put("used", { day: new Date(Date.now()).toISOString().slice(0, 10), read: 0, written: 60_001 }); await w.pass(4 * HOUR); assert.equal(saved(w), 0);
+  await w.pass(24 * HOUR); assert.equal(saved(w), 5);
+});
+test("an old case that is saved again waits for the old rows, then: the same = nothing, changed = the old line is corrected, not there = added; never twice", async (t) => {
+  let ids; const w = await live(t, {}, (one) => {
+    ids = { found: one.openCase({ Inquiry: ["TOP P&L"] }, { createdAt: OLD }), changed: one.openCase({ Inquiry: ["KYC"] }, { createdAt: ms("2026-12-27T15:00:40") }), other: one.openCase({ Inquiry: ["Game Tips"], Username: "0123", Brand: "VS" }, { createdAt: ms("2026-12-27T14:05:10") }), late: one.openCase({ Inquiry: ["OTP Failure"] }, { createdAt: ms("2026-12-28T20:00:10"), modifiedAt: FRESH }) };
+  });
+  await say(w, ids.found, "TOP P&L"); await say(w, ids.changed, "Feedback"); await batch(w); await say(w, ids.changed, "Withdrawal limit"); await batch(w);
+  assert.deepEqual([w.inquiryRow()["Total Inquiries"], lines(w).length, (await w.hub.book.status()).held], [6, 5, 3]);
+  await w.oldIn(); await batch(w); await batch(w);
+  const row = w.inquiryRow(); assert.deepEqual([row["Total Inquiries"], row["Withdrawal limit"], row.KYC, row["Internal bonus"], row["OTP failure"], (await w.hub.book.status()).held], [7, 1, undefined, 1, 1, 0]);
+  assert.deepEqual(w.sheet.rows().map((line) => [line[1], line[4], line[6]]), [["month only", "Promotion question", null], ["14:05", "TOP P&L", null], ["14:05", "Game tips", null], ["15:00", "Withdrawal limit", null], ["16:00", "KYC", null], ["20:00", "OTP failure", ids.late]]);
+  await say(w, ids.other, "KYC"); await say(w, ids.found, "KYC"); await batch(w); await script(w, "add"); assert.deepEqual([w.inquiryRow()["Total Inquiries"], w.inquiryRow().KYC, w.inquiryRow("0123", "VS")["Total Inquiries"], lines(w).length], [7, 1, 1, 6]);
+});
+test("old cases where more than one old line fits go to the admin list; 'Fixed by hand' adds nothing", async (t) => {
+  let c; const w = await live(t, {}, (one) => { for (let i = 0; i < 2; i++) one.sheet.old("2026-12-20", "10:00", "VS", "0123", "KYC"); [...one.tables[T.inquiry].values()][1].fields.KYC = 2; [...one.tables[T.inquiry].values()][1].fields["Total Inquiries"] = 3; c = one.openCase({ Inquiry: ["KYC"], Username: "0123", Brand: "VS" }, { createdAt: ms("2026-12-20T10:00:10"), modifiedAt: FRESH }); });
+  await w.oldIn(); await batch(w); assert.deepEqual(await problems(w), ["inq:case:several"]);
+  await w.hub.book.resolve(`inq:case:${c}`, "accept"); await batch(w); assert.deepEqual([await problems(w), w.counted("0123").length, w.inquiryRow("0123", "VS")["Total Inquiries"]], [[], 3, 3]);
+});
+test("the sheet is changed while the old rows come in: a corrected line is taken over; a sorted sheet stops it until it is in order again", async (t) => {
+  const w = await live(t, {}, (one) => { one.openCase({ Inquiry: ["Feedback"] }, { createdAt: FRESH }); }); const tab = w.sheet.tabs[0];
+  await w.pass(((20 * HOUR - (Date.now() % (24 * HOUR))) + 24 * HOUR) % (24 * HOUR)); await w.pass(30_000); assert.equal(saved(w), 5); tab.lines[4][4] = "OTP failure";
+  const [first] = tab.lines.splice(6, 1); tab.lines.splice(3, 0, first); await w.pass(2 * HOUR); assert.equal(w.hub.book.done, false); assert.deepEqual(await problems(w), ["inq:old:old"]); assert.match((await w.hub.book.status()).old.stopped, /Case ID/);
+  tab.lines.splice(3, 1); tab.lines.push(first); await w.oldIn(); assert.deepEqual([saved(w), w.hub.all("SELECT inquiry FROM inquiries WHERE id = 5")[0].inquiry], [5, "OTP failure"]);
+  // The table says KYC for it, the sheet OTP failure: the table keeps its number until the admin decides.
+  assert.deepEqual([await problems(w), w.inquiryRow().KYC, w.inquiryRow()["Total Inquiries"]], [["inq:old:old"], 1, 7]);
+  await say(w, w.openCase(), "Feedback"); await batch(w); assert.deepEqual([w.inquiryRow().KYC, w.inquiryRow().Feedback, w.inquiryRow()["OTP failure"], w.inquiryRow()["Total Inquiries"]], [1, 2, undefined, 8]);
+  await w.hub.book.resolve("inq:old:differs", "accept"); await batch(w); assert.deepEqual([w.inquiryRow().KYC, w.inquiryRow()["OTP failure"], w.inquiryRow()["Total Inquiries"], await problems(w)], [undefined, 1, 8, []]);
+});
+test("the table and the old lines differ for a player without a new inquiry: the table keeps its number, also at the next inquiry", async (t) => {
+  const w = await live(t, {}, (one) => { const { fields } = [...one.tables[T.inquiry].values()][1]; fields["Game tips"] = 4; fields["Total Inquiries"] = 4; });
+  await w.oldIn(); assert.match((await w.hub.overview()).problems[0].reason, /^For 1 players/); await say(w, w.openCase({ Username: "0123", Brand: "VS" }), "KYC"); await batch(w);
+  assert.deepEqual([w.inquiryRow("0123", "VS")["Game tips"], w.inquiryRow("0123", "VS")["Total Inquiries"]], [4, 5]); assert.equal((await script(w, "compare")).match, true);
+});
+test("a player with old lines but no row in the table: the row begins with the new one, and has all when the old ones are in", async (t) => {
+  let lost = 0; const w = await live(t, {}, (one) => { one.player({ fields: { Username: "gone1" } }); one.openCase({ Inquiry: ["Feedback"], Username: "gone1" }, { createdAt: FRESH });
+    one.onLark = ({ table, kind }, run) => { if (table === T.inquiry && kind === "create" && !lost++) { run(); throw new Error("timed out"); } }; return copyAgain(one); });
+  assert.equal(lost, 1); assert.deepEqual([w.inquiryRow("gone1")["Total Inquiries"], w.inquiryRow("gone1").Feedback], [1, 1]);
+  await w.oldIn(); await batch(w); assert.deepEqual([w.inquiryRow("gone1")["Total Inquiries"], w.inquiryRow("gone1").KYC, await problems(w)], [2, 1, []]); assert.equal((await script(w, "compare")).match, true);
+});
+test("a row removed by hand while the old rows come in: made again with everything it had", async (t) => {
+  const w = await live(t, {}, (one) => { one.openCase({ Inquiry: ["Feedback"] }, { createdAt: FRESH }); }); const [id] = [...w.tables[T.inquiry].keys()]; w.tables[T.inquiry].delete(id);
+  await say(w, w.openCase(), "KYC"); await w.pass(20 * MIN); assert.deepEqual([w.inquiryRow()["Total Inquiries"], w.inquiryRow().KYC], [8, 2]); await w.oldIn(); await batch(w); assert.equal(w.inquiryRow()["Total Inquiries"], 8);
+});
+test("a backup copy with other record IDs, or the new month's table with the same cases, never counts twice", async (t) => {
+  const w = await old(t); w.openCase({ Inquiry: ["KYC"] }, { createdAt: FRESH }); w.openCase({ Inquiry: ["Feedback"] }, { createdAt: ms("2026-12-20T10:00:05"), modifiedAt: FRESH });
+  for (const row of [...w.tables[T.ca].values()]) w.row("tblBackup001", row.fields, { createdAt: row.created_time, modifiedAt: row.last_modified_time });
+  const tables = [T.ca, "tblBackup001"], first = await script(w, "add", { tables }); assert.deepEqual([first.added, first.match], [1, true]); await w.oldIn(); await batch(w);
+  const alone = await script(w, "add", { tables: ["tblBackup001"] }); assert.deepEqual([alone.added, alone.result.left.copy.rows], [0, 1]); await batch(w); assert.equal(w.inquiryRow()["Total Inquiries"], 8);
 });
 test("an inquiry changed while the switch was OFF is caught up by --add", async (t) => {
-  const w = await start(t), c = w.openCase(); w.sheet.old("2026-09-01", "month only", "RM", "other", "KYC"); await script(w, "import");
-  await say(w, c, "KYC"); await batch(w); await w.hub.setSwitch({ name: "inquiries", on: false, by: "a" }); await w.pass(MIN); await say(w, c, "Feedback"); await w.pass(MIN);
-  await w.hub.setSwitch({ name: "inquiries", on: true, by: "a" }); assert.equal((await script(w, "add")).totals.edited, 1); await batch(w);
-  assert.deepEqual([w.inquiryRow().KYC, w.inquiryRow().Feedback, lines(w).at(-1)], [undefined, 1, ["Feedback", 1, c]]);
+  const w = await start(t), c = w.openCase(); await w.hub.inquiriesGoLive({ by: "a" }); await say(w, c, "KYC"); await batch(w);
+  await w.hub.setSwitch({ name: "inquiries", on: false, by: "a" }); await w.pass(MIN); w.offset += MIN; await say(w, c, "Feedback"); await w.pass(MIN);
+  const got = await script(w, "add"); assert.deepEqual([got.changed, got.match, w.inquiryRow().KYC, w.inquiryRow().Feedback, lines(w).at(-1)], [1, true, undefined, 1, ["Feedback", 1, c]]);
+});
+test("the alarm was lost (the free daily limit was used up): the next save starts everything again", async (t) => {
+  const w = await start(t); await say(w, w.openCase(), "KYC"); w.hubStorage.alarmAt = null; await w.pass(HOUR); assert.equal(w.inquiryRow(), null);
+  await say(w, w.openCase({}, { createdAt: AT + MIN }), "KYC"); await batch(w); assert.equal(w.inquiryRow().KYC, 2);
+});
+test("the setting may be the whole link of the sheet", async () => {
+  const { inquirySheet } = await import("../profile-server/src/lark-inquiry.js"), asked = [], real = globalThis.fetch;
+  globalThis.fetch = async (url) => { asked.push(String(url)); return new Response(JSON.stringify(String(url).includes("tenant") ? { code: 0, tenant_access_token: "t", expire: 7200 } : { code: 0, data: { sheets: [] } })); };
+  try { for (const LARK_SHEET_INQUIRY_TOKEN of ["https://x.sg.larksuite.com/sheets/shtAbc123?sheet=q", " shtAbc123 "]) await inquirySheet({ LARK_APP_ID: "a", LARK_APP_SECRET: "b", LARK_BASE_APP_TOKEN: "c", LARK_SHEET_INQUIRY_TOKEN }).tabs(); } finally { globalThis.fetch = real; }
+  assert.deepEqual(asked.filter((url) => url.includes("/sheets/")).map((url) => url.split("/spreadsheets/")[1]), ["shtAbc123/metainfo", "shtAbc123/metainfo"]);
 });

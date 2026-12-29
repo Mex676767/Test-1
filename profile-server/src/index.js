@@ -47,7 +47,7 @@ export class ProfileHubObject extends DurableObject {
   link(input) { return this.hub.link(input); }
   // Inquiries: saved cases, the report, and the script's steps. A refusal is an answer here too.
   async inquiries(what, ...input) { try { return await this.hub.book[what](...input); } catch (error) { if (error?.status === 400) return { refused: error.message }; throw error; } }
-  inquiriesGoLive(input) { return this.hub.inquiriesGoLive(input); }
+  async inquiriesGoLive(input) { try { return await this.hub.inquiriesGoLive(input); } catch (error) { if (error?.status === 400) return { refused: error.message }; throw error; } }
   inquiriesAdded(input) { return this.hub.inquiriesAdded(input); }
   inquiryReport(query) { return this.hub.reportOf(query); }
   inquiryDetail(query, how) { return this.hub.detail(query, how); }

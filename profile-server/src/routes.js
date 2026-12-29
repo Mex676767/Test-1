@@ -65,7 +65,7 @@ const routes = {
     return { ...(await hubOf(env).overview()), message: left.problem || "" };
   },
   // The admin page's player table: only from the copy, and only while the read switch is ON.
-  players: (env, query) => hubOf(env).players(query),
+  players: (env, query) => asked(hubOf(env).players(query)),
   refresh: (env) => hubOf(env).refresh(),
   async player(env, { id }) {
     if (!(await hubOf(env).switches()).read) return { off: true };
@@ -93,28 +93,26 @@ const routes = {
   seed: (env, { players }) => each(players, ({ player, claims }) => ledgerOf(env, who(player)).ask("seed", { player: who(player), claims: claims.map((claim) => ({ ...claim, caseId: caseIdOf(claim.caseId) })) })),
   // ---- inquiries: a saved case, the report, and the steps of scripts/inquiry-import.mjs ----
   inquiry: (env, { caseId, createdAt, table, player, was, before, after, at }) => asked(hubOf(env).inquiries("event", { caseId: caseIdOf(caseId), createdAt: Number(createdAt) || 0, table, player, was, before, after, at: Number(at) || Date.now() })),
-  inquiryreport: async (env, { query }) => ({ report: await hubOf(env).inquiryReport(query || {}), options: await hubOf(env).inquiryOptions() }),
-  inquirydetail: async (env, { query, group, page }) => ({ detail: await hubOf(env).inquiryDetail(query || {}, { group: [].concat(group ?? []).slice(0, 2), page }) }),
+  inquiryreport: async (env, { query }) => ({ report: await asked(hubOf(env).inquiryReport(query || {})), options: await hubOf(env).inquiryOptions() }),
+  inquirydetail: async (env, { query, group, page }) => ({ detail: await asked(hubOf(env).inquiryDetail(query || {}, { group: [].concat(group ?? []).slice(0, 2), page })) }),
   // The download is what the page shows. Who took it is written down first.
   async inquirydownload(env, { query, group, page, by, via }) {
     await hubOf(env).note({ what: "download", ...person({ by, via }) });
-    return { report: await hubOf(env).inquiryReport(query || {}), ...(group ? { detail: await hubOf(env).inquiryDetail(query || {}, { group: [].concat(group).slice(0, 2), page }) } : {}) };
+    return { report: await asked(hubOf(env).inquiryReport(query || {})), ...(group ? { detail: await asked(hubOf(env).inquiryDetail(query || {}, { group: [].concat(group).slice(0, 2), page })) } : {}) };
   },
   inquirytabs: async (env) => ({ tabs: await asked(hubOf(env).inquiries("tabs")) }),
-  inquiryimport: (env, { tab, from, to }) => { if (!(from >= 1 && to >= from && to - from < 5_000)) throw bad("At most 5,000 lines at a time."); return asked(hubOf(env).inquiries("importLines", { tab: String(tab || ""), from, to })); },
-  inquiryimported: (env) => asked(hubOf(env).inquiries("imported")),
+  inquirysetup: (env) => asked(hubOf(env).inquiries("setup")),
+  inquirylines: (env, { tab, from, to }) => { if (!(from >= 1 && to >= from && to - from < 5_000)) throw bad("At most 5,000 lines at a time."); return asked(hubOf(env).inquiries("lines", { tab: String(tab || ""), from, to })); },
   inquirycompare: (env, { pageToken }) => asked(hubOf(env).inquiries("comparePage", { pageToken: String(pageToken || "") })),
   inquirycases: (env, { players, mode }) => {
-    if (!["check", "mark", "add"].includes(mode) || !Array.isArray(players) || players.length > 50) throw bad("At most 50 players at a time.");
+    if (!["check", "add"].includes(mode) || !Array.isArray(players) || players.length > 50) throw bad("At most 50 players at a time.");
     return asked(hubOf(env).inquiries("cases", { mode, players: players.map(({ player, cases }) => ({ player, cases: cases.map((item) => ({ ...item, caseId: caseIdOf(item.caseId) })) })) }));
   },
-  inquirynameless: (env, { brand, caseIds }) => asked(hubOf(env).inquiries("nameless", { brand: String(brand || "").slice(0, 20), caseIds: [].concat(caseIds || []).map(caseIdOf) })),
   inquirystatus: (env) => asked(hubOf(env).inquiries("status")),
-  inquirytestrow: (env) => asked(hubOf(env).inquiries("testRow")),
-  inquirygolive: (env, { by, via }) => hubOf(env).inquiriesGoLive(person({ by, via })),
+  inquirygolive: (env, { by, via }) => asked(hubOf(env).inquiriesGoLive(person({ by, via }))),
   inquiryadded: (env, { epoch }) => hubOf(env).inquiriesAdded({ epoch }),
   toppedup: (env, { epoch }) => hubOf(env).toppedUp({ epoch }),
-  // Only this one and `inquirygolive` turn anything ON: the last request of --save-old and of --mark-old. None turns it OFF.
+  // Only this one and `inquirygolive` turn anything ON: the last request of --save-old, and the first of the inquiry script's --add. None turns it OFF.
   golive: (env, { claims, by, via }) => hubOf(env).goLive({ claims: Number(claims) || 0, ...person({ by, via }) }),
   topup: (env, { players }) => each(players, ({ player, reports }) => ledgerOf(env, who(player)).ask("events", { player: who(player), reports: reports.map((report) => ({ ...report, caseId: caseIdOf(report.caseId), topup: true })) })),
 };
