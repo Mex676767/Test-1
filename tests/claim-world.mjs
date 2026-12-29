@@ -3,8 +3,8 @@ import { DatabaseSync } from "node:sqlite";
 import { initEnv, resetTokenCache } from "../functions/_lib/lark.js";
 import { handler as claimHandler } from "../functions/claim-log.js";
 import { handler as exportHandler, resetExportCache } from "../functions/qa-export.js";
-import { ClaimBook } from "../claim-server/src/book.js";
-import { claimBase, claimSheet, COLUMNS } from "../claim-server/src/lark-claims.js";
+import { ClaimBookWithOld } from "../claim-server/src/old-claims.js";
+import { claimBase, claimSheet, COLUMNS, OLD_COLUMNS } from "../claim-server/src/lark-claims.js";
 import { answer, handleRequest } from "../claim-server/src/routes.js";
 import { claimLog } from "../scripts/claim-log.mjs";
 
@@ -72,7 +72,7 @@ class Sheet {
 
 export function world(t, { tabRows, atlColumn = true } = {}) {
   const realNow = Date.now, realFetch = globalThis.fetch, warn = console.warn, error = console.error;
-  const w = { now: NOW, base: new Map(), cases: new Map(), sheet: new Sheet(), kv: new Kv(), baseCalls: [], down: {}, onBase: null, log: [] };
+  const w = { now: NOW, base: new Map(), cases: new Map(), sheet: new Sheet(), kv: new Kv(), baseCalls: [], down: {}, onBase: null, log: [], monthly: new Map() };
   Date.now = () => w.now;
   console.warn = console.error = () => {};
   t.after(() => { Date.now = realNow; globalThis.fetch = realFetch; Object.assign(console, { warn, error }); resetExportCache(); });
@@ -82,10 +82,17 @@ export function world(t, { tabRows, atlColumn = true } = {}) {
   w.old = (over = {}, options) => w.row({ "Chat ID": `CHAT${ids}`, "Thread ID": `TH${ids}`, "LiveChat Account": "lc1", "Agent Name": "Amy", Brand: "RM", Program: "ltvTest", Inquiry: "LTV", Amount: 18, "Claim Time": w.now - (5000 - ids) * 60_000, "CA Record ID": `recCase${ids}`, ...over }, options);
   const word = (value) => (value === null || value === undefined ? "" : String(value));
   const baseTable = (url, method, body) => {
-    const { pathname, searchParams } = new URL(url), [, table, rest] = pathname.match(/tables\/([^/]+)\/(.*)$/), rows = table === LOG ? w.base : w.cases;
+    const { pathname, searchParams } = new URL(url), [, table, rest] = pathname.match(/tables\/([^/]+)\/(.*)$/), rows = table === LOG ? w.base : w.monthly.get(table)?.rows || w.cases;
     const kind = rest === "fields" ? "fields" : rest.endsWith("search") ? "search" : method === "POST" ? "create" : method;
     w.baseCalls.push({ table, kind, body });
     if (table === LOG && !["fields", "search", "create"].includes(kind)) throw new Error(`the claim table may never see ${kind}`);
+    const month = w.monthly.get(table);
+    if (month) {
+      if (!month.code && !(kind === "fields" || kind === "search")) throw new Error(`a monthly table may never see ${kind}`);
+      if (month.code) return json({ code: month.code, msg: "secret text of Lark" });
+      if (kind === "fields") return json({ code: 0, data: { items: month.columns.map((name) => ({ field_name: name, type: 1 })) } });
+      if (body.field_names?.some((name) => !month.columns.includes(name))) return json({ code: 1254045, msg: "FieldNameNotFound" });
+    }
     const run = () => {
       if (kind === "fields") return json({ code: 0, data: { items: table === LOG ? COLUMNS.filter((name) => atlColumn || name !== "ATL Approved By").map((name) => ({ field_name: name, type: 1 })) : ["Username", "Brand", "Agent Name", "Inquiry", "Status", "Released amount", "Chat ID", "Thread ID", "LiveChat Account"].map((name) => ({ field_name: name, type: 1 })).concat({ field_name: "Created Time", type: 1001 }) } });
       if (kind === "search") {
@@ -116,7 +123,7 @@ export function world(t, { tabRows, atlColumn = true } = {}) {
   w.workerEnv = { ...larkKeys, LARK_TABLE_CUSTOMER_APPROACHING: CASES, CLAIM_LOG_SECRET: SECRET, LARK_SHEET_CLAIM_LOG: "https://x.larksuite.com/sheets/shtTest01?sheet=first1" };
   resetTokenCache(); initEnv(w.env); resetExportCache();
   const storage = w.storage = new Storage();
-  w.restart = () => { w.book = new ClaimBook({ storage, base: claimBase(w.workerEnv), sheet: claimSheet(w.workerEnv), ...(tabRows ? { tabRows } : {}) }); };
+  w.restart = () => { w.book = new ClaimBookWithOld({ storage, base: claimBase(w.workerEnv), sheet: claimSheet(w.workerEnv), oldSheet: claimSheet(w.workerEnv, OLD_COLUMNS), ...(tabRows ? { tabRows } : {}) }); };
   w.restart();
   w.workerEnv.CLAIM_LOG = { idFromName: (name) => name, get: () => ({ ask: async (what, input) => structuredClone(await answer(w.book, what, input)) }) };
   globalThis.fetch = async (url, options = {}) => {

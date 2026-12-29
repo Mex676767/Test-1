@@ -1,0 +1,113 @@
+// The old claims: July to December 2026, from the monthly tables, before the Bonus Claim Log. History only. They have their own
+// SQL table and their own tab in the Lark Sheet; undos, QA export, Player Profile and the claim log's check never see them.
+// scripts/old-claims.mjs reads the monthly tables and sends the rows here. A row that is already here is never changed.
+import { ClaimBook, bad, cell, differences, isEmpty, lineOfCells, cellsOf, cents, marks, parts, TAB_CELLS } from "./book.js";
+import { COLUMNS, OLD_COLUMNS, READ_ROWS } from "./lark-claims.js";
+
+export const OLD_TAB = "Old Claims 1"; // the owner's own tab, like Claim Log 1
+const MORE = ["username", "source", "note"];
+const TEXTS = ["chat", "thread", "account", "agent", "brand", "program", "inquiry", "atl", ...MORE];
+const FIELDS = ["case_id", "chat", "thread", "account", "agent", "brand", "program", "inquiry", "amount", "at", "atl", ...MORE];
+const ID_COLUMN = "J"; // CA Record ID
+const SAVE_ROWS = 250, SHEET_ROWS = 500, LIST_ROWS = 1_000;
+
+const oldCells = (row) => [...cellsOf(row), ...MORE.map((name) => row[name])];
+const oldOfCells = (cells) => ({ ...lineOfCells(cells), ...Object.fromEntries(MORE.map((name, i) => [name, cell(cells[COLUMNS.length + i])])) });
+const oldDifferences = (a, b) => [...differences(a, b), ...MORE.filter((name) => a[name] !== b[name]).map((name) => OLD_COLUMNS[COLUMNS.length + MORE.indexOf(name)])];
+
+function checked(row) {
+  const ok = row && typeof row === "object" && /^rec[A-Za-z0-9]{5,40}$/.test(row.case_id) && TEXTS.every((name) => typeof row[name] === "string" && row[name] === row[name].trim())
+    && (row.amount === null || (Number.isFinite(row.amount) && row.amount > 0)) && Number.isSafeInteger(row.at) && row.at >= 0 && row.source;
+  if (!ok) throw bad("A row is not complete.");
+  return row;
+}
+
+export class ClaimBookWithOld extends ClaimBook {
+  constructor({ oldSheet, ...rest }) {
+    super(rest);
+    this.oldSheet = oldSheet;
+    // No other index: each one costs a write for every row, and the free plan has 100,000 a day.
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS old_claims (case_id TEXT PRIMARY KEY, chat TEXT NOT NULL, thread TEXT NOT NULL, account TEXT NOT NULL,
+      agent TEXT NOT NULL, brand TEXT NOT NULL, program TEXT NOT NULL, inquiry TEXT NOT NULL, amount REAL, at INTEGER NOT NULL, atl TEXT NOT NULL,
+      username TEXT NOT NULL, source TEXT NOT NULL, note TEXT NOT NULL) WITHOUT ROWID`);
+  }
+  oldRows(ids) { return new Map(parts(ids, 90).flatMap((some) => this.all(`SELECT * FROM old_claims WHERE case_id IN (${marks(some)})`, ...some)).map((row) => [row.case_id, row])); }
+
+  async oldsetup() {
+    try { await this.inTurn(async () => this.lookAtOldTab(await this.oldTab())); return { sheet: "ok" }; } catch (error) { return { sheet: String(error?.message || error).slice(0, 200) }; }
+  }
+  // Takes up to 250 rows. A case that has a line in the claim log is not taken.
+  async oldsave({ rows }) {
+    if (!Array.isArray(rows) || rows.length > SAVE_ROWS) throw bad("Too many rows.");
+    if (!(await this.state()).copied) throw bad("The Bonus Claim Log was not copied yet (claim-log.mjs --start). Without it, a claim could be here twice.");
+    const ids = rows.map((row) => checked(row).case_id), known = this.oldRows(ids);
+    const logged = new Set(parts(ids, 90).flatMap((some) => this.all(`SELECT DISTINCT case_id FROM lines WHERE case_id IN (${marks(some)})`, ...some)).map((row) => row.case_id));
+    let added = 0;
+    for (const row of rows) {
+      if (known.has(row.case_id) || logged.has(row.case_id)) continue;
+      this.sql.exec(`INSERT OR IGNORE INTO old_claims (${FIELDS.join(", ")}) VALUES (${marks(FIELDS)})`, ...FIELDS.map((name) => row[name]));
+      added += 1;
+    }
+    return { added, known: known.size, logged: ids.filter((id) => logged.has(id) && !known.has(id)) };
+  }
+  async oldlist({ after }) {
+    const rows = this.all("SELECT case_id, source, amount, at FROM old_claims WHERE case_id > ? ORDER BY case_id LIMIT ?", String(after || ""), LIST_ROWS);
+    return { next: rows.length === LIST_ROWS ? rows.at(-1).case_id : "", rows: rows.map((row) => ({ id: row.case_id, source: row.source, cents: row.amount === null ? null : cents(row.amount), at: row.at })) };
+  }
+
+  // ---- the sheet ----
+  async oldTab() {
+    const tab = (await this.oldSheet.tabs()).find((one) => one.title.trim() === OLD_TAB);
+    if (!tab) throw bad(`The sheet has no tab with the name "${OLD_TAB}". Nothing was written.`);
+    if (tab.columns < OLD_COLUMNS.length) throw bad(`The tab "${OLD_TAB}" needs ${OLD_COLUMNS.length} columns, it has ${tab.columns}. Nothing was written.`);
+    return tab;
+  }
+  // Only an empty tab, or one with our headers. -> are the headers there?
+  async lookAtOldTab(tab) {
+    const [header, ...lines] = await this.oldSheet.read(tab.id, 1, Math.min(tab.rows, 200));
+    if (isEmpty(header) && lines.every(isEmpty)) return false;
+    if (OLD_COLUMNS.some((name, i) => cell(header[i]) !== name)) throw bad(`The tab "${OLD_TAB}" is not empty and its first row is not the ${OLD_COLUMNS.length} headers. Nothing was written.`);
+    return true;
+  }
+  // Writes up to 500 rows, in the order they are asked for. The sheet itself says what is already there, also when somebody
+  // sorted it, or when the answer to an earlier try was lost.
+  oldsheet({ ids }) {
+    return this.inTurn(async () => {
+      if (!Array.isArray(ids) || ids.length > SHEET_ROWS) throw bad("Too many rows.");
+      let tab = await this.oldTab();
+      if (!(await this.lookAtOldTab(tab))) await this.oldSheet.write(tab.id, 1, [OLD_COLUMNS]);
+      const there = new Set();
+      let last = 1;
+      for (let from = 2; from <= tab.rows; from += READ_ROWS) {
+        (await this.oldSheet.column(tab.id, ID_COLUMN, from, Math.min(tab.rows, from + READ_ROWS - 1))).forEach((value, i) => { if (cell(value)) { there.add(cell(value)); last = from + i; } });
+      }
+      const known = this.oldRows(ids), rows = [...new Set(ids)].filter((id) => known.has(id) && !there.has(id)).map((id) => known.get(id));
+      if (!rows.length) return { written: 0 };
+      // Lines that somebody filled in by hand are never written over.
+      let from = last + 1;
+      for (;;) {
+        const to = Math.min(tab.rows, from + rows.length - 1);
+        const used = to >= from ? (await this.oldSheet.read(tab.id, from, to)).findLastIndex((line) => !isEmpty(line)) : -1;
+        if (used < 0) break;
+        from += used + 1;
+      }
+      const size = from + rows.length - 1;
+      if (size > tab.rows) {
+        if (size * tab.columns > TAB_CELLS) throw bad(`The tab "${OLD_TAB}" is full.`);
+        await this.oldSheet.addRows(tab.id, size - tab.rows);
+      }
+      await this.oldSheet.format(tab.id, from, size); // first: a username that starts with 0 has to stay text
+      await this.oldSheet.write(tab.id, from, rows.map(oldCells));
+      return { written: rows.length };
+    });
+  }
+  // For the check: numbers, record IDs and column names, never a player.
+  oldcompare({ from = 2 }) {
+    return this.inTurn(async () => {
+      const tab = await this.oldTab(), to = Math.min(tab.rows, from + SHEET_ROWS - 1);
+      const lines = (to >= from ? await this.oldSheet.read(tab.id, from, to) : []).map((cells, i) => ({ cells, line: from + i })).filter(({ cells }) => !isEmpty(cells)).map(({ cells, line }) => ({ line, row: oldOfCells(cells) }));
+      const known = this.oldRows([...new Set(lines.map(({ row }) => row.case_id))]);
+      return { next: to < tab.rows ? to + 1 : 0, rows: lines.map(({ line, row }) => ({ line, id: row.case_id, source: row.source, cents: row.amount === null ? null : cents(row.amount), differs: known.has(row.case_id) ? oldDifferences(known.get(row.case_id), row) : null })) };
+    });
+  }
+}

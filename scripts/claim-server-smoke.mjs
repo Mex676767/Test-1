@@ -45,5 +45,9 @@ try {
   await check(list.rows?.length === 2 && list.rows[0].cents === 1800 && list.rows[1].cents === -1800 && list.next === 0 && logged.rows?.[0].amount === 18, `list: ${JSON.stringify([list, logged])}`);
   const setup = await post("setup");
   await check(setup.ok && setup.base !== "ok" && setup.sheet !== "ok", `setup: ${JSON.stringify(setup)}`);
+  // The old claims have their own table. Not before the claim log was copied; a wrong row is refused; the sheet is not set here.
+  const old = { case_id: "recSmokeOld1", chat: "", thread: "", account: "", agent: "Smoke", brand: "RM", program: "", inquiry: "LTV", amount: null, at: 0, atl: "", username: "0123", source: "July", note: "no amount" };
+  const early = await post("oldsave", { rows: [old] }), none = await post("oldlist"), tab = await post("oldsetup");
+  await check(early.status === 400 && /not copied/.test(early.error) && none.ok && none.rows.length === 0 && tab.ok && tab.sheet !== "ok", `old claims: ${JSON.stringify([early, none, tab])}`);
   await finish(0, "claim server smoke ok: secret, one line for one claim, an undo, and lines that wait for Lark in the real runtime");
 } catch (error) { await finish(1, error.stack || error.message); }

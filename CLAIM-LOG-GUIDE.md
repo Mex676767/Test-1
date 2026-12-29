@@ -97,5 +97,49 @@ node "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\claim-log\
 ```
 It does the check first and asks for YES. To go back, use `--start-base`. The lines the Base table missed are then written too.
 
+## Old claims (July to December 2026)
+History only, from the 6 monthly tables. They get their own table in the database and the tab `Old Claims 1` in the same Lark Sheet file. The Bonus Claim Log, its check, QA export, Player Profile, P&L and all Base tables stay as they are.
+
+### A. Test: can the tables be read?
+Set the three Lark keys in this window. They stay hidden, and are gone when you close the window:
+```powershell
+$env:LARK_APP_ID = (New-Object System.Net.NetworkCredential("", (Read-Host "LARK_APP_ID" -AsSecureString))).Password
+```
+```powershell
+$env:LARK_APP_SECRET = (New-Object System.Net.NetworkCredential("", (Read-Host "LARK_APP_SECRET" -AsSecureString))).Password
+```
+The base token has 27 characters:
+```powershell
+$env:LARK_BASE_APP_TOKEN = (New-Object System.Net.NetworkCredential("", (Read-Host "LARK_BASE_APP_TOKEN" -AsSecureString))).Password
+```
+```powershell
+node "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\old-claims\scripts\old-claims.mjs" --test
+```
+**You should see:** six lines with `OK`. An error shows the Lark error code. Send it to Claude.
+
+### B. Dry run
+It needs `CLAIM_LOG_URL` and `CLAIM_LOG_SECRET` in the same window (step 5). It reads all six tables, so do it at a quiet time. It writes nothing:
+```powershell
+node "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\old-claims\scripts\old-claims.mjs"
+```
+**You should see:** the numbers of each month next to the expected ones, and `OK` or `DIFFERENT`. Send this text to Claude. There is no key and no player in it.
+
+### C. Import
+Only after your OK. First deploy the Worker again, because the import is new in it:
+```powershell
+npx.cmd wrangler deploy --cwd "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\old-claims\claim-server"
+```
+Do the dry run again if the last one is older than 60 minutes. Then:
+```powershell
+node "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\old-claims\scripts\old-claims.mjs" --import
+```
+It shows the numbers again and asks for YES.
+**You should see:** `ALL THREE MATCH.` Run it again if it stopped halfway. It adds only what is missing.
+
+Compare the tables, the database and the sheet at any time. This writes nothing:
+```powershell
+node "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\old-claims\scripts\old-claims.mjs" --check
+```
+
 ## If something goes wrong
 Remove `CLAIM_LOG_URL` from test-1 and deploy again. The site then writes to the Base table by itself, as before. Lines that were saved meanwhile stay in the database, and lines from the Base table still go into it.
