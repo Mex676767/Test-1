@@ -223,6 +223,8 @@ Code: `functions/_lib/ticket-timeline.js`. GET calls only, with the server's rea
 
 ## Retention and recovery
 
+**Changed 29 December 2026 (user decision): the Bonus Claim Log is kept for good.** The cleanup no longer reads or deletes any of its rows; what is said about claims below is history. Everything else stays at 90 days.
+
 **Changed 19 December 2026 (user decision): retention is 90 days, not 45, and deletion is automatic.** `RETENTION_DAYS` in `functions/_lib/case-context.js` is the one setting (the Blast audit log and the widget's local cache use the same 90 days). `.github/workflows/retention-cleanup.yml` runs `node scripts/qa-maintenance.mjs --apply` every day at 04:00 Malaysia time (20:00 UTC) against the production site, for all five scopes: Customer Approaching rows, Bonus Claim Log rows, KV logs, Blast audit entries and ticket images. Deletion cannot be undone.
 
 - Setup: add the repository secret `SCAN_KEY` in GitHub (Settings > Secrets and variables > Actions), with the same value as the Pages variable `SCAN_KEY`. Without it every run fails and deletes nothing.

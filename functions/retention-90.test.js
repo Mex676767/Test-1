@@ -52,7 +52,7 @@ function fakeLark(t, tables) {
 }
 const run = async (env, body) => { const r = await retention({ env, headers: { 'x-scan-key': 'fake-admin' }, httpMethod: 'POST', body: JSON.stringify(body) }); return JSON.parse(r.body); };
 
-test('cleanup deletes only rows older than 90 days, from both Lark tables, and a preview deletes nothing', async t => {
+test('cleanup deletes only cases older than 90 days, never a row of the Bonus Claim Log, and a preview deletes nothing', async t => {
   const now = Date.now();
   const row = (id, days, fields = {}) => ({ record_id: id, created_time: now - days * DAY, fields });
   const h = fakeLark(t, {
@@ -60,11 +60,11 @@ test('cleanup deletes only rows older than 90 days, from both Lark tables, and a
     claims: [row('claim89', 89, { 'CA Record ID': 'case60' }), row('claim91', 91, { 'CA Record ID': 'case91', 'ATL Approved By': 'Siti' })],
   });
   const preview = await run(h.env, { scopes: ['cases', 'claims'] });
-  assert.deepEqual([preview.ok, preview.dryRun, preview.retentionDays, preview.eligible.cases, preview.eligible.claims], [true, true, 90, 2, 1]);
+  assert.deepEqual([preview.ok, preview.dryRun, preview.retentionDays, preview.eligible.cases, preview.eligible.claims], [true, true, 90, 2, 0]);
   assert.deepEqual(h.deleted, [], 'a preview deletes nothing');
   const applied = await run(h.env, { apply: true, scopes: ['cases', 'claims'] });
-  assert.deepEqual([applied.dryRun, applied.deleted.cases, applied.deleted.claims], [false, 2, 1]);
-  assert.deepEqual(h.deleted, ['cases:case91', 'cases:case200', 'claims:claim91']);
+  assert.deepEqual([applied.dryRun, applied.deleted.cases, applied.deleted.claims], [false, 2, 0]);
+  assert.deepEqual(h.deleted, ['cases:case91', 'cases:case200']);
 });
 
 test('the scheduled workflow: daily at 04:00 Malaysia time it deletes, a manual run previews unless apply is ticked, and the key is a secret', () => {
@@ -79,8 +79,8 @@ test('the scheduled workflow: daily at 04:00 Malaysia time it deletes, a manual 
   assert.match(workflow, /concurrency:\n\s+group: retention-cleanup\n\s+cancel-in-progress: false/);
 });
 
-test('the scheduled run asks for all five scopes', () => {
-  assert.match(read('../scripts/qa-maintenance.mjs'), /let scopes = \['cases', 'claims', 'logs', 'blast', 'images'\];/);
+test('the scheduled run asks for every scope but the Bonus Claim Log', () => {
+  assert.match(read('../scripts/qa-maintenance.mjs'), /let scopes = \['cases', 'logs', 'blast', 'images'\];/);
 });
 
 test('a preview reads the largest pages (it only counts); applying keeps each request small', async t => {
@@ -106,11 +106,11 @@ test('a preview reads the largest pages (it only counts); applying keeps each re
     return seen;
   };
   const preview = await sizes(false);
-  assert.deepEqual(preview.lark, [500, 500]);
+  assert.deepEqual(preview.lark, [500]);
   assert.deepEqual(preview.kv, { 't:': 1000, 'claim:': 1000, 'blast-audit:': 1000, 'qa-ticket-link:': 1000, 'qa-claim-warning:': 1000, 'qa-claim-pending:': 1000 });
   assert.equal(preview.images, 1000);
   const applied = await sizes(true);
-  assert.deepEqual(applied.lark, [100, 100]);
+  assert.deepEqual(applied.lark, [100]);
   assert.deepEqual(applied.kv, { 't:': 500, 'claim:': 500, 'blast-audit:': 500, 'qa-ticket-link:': 100, 'qa-claim-warning:': 500, 'qa-claim-pending:': 100 });
   assert.equal(applied.images, 100);
 });

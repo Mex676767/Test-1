@@ -1,0 +1,20 @@
+{
+	// Bonus Claim Log: every claim and undo in one database, with a copy in a Lark Sheet. Deploy: npx wrangler deploy (from this folder).
+	// Secrets, never written here (npx wrangler secret put <NAME>): CLAIM_LOG_SECRET, LARK_APP_ID, LARK_APP_SECRET, LARK_BASE_APP_TOKEN,
+	// LARK_TABLE_BONUS_CLAIM_LOG (the old Base table), LARK_SHEET_CLAIM_LOG (the link of the Lark Sheet, or its token).
+	"name": "rtn-claim-log",
+	"main": "src/index.js",
+	"compatibility_date": "2026-10-01",
+	"compatibility_flags": ["nodejs_compat"],
+	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["ClaimLogObject"] }],
+	"durable_objects": {
+		"bindings": [
+			{ "name": "CLAIM_LOG", "class_name": "ClaimLogObject" },
+			// The shared Lark queue (claude-lookup-review/worker-v2-deploy), so these calls wait their turn with all the others.
+			{ "name": "LARK_SEARCH_QUEUE", "class_name": "MyDurableObject", "script_name": "rtn-lark-rate-queue" }
+		]
+	},
+	// If the site has LARK_QUEUE_NAME or LARK_QUEUE_LOCATION_HINT, set the same values here.
+	"vars": { "LARK_QUEUE_PROTOCOL": "v2" },
+	"observability": { "enabled": true }
+}

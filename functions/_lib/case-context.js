@@ -4,7 +4,7 @@ import { isTrainingWrite, isTrainingRecord } from './training.js';
 import { stableToken } from './idempotency.js';
 
 export const CONTEXT_FIELDS = ['Chat ID', 'Thread ID', 'LiveChat Account', 'Player Tier at Lookup', 'VIP Status', 'Customer Gave ID', 'Ticket ID'];
-// How long app records are kept, counted from creation: Customer Approaching rows, Bonus Claim Log rows, the KV logs,
+// How long app records are kept, counted from creation: Customer Approaching rows, the KV logs,
 // Blast audit entries and ticket images. The daily cleanup (.github/workflows/retention-cleanup.yml) deletes older ones.
 export const RETENTION_DAYS = 90;
 export const RETENTION_MS = RETENTION_DAYS * 86400000;

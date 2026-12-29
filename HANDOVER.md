@@ -221,6 +221,26 @@ Worker **rtn-player-profile** (`profile-server/`): one Durable Object per player
 
 **Limits:** claims changed by hand in Lark are not seen until a top-up run. It follows added, edited and unticked claims, never a deleted row. A top-up lists claims nobody touched for 110 days and the Worker no longer knows, instead of adding them. A row the Google script adds in the same second as the app is found a minute later and listed.
 
+## 15. Bonus Claim Log
+
+Worker **rtn-claim-log** (`claim-server/`), one Durable Object with SQL. **It is the main record of every claim and undo**; a line is never changed or deleted. Copies: a Lark Sheet, and the old Base table while the test period lasts. Go-live, stop and rollback: `CLAIM-LOG-GUIDE.md`.
+
+**Settings.** Worker secrets: `CLAIM_LOG_SECRET`, `LARK_APP_ID`, `LARK_APP_SECRET`, `LARK_BASE_APP_TOKEN`, `LARK_TABLE_BONUS_CLAIM_LOG`, `LARK_SHEET_CLAIM_LOG` (the sheet's link). Site: `CLAIM_LOG_URL`, `CLAIM_LOG_SECRET`. A site without them works on the Base table exactly as before (compared with the old code call by call, 29/12/2026). The owner looks after test-1 only; live-chat-widget.96ghq.com has its own owner.
+
+**One line for one event.** Key: account, chat, thread, program and the widget's claim time. Rows of the Base table are also known by their record ID; two rows there with the same key stay two lines.
+
+**When something is down.** The site asks the Worker twice, then keeps the line in KV (`claim-out:`, 90 days) and sends it with the next claim; without KV it writes a claim to the Base table (never an undo: that amount is worked out in the Worker only); without that the widget keeps the report in the browser (`rc-claim-reports`) and sends it every minute. The Worker keeps what the sheet or the Base table could not take and tries again every minute. A place in the sheet is given out before it is written, and looked at before it is written again.
+
+**An undo** is worked out in the Worker from all lines of that agent and case up to the moment of the undo, after reading the case in the Base table (for lines of a site without the settings). It waits up to about half an hour for the Base table, then goes by the database alone. A claim that arrives after its own undo makes the undo look again, and an undo that arrives late never takes back more than what stayed open since.
+
+**Lines of another site** are read from the Base table every 5 minutes (claims of the last two days), and once a day after 04:00 from the whole table.
+
+**Readers.** `/qa-export` reads the database after `scripts/claim-log.mjs --start` matched and was confirmed; the Base table until then. A line saved here first has the ID `clm<number>`, an old one keeps its record ID. `profile-server` and `scripts/profile-topup.mjs` still read the Base table (owner: until he approves). The Worker's `log` request already gives them the same page.
+
+**The sheet** is one file for both logs: the tabs `Inquiry Log <n>` belong to Player Inquiry (Part 2), `Claim Log <n>` to this Worker, and neither touches the other's. `Claim Log 1` is the owner's own tab: it must be there, and empty or with the 11 headers; otherwise nothing is made or written. Its extra columns are left alone.
+
+**Limits.** Lark allows 2,000,000 cells in one tab, empty ones too: about 99,500 lines in `Claim Log 1` when it has 20 columns, 180,909 in the tabs the app makes later (11 columns). The next tab is made by itself. Free plan: the copy of 2,160 rows was measured at about 19,500 database writes, one claim at 13, of 100,000 a day. The daily cleanup no longer touches the claim log.
+
 ## 11. Greeting server (Auto FRT)
 
 Worker **rtn-auto-greet** (`greet-server/`), one Durable Object per LiveChat account. Off until the settings in step 4 exist.
