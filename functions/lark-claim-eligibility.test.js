@@ -13,7 +13,7 @@ test('unknown source names never read or write a bonus table', async t => {
 });
 
 for (const source of ['telegram28', 'redeemCode', 'specialReload', 'christmas']) {
-  test(`${source}: reread current status/expiry before writing, with no writes on rejection`, async t => {
+  test(`${source}: reread current status and inspection date before writing, with no writes on rejection`, async t => {
     const original = globalThis.fetch;
     t.after(() => { globalThis.fetch = original; });
     initEnv({ LARK_APP_ID: `claim-fake-${source}`, LARK_APP_SECRET: 'fake', LARK_BASE_APP_TOKEN: 'fake',
@@ -30,7 +30,6 @@ for (const source of ['telegram28', 'redeemCode', 'specialReload', 'christmas'])
     };
     const call = (extra = {}) => handler({ body: JSON.stringify({ source, recordId: 'fake-record', ...extra }) });
     for (const invalid of [
-      { Status: 'Eligible', Expired: 1 }, { Status: 'Pass', Expired: 'bad-date' },
       { Status: 'Pass - Failed' }, { Status: 'Fail' }, { Status: 'Claimed' },
       { Status: 'Expired' }, { Status: 'Not eligible' }, {},
       { Status: 'Eligible', 'Time of Inspection': Date.now() + 86400000 },
@@ -42,19 +41,13 @@ for (const source of ['telegram28', 'redeemCode', 'specialReload', 'christmas'])
     }
     for (const [row, reason] of [
       [{ Status: 'Claimed' }, /already claimed/], [{ Status: 'Fail' }, /status in Lark is now "Fail"/], [{}, /now blank/],
-      [{ Status: 'Pass', Expired: Date.parse('2026-01-02T15:30:00+08:00') }, /expired on 2026-01-02 15:30/],
-      [{ Status: 'Pass', Expired: 'bad-date' }, /date in Lark is not valid/],
+      [{ Status: 'Pass', 'Time of Inspection': Date.now() + 86400000 }, /inspection date in Lark is still in the future/],
     ]) {
       fields = row;
       assert.match(JSON.parse((await call()).body).error, reason);
     }
-    fields = { Status: 'Pass', 'Expired date': 1 };
-    assert.match(JSON.parse((await call()).body).error, /could not be read \(Lark sent 1\)/);
-    const dayCount = (ms) => (ms + 8 * 3600000) / 86400000 + 25569;
-    fields = { Status: 'Pass', 'Expired date': dayCount(Date.now() - 3600000) }; calls.length = 0;
-    assert.match(JSON.parse((await call()).body).error, /This bonus expired on 20/);
-    assert.deepEqual(calls, ['GET'], 'a really expired bonus is still refused');
-    for (const expiry of [undefined, Date.now() + 86400000, dayCount(Date.now() + 3600000)]) {
+    // The expiry date never blocks a claim: none, ahead, passed or unreadable.
+    for (const expiry of [undefined, Date.now() + 86400000, Date.now() - 86400000, 'bad-date']) {
       fields = { Status: source === 'redeemCode' || source === 'christmas' ? 'SUNNY-88' : 'Eligible', Expired: expiry };
       calls.length = 0;
       assert.equal(JSON.parse((await call()).body).ok, true);
@@ -64,7 +57,7 @@ for (const source of ['telegram28', 'redeemCode', 'specialReload', 'christmas'])
     fields = { Status: 'Claimed' }; calls.length = 0;
     assert.equal(JSON.parse((await call({ reclaim: true })).body).ok, true);
     assert.deepEqual(calls, ['GET', 'PUT']);
-    for (const invalid of [{ Status: 'Claimed', Expired: 1 }, { Status: 'Failed' }, { Status: 'Expired' }]) {
+    for (const invalid of [{ Status: 'Failed' }, { Status: 'Expired' }]) {
       fields = invalid; calls.length = 0;
       assert.equal((await call({ reclaim: true })).statusCode, 409, JSON.stringify(invalid));
       assert.deepEqual(calls, ['GET']);
