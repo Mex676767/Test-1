@@ -2,7 +2,7 @@
 
 New claims and undos go to a database and to a Lark Sheet. The old Base table is still written to until you stop it. No row of the Base table is ever changed or deleted.
 
-You do not need to switch any branch. Every command has the full folder in it. Run them in PowerShell, one at a time, at a quiet time.
+You do not need to switch any branch. Every command has the full folder in it. Run them in PowerShell, one at a time, at a quiet time. They work in the old Windows PowerShell (5.1) too.
 
 ## 1. Let the Lark app use sheets
 In the Lark developer console, give the app the permission **View, comment, edit, and manage Sheets**, and publish the new version of the app. (Part 2 needs the same permission. Do it once.)
@@ -22,32 +22,32 @@ There is no new sheet to make. Both logs are in ONE Lark Sheet file, each with i
 
 ## 3. Deploy the Worker
 ```powershell
-npx wrangler deploy --cwd "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\claim-log\claim-server"
+npx.cmd wrangler deploy --cwd "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\claim-log\claim-server"
 ```
 **You should see:** an address that starts with `https://rtn-claim-log.` and ends with `workers.dev`. Write it down.
 
 ## 4. Set the Worker's secrets
 Each command asks for the value. `CLAIM_LOG_SECRET` is a new random text of 32 characters or more. Do not use `PROFILE_SECRET` again.
 ```powershell
-npx wrangler secret put CLAIM_LOG_SECRET --name rtn-claim-log
+npx.cmd wrangler secret put CLAIM_LOG_SECRET --name rtn-claim-log
 ```
 ```powershell
-npx wrangler secret put LARK_APP_ID --name rtn-claim-log
+npx.cmd wrangler secret put LARK_APP_ID --name rtn-claim-log
 ```
 ```powershell
-npx wrangler secret put LARK_APP_SECRET --name rtn-claim-log
+npx.cmd wrangler secret put LARK_APP_SECRET --name rtn-claim-log
 ```
 The base token has 27 characters:
 ```powershell
-npx wrangler secret put LARK_BASE_APP_TOKEN --name rtn-claim-log
+npx.cmd wrangler secret put LARK_BASE_APP_TOKEN --name rtn-claim-log
 ```
 The ID of the Bonus Claim Log table. It starts with `tbl`:
 ```powershell
-npx wrangler secret put LARK_TABLE_BONUS_CLAIM_LOG --name rtn-claim-log
+npx.cmd wrangler secret put LARK_TABLE_BONUS_CLAIM_LOG --name rtn-claim-log
 ```
 The link of the Lark Sheet file from step 2. It must have `/sheets/` in it:
 ```powershell
-npx wrangler secret put LARK_SHEET_CLAIM_LOG --name rtn-claim-log
+npx.cmd wrangler secret put LARK_SHEET_CLAIM_LOG --name rtn-claim-log
 ```
 **You should see:** "Success" each time. `<address>/health` in the browser says `{"ok":true}`.
 
@@ -59,15 +59,24 @@ In Cloudflare, project test-1, Production, add two settings. They do nothing unt
 | `CLAIM_LOG_URL` | the address from step 3 |
 | `CLAIM_LOG_SECRET` (type: Secret) | the same text as in step 4 |
 
-Then tell Claude that steps 1 to 5 are done. Claude merges after your OK, and test-1 deploys. From then on new claims go to the database and to the Base table.
-
-## 6. Copy the old rows and check
+**Check the setup.** This only looks. It writes nothing:
 ```powershell
 $env:CLAIM_LOG_URL = Read-Host "Worker address"
 ```
+The secret stays hidden while you type or paste it:
 ```powershell
-$env:CLAIM_LOG_SECRET = Read-Host "CLAIM_LOG_SECRET" -MaskInput
+$env:CLAIM_LOG_SECRET = (New-Object System.Net.NetworkCredential("", (Read-Host "CLAIM_LOG_SECRET" -AsSecureString))).Password
 ```
+```powershell
+node "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\claim-log\scripts\claim-log.mjs" --setup
+```
+**You should see:** three lines with OK, the number of rows of the Base table, and `Nothing was written.` Send this text to Claude. There is no key and no player in it.
+**If it is wrong:** `NOT OK` says which secret to look at. "The Worker refused the secret" means you typed another `CLAIM_LOG_SECRET` than in step 4.
+
+Then tell Claude that steps 1 to 5 are done. Claude merges after your OK, and test-1 deploys. From then on new claims go to the database and to the Base table.
+
+## 6. Copy the old rows and check
+In a new PowerShell window, first set the address and the secret again (the first two commands of the check in step 5).
 ```powershell
 node "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\claim-log\scripts\claim-log.mjs" --start
 ```

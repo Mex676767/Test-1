@@ -2,6 +2,7 @@
 //
 //   node scripts/claim-log.mjs               the check: rows and total amount of the Base table, the database and the Lark Sheet,
 //                                            per month, and every line that is not the same. Changes nothing.
+//   node scripts/claim-log.mjs --setup       only looks: can the Worker read the Base table and find the tab? Writes nothing.
 //   node scripts/claim-log.mjs --start       copies every old row of the Base table into the database and the sheet, then does the
 //                                            check. All three match: after you typed YES, /qa-export reads the database.
 //                                            A second run adds only what is missing.
@@ -121,11 +122,26 @@ export async function claimLog({ url, secret, mode = "check", fetcher = fetch, p
   };
   const yes = async (text) => { log(`\n${text}`); if (String(await question("Type YES to go on: ")).trim() !== "YES") throw new Error("Not confirmed. Nothing was changed by this step."); };
 
+  const baseHelp = "Check LARK_APP_ID, LARK_APP_SECRET, LARK_BASE_APP_TOKEN (27 characters) and LARK_TABLE_BONUS_CLAIM_LOG.";
+  const sheetHelp = "Check LARK_SHEET_CLAIM_LOG, the Sheets permission of the Lark app, and that the app is added to the sheet with \"can edit\".";
+
   if (mode === "check") return { matches: await check() };
+  if (mode === "setup") {
+    const { base, sheet } = await ask("setup"), { copied } = await ask("status");
+    log("Worker:      OK, it answers and the secret is right.");
+    if (base === "ok") {
+      const place = compare([], await readAll("Base table", "comparebase", "pageToken", ""), Infinity), dated = place.months.size - (place.months.has("no date") ? 1 : 0);
+      log(`Base table:  ${dated ? "OK, the Worker can read it" : "THE WORKER CAN READ IT, BUT IT DOES NOT LOOK LIKE THE BONUS CLAIM LOG"}. ${count(place.rows)} rows, ${money(place.cents)}.`);
+      if (!dated) return { matches: false };
+    } else log(`Base table:  NOT OK. ${base}\n             ${baseHelp}`);
+    log(sheet === "ok" ? `Lark Sheet:  OK, the Worker can open it and found the tab for claims${copied ? "" : " (Claim Log 1, empty)"}.` : `Lark Sheet:  NOT OK. ${sheet}\n             ${sheetHelp}`);
+    log("Nothing was written.");
+    return { matches: base === "ok" && sheet === "ok" };
+  }
   if (mode === "start") {
     const { base, sheet } = await ask("setup");
-    if (base !== "ok") throw new Error(`The Worker cannot read the Base table: ${base}\nCheck LARK_APP_ID, LARK_APP_SECRET, LARK_BASE_APP_TOKEN (27 characters) and LARK_TABLE_BONUS_CLAIM_LOG. Nothing was copied.`);
-    if (sheet !== "ok") throw new Error(`The Worker cannot open the Lark Sheet: ${sheet}\nCheck LARK_SHEET_CLAIM_LOG, the Sheets permission of the Lark app, and that the app is added to the sheet with "can edit". Nothing was copied.`);
+    if (base !== "ok") throw new Error(`The Worker cannot read the Base table: ${base}\n${baseHelp} Nothing was copied.`);
+    if (sheet !== "ok") throw new Error(`The Worker cannot open the Lark Sheet: ${sheet}\n${sheetHelp} Nothing was copied.`);
     let pageToken = "", rows = 0, added = 0;
     do { const page = await ask("copy", { pageToken }); rows += page.rows; added += page.added; pageToken = page.next; log(`Copied: ${count(rows)} rows read, ${count(added)} new in the database.`); await pause(250); } while (pageToken);
     const matches = await check();
@@ -148,7 +164,7 @@ export async function claimLog({ url, secret, mode = "check", fetcher = fetch, p
     log("The Base table is written to again.");
     return { matches: await check() };
   }
-  throw new Error("Unknown option. Use no option, --start, --stop-base or --start-base.");
+  throw new Error("Unknown option. Use no option, --setup, --start, --stop-base or --start-base.");
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

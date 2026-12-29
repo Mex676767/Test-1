@@ -281,6 +281,24 @@ test("no tab Claim Log 1, or one with something else in it: said at the start, n
   assert.equal((await w.script("start")).matches, true, "a space behind the name does not matter");
 });
 
+test("--setup only looks: says what the Worker can read, and writes nothing", async (t) => {
+  const w = world(t), said = () => w.log.join("\n"), writes = () => w.sheet.calls.filter(({ path }) => path !== "metainfo" && !path.startsWith("values/")).length + w.baseCalls.filter(({ kind }) => kind === "create").length;
+  for (let i = 0; i < 120; i++) w.old();
+  assert.equal((await w.script("setup")).matches, true);
+  assert.match(said(), /Base table: +OK.* 120 rows, RM 2,160\.00\.\nLark Sheet: +OK.*Claim Log 1, empty.*\nNothing was written/);
+  w.sheet.named("Claim Log 1").title = "Claims";
+  assert.equal((await w.script("setup")).matches, false);
+  assert.match(said(), /Base table: +OK[\s\S]*Lark Sheet: +NOT OK\. .*no tab/);
+  w.sheet.named("Claims").title = "Claim Log 1"; w.down.base = true;
+  assert.equal((await w.script("setup")).matches, false);
+  assert.match(said(), /Base table: +NOT OK[\s\S]*Lark Sheet: +OK/);
+  w.down.base = false; w.base.clear(); w.row({ Username: "x" });
+  assert.equal((await w.script("setup")).matches, false);
+  await w.pass(10 * MIN);
+  assert.deepEqual([writes(), w.lines().length, w.asked, w.sheet.named("Claim Log 1").lines.length], [0, 0, 0, 0]);
+  assert.doesNotMatch(said(), /player1|Amy|CHAT/);
+});
+
 test("a full tab: the next one is made by itself, once, and the check reads both", async (t) => {
   const w = world(t, { tabRows: 41 });
   for (let i = 0; i < 40; i++) w.old();
