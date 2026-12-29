@@ -785,6 +785,16 @@ async function updateRecordWith(token, tableId, recordId, fields, baseToken, { c
   return data.data.record;
 }
 
+// Several rows of one table in one call (at most 500). All of them are written, or none.
+export function batchUpdateRecords(tableId, records) {
+  return withToken(async (token) => {
+    const res = await larkFetch(`https://open.larksuite.com/open-apis/bitable/v1/apps/${BASE_APP_TOKEN}/tables/${tableId}/records/batch_update`,
+      { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify({ records }) });
+    const data = await res.json();
+    if (data.code !== 0) throw larkApiError(`Lark batch update failed on table ${tableId}: ${data.msg}`, res, data);
+  });
+}
+
 export function createRecord(...args) { return withToken((token) => createRecordWith(token, ...args)); }
 async function createRecordWith(token, tableId, fields, baseToken, { clientToken = '' } = {}) {
   const createUrl = `https://open.larksuite.com/open-apis/bitable/v1/apps/${baseToken || BASE_APP_TOKEN}/tables/${tableId}/records`

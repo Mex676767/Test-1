@@ -10,10 +10,12 @@ const ENV = {
 };
 const tracker = [
   { record_id: "t1", fields: { "Livechat Email": "qa@x.com", Role: "QA" } },
+  { record_id: "t3", fields: { "Livechat Email": "lead@x.com", "LiveChat Login": "u3", "LiveChat Account": "lc2", "Agent Name": "96 Lead", Role: "Leader" } },
+  { record_id: "t4", fields: { "Livechat Email": "byemail@x.com", Role: "Leader" } },
   { record_id: "t2", fields: { "Livechat Email": "agent@x.com", "LiveChat Login": "u2", "Agent Name": "96 Alice" } },
 ];
 const accounts = {
-  "tok-qa": { login: "u1", email: "QA@x.com" }, "tok-agent": { login: "u2", email: "agent@x.com" },
+  "tok-qa": { login: "u1", email: "QA@x.com" }, "tok-agent": { login: "u2", email: "agent@x.com" }, "tok-lead": { login: "u3", email: "lead@x.com" }, "tok-byemail": { login: "u4", email: "byemail@x.com" }, "tok-admin": { login: "u5", email: "admin@x.com" },
 };
 
 function world() {
@@ -47,6 +49,16 @@ test("a login marked QA in the tracker is told so; an ordinary agent is not; a b
   const bad = await ask({ accountKey: "lc1", agentToken: "tok-nobody" });
   assert.equal(bad.ok, false);
   assert.equal(bad.loginExpired, true);
+});
+
+test("a Leader is told so on the account of their own row only, never by email; a LiveChat admin without a tag gets nothing", async (t) => {
+  const w = world();
+  t.after(w.restore);
+  resetQaCache();
+  assert.deepEqual(await ask({ accountKey: "lc2", agentToken: "tok-lead", role: "QA" }), { status: 200, ok: true, qa: false, leader: true });
+  assert.deepEqual(await ask({ accountKey: "lc1", agentToken: "tok-lead" }), { status: 200, ok: true, qa: false });
+  assert.deepEqual(await ask({ accountKey: "lc1", agentToken: "tok-byemail" }), { status: 200, ok: true, qa: false });
+  assert.deepEqual(await ask({ accountKey: "lc1", agentToken: "tok-admin", role: "Leader", leader: true }), { status: 200, ok: true, qa: false });
 });
 
 test("the answer is remembered for a few minutes per login, so every agent starting the widget does not read the tracker each time", async (t) => {

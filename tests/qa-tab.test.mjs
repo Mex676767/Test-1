@@ -11,12 +11,12 @@ import { ALWAYS_EXCLUDED_HASHES, HIDE_UNTRACKED_BEFORE, HIDE_UNTRACKED_HASHES, d
 const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
 const fn = (name) => app.match(new RegExp(`function ${name}\\(\\) \\{[\\s\\S]*?\\n\\}`))[0];
 
-function tabs({ previewMode, activeMainTab, qaView = false, selectedAgent = '' }) {
+function tabs({ previewMode, activeMainTab, qaView = false, leaderView = false, selectedAgent = '' }) {
   const element = (extra = {}) => ({ hidden: true, style: {}, ...extra });
   const frame = { src: '', dataset: { src: '/qa/index.html' } };
   const els = { unknownChatsTab: element(), unknownChatsView: element({ querySelector: () => frame }), chatList: element({ hidden: false }), mainTabs: element(), retentionTab: element(), ticketsTab: element(), blastTab: element(), knowledgeTab: element(), agentBadge: element({ hidden: false }) };
   const context = vm.createContext({ renderArchivedFollowUp() {},
-    activeMainTab, previewMode, qaView, QA_VIEW_ALSO_KNOWLEDGE: true, blastRunInProgress: false, selectedAgent, DEPARTMENT_TABS_LIVE: false, BLAST_LIVE: true, CONFIGURED_LIVECHAT_ACCOUNT: '',
+    activeMainTab, previewMode, qaView, leaderView, QA_VIEW_ALSO_KNOWLEDGE: true, blastRunInProgress: false, selectedAgent, DEPARTMENT_TABS_LIVE: false, BLAST_LIVE: true, CONFIGURED_LIVECHAT_ACCOUNT: '',
     mainTabAvailability: () => ({ customer: true, blast: true, tickets: false, knowledge: false }), ESCALATION_TICKET_ENABLED: true,
     document: { getElementById: (id) => els[id] || null, querySelector: () => null, querySelectorAll: () => [] },
     URL,
@@ -278,6 +278,16 @@ test('every other agent in the installed widget is unchanged by the QA view: Ret
   assert.equal(agent.els.agentBadge.hidden, false);
 });
 
+test('a Leader keeps the tab they were on and gets the QA tab as well; Settings says Leader', () => {
+  const lead = tabs({ previewMode: false, activeMainTab: 'customer', leaderView: true, selectedAgent: '96 Lead' });
+  assert.deepEqual(['unknownChatsTab', 'retentionTab', 'blastTab', 'ticketsTab', 'knowledgeTab'].map((id) => lead.els[id].hidden), [false, false, false, true, true], 'an agent\'s tabs plus QA');
+  assert.equal(lead.context.activeMainTab, 'customer');
+  assert.equal(lead.els.chatList.hidden, false);
+  const open = tabs({ previewMode: false, activeMainTab: 'unknownChats', leaderView: true, selectedAgent: '96 Lead' });
+  assert.deepEqual([open.context.activeMainTab, open.els.unknownChatsView.hidden, open.frame.src], ['unknownChats', false, '/qa/index.html']);
+  assert.match(app, /settings-role-end">\$\{leaderView \? "Leader" : "Retention"\}</);
+});
+
 test('the QA view is wired in the widget: on by default, with an off switch, Knowledge on for QA too, and it skips the agent-name step and the settings name panel', () => {
   assert.match(app, /const QA_VIEW_LIVE = new URLSearchParams\(location\.search\)\.get\("qaView"\) !== "0";/);
   assert.match(app, /&& !selectedAgent && !qaView\) \{\s*\n\s*await Promise\.race\(/, 'boot does not force the agent-name panel on a QA person');
@@ -315,7 +325,7 @@ test('the widget tells the QA page which chat is open, remembers it for a page t
   const frame = { contentWindow: { postMessage: (message, origin) => sent.push([message, origin]) } };
   const listeners = [];
   const context = vm.createContext({
-    String, qaView: true, location: { origin: 'https://app.test' },
+    String, qaView: true, leaderView: false, location: { origin: 'https://app.test' },
     document: { querySelector: (selector) => (selector === '#unknownChatsView iframe' ? frame : null) },
     window: { addEventListener: (type, fn) => listeners.push([type, fn]) },
   });
@@ -340,6 +350,9 @@ test('the widget tells the QA page which chat is open, remembers it for a page t
   sent.length = 0;
   open({ source: 'chats', chat: { id: 'THREAD4' } });
   assert.equal(sent.length, 0, 'an agent who is not QA is never sent anything');
+  vm.runInContext('leaderView = true', context);
+  open({ source: 'chats', chat: { id: 'THREAD5' } });
+  assert.deepEqual(sent.map(([m]) => m.threadId), ['THREAD5'], 'a Leader gets the open chat check');
 });
 
 test('the admin preview stays the full admin view for a QA login, and shows the QA view only with ?department=qa; the installed widget follows the login', () => {

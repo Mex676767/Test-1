@@ -14,7 +14,7 @@ export async function signedInAdmin(env, body) {
   if (!["lc1", "lc2"].includes(accountKey) || !token) return { ok: false, status: 401, error: "Sign in with LiveChat on the admin page first." };
   const key = `${accountKey}:${token}`;
   const hit = known.get(key);
-  if (hit && hit.expires > Date.now()) return { ok: true, name: hit.name };
+  if (hit && hit.expires > Date.now()) return { ok: true, ...hit.who };
   let who;
   try {
     const pat = LIVECHAT_ACCOUNTS.find((account) => account.key === accountKey)?.pat || "";
@@ -23,6 +23,7 @@ export async function signedInAdmin(env, body) {
   if (!who.ok) return { ok: false, status: who.temporary ? 503 : 401, error: who.error };
   const name = who.identities.find((id) => id.includes("@")) || who.login;
   if (known.size >= 100) known.delete(known.keys().next().value);
-  known.set(key, { name, expires: Date.now() + KNOWN_TTL_MS });
-  return { ok: true, name };
+  const checked = { name, login: who.login, identities: who.identities };
+  known.set(key, { who: checked, expires: Date.now() + KNOWN_TTL_MS });
+  return { ok: true, ...checked };
 }

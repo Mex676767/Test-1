@@ -122,6 +122,27 @@ function withLiveChatLogins(w, { accounts }) {
 const tracker = (...rows) => rows.map(([email, role, login = ""]) => ({ record_id: "t" + email, fields: { "Livechat Email": email, "LiveChat Login": login, ...(role ? { Role: role } : {}) } }));
 const asLogin = (token, env = ENV) => ({ key: null, env, headers: { "x-livechat-account": "lc1", "x-livechat-token": token } });
 
+test("a Leader may do every QA step on lc1 and lc2, and never write; an agent and a LiveChat admin without a tag are refused", async (t) => {
+  const rows = [["lc1", "u1", "Leader"], ["lc2", "u2", "Leader"], ["lc1", "u3", ""], ["lc1", "u4", "Teamleader"]];
+  const w = world({ caPages: [[caRow("https://my.livechatinc.com/chats/CHAT/THREADNEW", 2000)]], loginItems: rows.map(([account, login, role]) => ({ record_id: "t" + login, fields: { "LiveChat Account": account, "LiveChat Login": login, ...(role ? { Role: role } : {}) } })) });
+  withLiveChatLogins(w, { accounts: Object.fromEntries(["u1", "u2", "u3", "u4", "u5"].map((login) => ["tok-" + login, { login, email: login + "@x.com" }])) });
+  t.after(w.restore);
+  resetQaCache();
+  const env = { ...ENV, LIVECHAT_CLIENT_ID: "client-1", LIVECHAT_CLIENT_ID_2: "client-1" };
+  const send = async (body, account, token) => {
+    initLarkEnv(env); initLiveChatEnv({ LIVECHAT_PAT: "pat-1", LIVECHAT_PAT_2: "pat-2" });
+    const res = await handler({ body: JSON.stringify(body), env, headers: { "x-livechat-account": account, "x-livechat-token": token } });
+    return { status: res.statusCode, ...JSON.parse(res.body) };
+  };
+  for (const [account, token] of [["lc1", "tok-u1"], ["lc2", "tok-u2"]]) {
+    assert.equal((await send({ step: "recorded", fromMs: 1000 }, account, token)).threads[0], "THREADNEW");
+    assert.equal((await send({ step: "agents" }, account, token)).ok, true);
+    for (const step of ["write", "existing"]) assert.equal((await send({ step, entries: [{ threadId: "T1", email: "a@x.com" }] }, account, token)).status, 403);
+  }
+  for (const [account, token] of [["lc2", "tok-u1"], ["lc1", "tok-u3"], ["lc1", "tok-u4"], ["lc1", "tok-u5"]]) assert.equal((await send({ step: "agents", role: "Leader" }, account, token)).status, 403, token);
+  assert.equal(w.log.created.length, 0);
+});
+
 test("a LiveChat sign-in marked QA in the tracker may read, never write; anyone else is refused, and the scan key still does everything", async (t) => {
   const w = world({ caPages: [[caRow("https://my.livechatinc.com/chats/CHAT/THREADNEW", 2000)]], loginItems: tracker(["qa@x.com", "QA"], ["agent@x.com", ""], ["both@x.com", "Lead, QA"], ["byid@x.com", "qa", "login-by-id"]) });
   withLiveChatLogins(w, { accounts: { "tok-qa": { login: "u1", email: "QA@x.com" }, "tok-agent": { login: "u2", email: "agent@x.com" }, "tok-both": { login: "u3", email: "both@x.com" }, "tok-id": { login: "login-by-id", email: "" } } });
@@ -138,7 +159,7 @@ test("a LiveChat sign-in marked QA in the tracker may read, never write; anyone 
   assert.equal((await send({ step: "agents" }, "tok-id")).ok, true, "a row can name the LiveChat login instead of the email");
   const notQa = await send({ step: "recorded" }, "tok-agent");
   assert.equal(notQa.status, 403);
-  assert.match(notQa.error, /not marked QA/);
+  assert.match(notQa.error, /not marked QA or Leader/);
   assert.equal((await send({ step: "recorded" }, "tok-nobody")).status, 401, "a token LiveChat does not know");
   assert.equal((await send({ step: "recorded" }, "")).status, 401, "no sign-in and no key");
   for (const step of ["write", "existing"]) assert.equal((await send({ step, entries: [{ threadId: "T1", email: "a@x.com" }] }, "tok-qa")).status, 403);

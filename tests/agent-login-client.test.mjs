@@ -73,7 +73,7 @@ function harness({ configured = '', stored = {}, serverReplies, department = '',
     applyCustomerServiceAgent: (key) => calls.cs.push(key),
     detectQaRole: async (key, token) => { calls.qaChecked.push([key, token, calls.posted.length]); return typeof qa === 'function' ? qa(key) : qa; },
     applyQaAgent: (key) => calls.qa.push(key),
-    qaView: false, syncMainTabs() {},
+    qaView: false, leaderView: false, syncMainTabs() { calls.tabs = (calls.tabs || 0) + 1; },
     pickAgentName: async (key, token, available) => { calls.picked.push([key, token, available]); },
     connectLiveChatLogin: async () => ({ accountKey: 'lc1', token: 'fresh', expiresAt: Date.now() + 3600_000 }),
   });
@@ -220,7 +220,7 @@ function signOutHarness({ confirmed = true } = {}) {
     document: { getElementById: () => ({ remove() { calls.settingsClosed = true; } }) },
     updateAgentBadge() { calls.badge = true; }, renderNeedsAttentionPanel() { calls.rendered += 1; }, renderChats() { calls.rendered += 1; },
     logDiagnostic: (t) => calls.logs.push(t), requireAgentLogin: async () => { calls.login += 1; },
-    qaView: false, IS_EMBEDDED_APP: true, syncMainTabs() { calls.tabs = (calls.tabs || 0) + 1; },
+    qaView: false, leaderView: false, IS_EMBEDDED_APP: true, syncMainTabs() { calls.tabs = (calls.tabs || 0) + 1; },
   });
   vm.runInContext(['let unrecordedChats = [1, 2]; let unrecordedLoaded = true;', fn('signOutLiveChat')].join(String.fromCharCode(10)), context);
   return { calls, context, run: () => vm.runInContext('signOutLiveChat()', context), read: (code) => vm.runInContext(code, context) };
@@ -318,6 +318,22 @@ test('the QA check itself never throws or blocks: no answer, a refusal or a swit
   assert.equal(asked, 0, 'and it does not even ask');
   assert.equal(await run(async () => { asked += 1; return { json: async () => ({ ok: true, qa: true }) }; }, '', false), false, 'the admin preview is never turned into the QA view by a login');
   assert.equal(asked, 0, 'and it does not even ask');
+});
+
+test('Leader: signs in as an ordinary agent with their own name and tabs, and gets the QA tab beside them', async () => {
+  const reply = { ok: true, bound: true, name: '96 Lead' };
+  const h = harness({ qa: 'leader', stored: { 'ca-livechat-agent-token:lc1': 'tok', 'ca-livechat-agent-token-expiry:lc1': future }, serverReplies: [reply] });
+  await h.run();
+  assert.deepEqual([h.calls.bound, h.calls.qa, h.context.leaderView, h.context.qaView, h.calls.tabs], [[['96 Lead', 'lc1']], [], true, false, 1]);
+  const out = signOutHarness();
+  out.context.leaderView = true;
+  await out.run();
+  assert.equal(out.read('leaderView'), false, 'signing out takes the QA tab away');
+  const code = [app.match(/const QA_VIEW_LIVE = [^\n]+;/)[0], fn('detectQaRole')].join('\n');
+  const ask = (data) => vm.runInNewContext(`${code}\ndetectQaRole('lc1', 'tok')`, { URLSearchParams, location: { search: '' }, AbortSignal, JSON, Boolean, IS_EMBEDDED_APP: true, fetch: async () => ({ json: async () => data }) });
+  assert.equal(await ask({ ok: true, qa: false, leader: true }), 'leader');
+  assert.equal(await ask({ ok: true, qa: true, leader: true }), 'leader', 'marked both: their chats must be logged');
+  assert.equal(await ask({ ok: false, leader: true }), false);
 });
 
 test('signing out of a QA view puts the tabs back for the next sign-in', async () => {

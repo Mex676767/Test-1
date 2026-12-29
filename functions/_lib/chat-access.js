@@ -2,6 +2,7 @@ import { LIVECHAT_ACCOUNTS } from "./livechat.js";
 import { identifyAgent } from "./livechat-identity.js";
 import { parseChatLink } from "./ca-row.js";
 import { customerWroteIn } from "./chat-events.js";
+import { detectTelegram } from "../livechat-chat-status.js";
 
 export function chatAccessFor(chat, identities) {
   const me = new Set(identities.map((id) => String(id).trim().toLowerCase()));
@@ -47,7 +48,9 @@ export async function lookupChatAccess(env, access, link) {
       if (who.emailBusy) return unknown;
       return blocked("identity_unavailable", "LiveChat could not identify your agent account. Reconnect LiveChat, then look up again.", true);
     }
-    return chatAccessFor(chat, who.identities);
+    // `chat`: what the Player Profile keeps about this chat (its link, by the time the conversation started).
+    return { ...chatAccessFor(chat, who.identities),
+      chat: { link, startedAt: Date.parse(chat.thread.created_at) || 0, telegram: detectTelegram(chat.users, chat.properties, chat.thread.properties) } };
   };
   try {
     return await Promise.race([

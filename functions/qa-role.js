@@ -10,7 +10,7 @@ export async function handler(event) {
     if (!["lc1", "lc2"].includes(accountKey) || !token) return reply(400, { ok: false, error: "LiveChat login is required." });
     const check = await checkQaLogin(event.env, accountKey, token);
     if (!check.ok) return reply(200, { ok: false, loginExpired: true, error: check.error });
-    return reply(200, { ok: true, qa: check.qa });
+    return reply(200, { ok: true, qa: check.qa, ...(check.leader ? { leader: true } : {}) });
   } catch (err) {
     return reply(200, { ok: false, error: err.message });
   }
