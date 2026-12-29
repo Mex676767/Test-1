@@ -43,7 +43,7 @@ export class Kv {
 }
 // Cells keep text as text only when they have the text format, like Lark.
 class Sheet {
-  constructor() { this.tabs = [this.tab("first1", "Sheet1", 0, 200, 20)]; this.fail = null; this.busy = 0; this.overlap = 0; this.calls = []; }
+  constructor() { this.tabs = [this.tab("inq001", "Inquiry Log 1", 0, 200, 7), this.tab("claim1", "Claim Log 1", 1, 200, 20)]; this.tabs[0].lines = [["Date", "Time"], ["01/12/2026", "10:00"]]; this.fail = null; this.busy = 0; this.overlap = 0; this.calls = []; }
   tab(id, title, index, rows, columns) { return { id, title, index, rows, columns, lines: [], formats: new Map() }; }
   named(title) { return this.tabs.find((tab) => tab.title === title); }
   rows(title = "Claim Log 1") { return (this.named(title)?.lines || []).slice(1).filter((line) => line?.some((value) => value !== null && value !== "")); }

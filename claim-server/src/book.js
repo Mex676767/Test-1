@@ -24,7 +24,7 @@ const RETRY_MS = 60_000;
 const DAY_MS = 86_400_000, GMT8 = 8 * 3_600_000;
 const TAB_CELLS = 1_990_000; // Lark allows 2,000,000 cells in one tab, empty ones too
 export const TAB_ROWS = Math.floor(TAB_CELLS / COLUMNS.length); // 180,909
-const FIRST_TAB = "Claim Log 1";
+const FIRST_TAB = "Claim Log 1"; // the owner's own tab. The file also has tabs of the Player Inquiry log: those are never read or written
 // Small steps: on the free plan one run has little computing time and at most 50 outside calls.
 const SHEET_BATCH = 200, BASE_BATCH = 8, SWEEP_PAGES = 2, POLL_PAGES = 10, SHEET_ROUNDS = 4;
 const UNDO_TRIES = 30; // after about half an hour without the Base table, an undo goes by this database alone
@@ -273,28 +273,41 @@ export class ClaimBook {
       const last = this.lastLine(now.id), rows = last + needed;
       if (rows <= this.tabRows && (rows <= now.rows || rows * now.columns <= TAB_CELLS)) return { ...now, last };
     }
-    return this.nextTab(now, tabs);
+    return now ? this.nextTab(now, tabs) : this.useTab(this.firstTab(tabs));
   }
-  // The first tab, and the next one when a tab is full. Made once: a tab that already has the name is used.
+  // The first tab is made by the owner. Not found: nothing is made and nothing is written.
+  firstTab(tabs) {
+    const found = tabs.find((one) => one.title.trim() === FIRST_TAB);
+    if (!found) throw new Error(`The sheet has no tab with the name "${FIRST_TAB}". Nothing was written.`);
+    return found;
+  }
+  // A tab is full: the next one, made once. A tab that already has the name is used.
   async nextTab(now, tabs) {
-    const title = now ? now.title.replace(/\s*\d*\s*$/, ` ${Number(/(\d+)\s*$/.exec(now.title)?.[1] || 1) + 1}`) : FIRST_TAB;
-    const byTitle = (list) => list.find((one) => one.title === title);
+    const title = now.title.replace(/\s*\d*\s*$/, ` ${Number(/(\d+)\s*$/.exec(now.title)?.[1] || 1) + 1}`);
+    const byTitle = (list) => list.find((one) => one.title.trim() === title);
     let next = byTitle(tabs);
     if (!next) {
-      await this.sheet.addTab(title, now ? now.index + 1 : 0);
+      await this.sheet.addTab(title, now.index + 1);
       next = byTitle(await this.sheet.tabs());
       if (!next) throw new Error(`The new tab "${title}" was not found.`);
-    }
-    const [header] = await this.sheet.read(next.id, 1, 1);
-    if (isEmpty(header)) {
-      if (next.columns > COLUMNS.length) {
+      if (next.columns > COLUMNS.length) { // only in a tab the app made a moment ago, never in one of the owner
         await this.sheet.dropColumns(next.id, COLUMNS.length + 1, next.columns).catch((error) => console.warn("Extra columns stay", String(error?.message || error).slice(0, 100)));
         next = byTitle(await this.sheet.tabs()) || next;
       }
-      await this.sheet.write(next.id, 1, [COLUMNS]);
     }
-    await this.setState({ tab: next.id });
-    return { ...next, last: 1 };
+    return this.useTab(next);
+  }
+  // Only an empty tab, or one that already has our headers. Anything else is somebody's: it is left alone. -> are the headers there?
+  async lookAtTab(tab) {
+    const [header, ...lines] = await this.sheet.read(tab.id, 1, Math.min(tab.rows, 200));
+    if (isEmpty(header) && lines.every(isEmpty)) return false;
+    if (COLUMNS.some((name, i) => cell(header[i]) !== name)) throw new Error(`The tab "${tab.title}" is not empty and its first row is not the 11 headers. Nothing was written.`);
+    return true;
+  }
+  async useTab(tab) {
+    if (!(await this.lookAtTab(tab))) await this.sheet.write(tab.id, 1, [COLUMNS]);
+    await this.setState({ tab: tab.id, tabColumns: tab.columns });
+    return { ...tab, last: 1 };
   }
   // The next free lines. Lines that somebody filled in by hand are never written over.
   async givePlaces(rows) {
@@ -362,15 +375,15 @@ export class ClaimBook {
   async setup() {
     const answers = { base: "ok", sheet: "ok" };
     try { await this.base.page("", 1); } catch (error) { answers.base = String(error?.message || error).slice(0, 200); }
-    try { if (!this.sheet.configured()) throw new Error("LARK_SHEET_CLAIM_LOG is not set."); await this.inTurn(() => this.sheet.tabs()); } catch (error) { answers.sheet = String(error?.message || error).slice(0, 200); }
+    try { if (!this.sheet.configured()) throw new Error("LARK_SHEET_CLAIM_LOG is not set."); await this.inTurn(async () => { const tabs = await this.sheet.tabs(); if (!(await this.state()).tab) await this.lookAtTab(this.firstTab(tabs)); }); } catch (error) { answers.sheet = String(error?.message || error).slice(0, 200); }
     return answers;
   }
   async sync() { this.polledAt = 0; await this.run(); return this.status(); }
   waiting() { return this.one("SELECT (SELECT COUNT(*) FROM lines WHERE base = 1) AS base, (SELECT COUNT(*) FROM lines WHERE sheet = 1) AS sheet, (SELECT COUNT(*) FROM undos WHERE done = 0) AS undos"); }
   async status() {
-    const { base, copied, readers, tab } = await this.state();
+    const { base, copied, readers, tab, tabColumns } = await this.state();
     const { base: waitingBase, sheet: waitingSheet, undos } = this.waiting();
-    return { now: this.now(), base, copied, readers, waitingBase, waitingSheet, undos, tabRows: this.tabRows, tabLines: tab ? this.lastLine(tab) : 0, trouble: await this.storage.get("trouble") || {} };
+    return { now: this.now(), base, copied, readers, waitingBase, waitingSheet, undos, tabRows: Math.min(this.tabRows, Math.floor(TAB_CELLS / (tabColumns || COLUMNS.length))), tabLines: tab ? this.lastLine(tab) : 0, trouble: await this.storage.get("trouble") || {} };
   }
   async list({ after }) {
     const rows = this.all("SELECT * FROM lines WHERE seq > ? ORDER BY seq LIMIT 500", Number(after) || 0);

@@ -32,11 +32,10 @@ test("the first copy: every row once, undo lines and doubles too, empty rows not
   assert.deepEqual([...w.base], before, "no row of the Base table is changed");
   assert.ok(w.baseCalls.every(({ kind }) => kind !== "create"), "and none is added");
   const tab = w.sheet.named("Claim Log 1");
-  assert.deepEqual(tab.lines[0], COLUMNS); assert.equal(tab.columns, 11);
+  assert.deepEqual(tab.lines[0], COLUMNS); assert.equal(tab.columns, 20, "the owner's own tab keeps its columns");
   const times = w.sheet.rows().map((row) => row[8]).filter(Boolean);
   assert.deepEqual(times, [...times].sort((a, b) => a - b), "in order of time");
   assert.ok(w.sheet.rows().some((row) => row[0] === "0123"), "a number-like ID keeps its zero");
-  assert.equal(w.sheet.named("Sheet1").lines.length, 0, "the owner's own tab is not touched");
   assert.equal(w.sheet.overlap, 0, "one sheet call at a time");
   // A second run adds nothing, and does not ask again.
   await w.script("start");
@@ -252,6 +251,36 @@ test("somebody typed in the sheet: nothing of theirs is written over, and a chan
   assert.match(w.log.join("\n"), /the same line a second time/);
 });
 
+test("one file with the tabs of both logs: the claim log uses its own empty tab and never touches Inquiry Log 1", async (t) => {
+  const w = world(t, { tabRows: 41 }), inquiries = w.sheet.named("Inquiry Log 1"), before = JSON.stringify([inquiries.lines, inquiries.rows, inquiries.columns]);
+  for (let i = 0; i < 38; i++) w.old();
+  assert.equal(w.sheet.named("Claim Log 1").lines.length, 0);
+  await w.script("start");
+  assert.deepEqual(w.sheet.tabs.map((tab) => tab.title), ["Inquiry Log 1", "Claim Log 1"], "no other tab is made");
+  assert.deepEqual(w.sheet.named("Claim Log 1").lines[0], COLUMNS);
+  await w.claim(20); await w.undo(); await w.pass(MIN); await w.claim(21); await w.claim(22); await w.pass(25 * 60 * MIN); // into tab 2
+  assert.equal((await w.script()).matches, true, w.log.join("\n"));
+  assert.equal(w.sheet.rows("Claim Log 2").length > 0, true);
+  const used = w.sheet.calls.map((call) => decodeURIComponent(JSON.stringify(call)));
+  assert.ok(used.length > 10 && used.some((call) => call.includes("claim1")));
+  assert.deepEqual(used.filter((call) => call.includes("inq001")), [], "not read and not written");
+  assert.equal(JSON.stringify([inquiries.lines, inquiries.rows, inquiries.columns]), before);
+});
+
+test("no tab Claim Log 1, or one with something else in it: said at the start, nothing is made, copied or written", async (t) => {
+  const w = world(t), tab = w.sheet.named("Claim Log 1"), writes = () => w.sheet.calls.filter((call) => !/metainfo|values\//.test(JSON.stringify(call))).length;
+  w.old();
+  tab.title = "Claims";
+  await assert.rejects(w.script("start"), /no tab with the name "Claim Log 1"/);
+  tab.title = "Claim Log 1 "; tab.lines = [["Date", "Time"], ["x", "y"]];
+  await assert.rejects(w.script("start"), /not the 11 headers/);
+  tab.lines = [[], [], ["x"]];
+  await assert.rejects(w.script("start"), /not the 11 headers/);
+  assert.deepEqual([writes(), w.lines().length, w.sheet.tabs.length], [0, 0, 2]);
+  tab.lines = [];
+  assert.equal((await w.script("start")).matches, true, "a space behind the name does not matter");
+});
+
 test("a full tab: the next one is made by itself, once, and the check reads both", async (t) => {
   const w = world(t, { tabRows: 41 });
   for (let i = 0; i < 40; i++) w.old();
@@ -259,8 +288,8 @@ test("a full tab: the next one is made by itself, once, and the check reads both
   for (let i = 0; i < 3; i++) { await w.claim(18 + i); await w.pass(MIN); }
   assert.equal(w.sheet.rows("Claim Log 1").length, 40);
   assert.equal(w.sheet.rows("Claim Log 2").length, 3);
-  assert.deepEqual(w.sheet.tabs.map((tab) => tab.title), ["Sheet1", "Claim Log 1", "Claim Log 2"]);
-  assert.deepEqual(w.sheet.named("Claim Log 2").lines[0], COLUMNS);
+  assert.deepEqual(w.sheet.tabs.map((tab) => tab.title), ["Inquiry Log 1", "Claim Log 1", "Claim Log 2"]);
+  assert.deepEqual([w.sheet.named("Claim Log 2").lines[0], w.sheet.named("Claim Log 2").columns], [COLUMNS, 11]);
   assert.equal((await w.script()).matches, true, w.log.join("\n"));
 });
 

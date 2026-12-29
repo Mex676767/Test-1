@@ -237,7 +237,9 @@ Worker **rtn-claim-log** (`claim-server/`), one Durable Object with SQL. **It is
 
 **Readers.** `/qa-export` reads the database after `scripts/claim-log.mjs --start` matched and was confirmed; the Base table until then. A line saved here first has the ID `clm<number>`, an old one keeps its record ID. `profile-server` and `scripts/profile-topup.mjs` still read the Base table (owner: until he approves). The Worker's `log` request already gives them the same page.
 
-**Limits.** One tab of the sheet holds 180,909 lines (2,000,000 cells, 11 columns); the next tab is made by itself. Free plan: the copy of 2,160 rows was measured at about 19,500 database writes, one claim at 13, of 100,000 a day. The daily cleanup no longer touches the claim log.
+**The sheet** is one file for both logs: the tabs `Inquiry Log <n>` belong to Player Inquiry (Part 2), `Claim Log <n>` to this Worker, and neither touches the other's. `Claim Log 1` is the owner's own tab: it must be there, and empty or with the 11 headers; otherwise nothing is made or written. Its extra columns are left alone.
+
+**Limits.** Lark allows 2,000,000 cells in one tab, empty ones too: about 99,500 lines in `Claim Log 1` when it has 20 columns, 180,909 in the tabs the app makes later (11 columns). The next tab is made by itself. Free plan: the copy of 2,160 rows was measured at about 19,500 database writes, one claim at 13, of 100,000 a day. The daily cleanup no longer touches the claim log.
 
 ## 11. Greeting server (Auto FRT)
 

@@ -7,9 +7,18 @@ You do not need to switch any branch. Every command has the full folder in it. R
 ## 1. Let the Lark app use sheets
 In the Lark developer console, give the app the permission **View, comment, edit, and manage Sheets**, and publish the new version of the app. (Part 2 needs the same permission. Do it once.)
 
-## 2. Make the sheet
-Make a new, empty Lark Sheet, for example "VIP RTN - Bonus Claim Log". Open Share, add the document app, and give it **can edit**. Copy the link. It must have `/sheets/` in it.
-The app makes its own tab, "Claim Log 1". Do not rename or delete that tab. Sorting and filtering are fine.
+## 2. Use the sheet you have
+There is no new sheet to make. Both logs are in ONE Lark Sheet file, each with its own tab:
+
+| Tab | For |
+|---|---|
+| `Inquiry Log 1` | Player Inquiry (Part 2) |
+| `Claim Log 1` | Bonus Claim Log |
+
+- Open the file, then Share, add the document app, and give it **can edit**. Once is enough for both logs.
+- Leave `Claim Log 1` empty and do not change its name. The app writes the 11 headers itself.
+- The claim log never reads or writes `Inquiry Log 1`. If it cannot find `Claim Log 1`, or something else is in it, it stops and writes nothing.
+- Only when `Claim Log 1` is full, the app makes `Claim Log 2` in the same file.
 
 ## 3. Deploy the Worker
 ```powershell
@@ -36,7 +45,7 @@ The ID of the Bonus Claim Log table. It starts with `tbl`:
 ```powershell
 npx wrangler secret put LARK_TABLE_BONUS_CLAIM_LOG --name rtn-claim-log
 ```
-The link of the new sheet:
+The link of the Lark Sheet file from step 2. It must have `/sheets/` in it:
 ```powershell
 npx wrangler secret put LARK_SHEET_CLAIM_LOG --name rtn-claim-log
 ```
