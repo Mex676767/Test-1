@@ -933,7 +933,7 @@ function agentLoginPanel(innerHtml) {
   }
   agentSigningIn = false;
   updateAgentBadge();
-  overlay.innerHTML = `<div class="agent-login-card"><div class="login-mark">◆</div><div class="agent-login-app">${IS_EMBEDDED_APP ? "Console" : "Customer Approaching Admin Page"}</div>${innerHtml}</div>`;
+  overlay.innerHTML = `<div class="agent-login-card"><div class="login-mark">◆</div><div class="agent-login-app">${IS_EMBEDDED_APP ? "Customer Approaching App" : "Customer Approaching Admin Page"}</div>${innerHtml}</div>`;
   return overlay;
 }
 
@@ -9655,7 +9655,7 @@ function runWhenIdle(task, timeout = 1500) {
 (async () => {
   Object.assign(state, loadPersistedState());
   for (const chatId of Object.keys(state)) markStateSynced(chatId);
-  // In a normal browser this is the admin's page; in LiveChat the agents keep the short name.
+  // In a normal browser this is the admin's page; in LiveChat it is the agents' app.
   if (!IS_EMBEDDED_APP) document.querySelector(".brand-name")?.replaceChildren("Customer Approaching Admin Page");
   if (!IS_EMBEDDED_APP) logDiagnostic("Preview mode — showing sample chats until connected to LiveChat.");
   applyDepartmentChrome();
