@@ -7,7 +7,7 @@ import { CLAIM_ATL_FIELD } from "../../functions/_lib/atl.js";
 
 export const COLUMNS = [...CLAIM_FIELDS, CLAIM_ATL_FIELD]; // the same columns, in the same order, in all three places
 export const READ_ROWS = 5_000; // the most rows Lark takes in one call
-const LAST_COLUMN = "K";
+export const OLD_COLUMNS = [...COLUMNS, "Username", "Source Table", "Note"]; // the tab of the old claims (old-claims.js)
 const DAY_MS = 86_400_000;
 
 export function claimBase(env) {
@@ -38,7 +38,8 @@ export function sheetToken(value) {
   return text;
 }
 
-export function claimSheet(env) {
+export function claimSheet(env, columns = COLUMNS) {
+  const last = String.fromCharCode(64 + columns.length);
   initEnv(env);
   const call = async (path, method = "GET", body = undefined) => {
     const file = sheetToken(env.LARK_SHEET_CLAIM_LOG);
@@ -54,18 +55,19 @@ export function claimSheet(env) {
       throw new Error(scrubSecrets(`Lark Sheet: ${String(data.msg || "no answer").slice(0, 120)} (code ${data.code})`));
     }
   };
-  const lines = (tab, from, to) => `${tab}!A${from}:${LAST_COLUMN}${to}`;
+  const lines = (tab, from, to) => `${tab}!A${from}:${last}${to}`;
   return {
     configured: () => !!String(env.LARK_SHEET_CLAIM_LOG || "").trim(),
     tabs: async () => ((await call("metainfo")).sheets || []).map(({ sheetId, title, index, rowCount, columnCount }) => ({ id: sheetId, title: String(title || ""), index: Number(index) || 0, rows: Number(rowCount) || 0, columns: Number(columnCount) || 0 })),
-    // Always as many rows as asked for, each with 11 cells.
+    // Always as many rows as asked for, each with all its cells.
     read: async (tab, from, to) => {
       const values = (await call(`values/${encodeURIComponent(lines(tab, from, to))}?valueRenderOption=UnformattedValue`)).valueRange?.values || [];
-      return Array.from({ length: to - from + 1 }, (_, i) => COLUMNS.map((_name, j) => values[i]?.[j] ?? null));
+      return Array.from({ length: to - from + 1 }, (_, i) => columns.map((_name, j) => values[i]?.[j] ?? null));
     },
+    column: async (tab, letter, from, to) => ((await call(`values/${encodeURIComponent(`${tab}!${letter}${from}:${letter}${to}`)}?valueRenderOption=UnformattedValue`)).valueRange?.values || []).map((row) => row?.[0] ?? null),
     // Everything is text, except the amount and the time.
     format: (tab, from, to) => call("styles_batch_update", "PUT", { data: [
-      { ranges: [`${tab}!A${from}:G${to}`, `${tab}!J${from}:K${to}`], style: { formatter: "@" } },
+      { ranges: [`${tab}!A${from}:G${to}`, `${tab}!J${from}:${last}${to}`], style: { formatter: "@" } },
       { ranges: [`${tab}!H${from}:H${to}`], style: { formatter: "#,##0.00" } },
       { ranges: [`${tab}!I${from}:I${to}`], style: { formatter: "yyyy/MM/dd HH:mm:ss" } },
     ] }),

@@ -241,6 +241,8 @@ Worker **rtn-claim-log** (`claim-server/`), one Durable Object with SQL. **It is
 
 **Limits.** Lark allows 2,000,000 cells in one tab, empty ones too: about 99,500 lines in `Claim Log 1` when it has 20 columns, 180,909 in the tabs the app makes later (11 columns). The next tab is made by itself. Free plan: the copy of 2,160 rows was measured at about 19,500 database writes, one claim at 13, of 100,000 a day. The daily cleanup no longer touches the claim log.
 
+**Old claims (July to December 2026).** History from the six monthly tables: `claim-server/src/old-claims.js` (SQL table `old_claims`, sheet tab `Old Claims 1`, 14 columns) and `scripts/old-claims.mjs` (test, dry run, import, check; the rules and the expected numbers are in it). The script reads the monthly tables straight from Lark, one call at a time, with keys the owner types in; it never writes to a Lark table. The claim log, undos, QA export and Player Profile never read `old_claims`. A row that is there is never changed. One database write for each row (measured), about 18,800 of the free 100,000 a day.
+
 ## 16. Player inquiries
 
 The same Worker counts every player inquiry. **The main copy is the hub's own SQL database** (SQLite in a Durable Object: at most 10 GB, about 60 to 100 MB for a year of 19,000 inquiries a month, never expires). Lark gets the results: the table *Player Inquiry* (one row per player) and the Lark Sheet *VIP RTN - Player Inquiry Detail (all records)* (one row per inquiry). Off until `inquiry-import.mjs --add` has run (it needs a dry run of the last 60 minutes and a typed YES; its first request `inquirygolive` turns it on), then always on (no button). Go live and emergency stop: `GO-LIVE-GUIDE.md`.

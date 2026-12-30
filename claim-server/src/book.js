@@ -22,7 +22,7 @@ export const SEND_AFTER_MS = 3_000; // short: until a claim is in the Base table
 export const POLL_MS = 5 * 60_000; // how often the Base table is read for lines of another site
 const RETRY_MS = 60_000;
 const DAY_MS = 86_400_000, GMT8 = 8 * 3_600_000;
-const TAB_CELLS = 1_990_000; // Lark allows 2,000,000 cells in one tab, empty ones too
+export const TAB_CELLS = 1_990_000; // Lark allows 2,000,000 cells in one tab, empty ones too
 export const TAB_ROWS = Math.floor(TAB_CELLS / COLUMNS.length); // 180,909
 const FIRST_TAB = "Claim Log 1"; // the owner's own tab. The file also has tabs of the Player Inquiry log: those are never read or written
 // Small steps: on the free plan one run has little computing time and at most 50 outside calls.
@@ -51,16 +51,16 @@ const SCHEMA = [
 ];
 const START = { base: "on", copied: false, readers: false, tab: "", sweptDay: 0, sweepToken: "" };
 
-const bad = (message) => Object.assign(new Error(message), { status: 400 });
-const cell = (value) => (Array.isArray(value) ? value.map(cell).join("") : value && typeof value === "object" ? String(value.text ?? "") : String(value ?? "")).trim();
-const isEmpty = (row) => row.every((value) => cell(value) === "");
+export const bad = (message) => Object.assign(new Error(message), { status: 400 });
+export const cell = (value) => (Array.isArray(value) ? value.map(cell).join("") : value && typeof value === "object" ? String(value.text ?? "") : String(value ?? "")).trim();
+export const isEmpty = (row) => row.every((value) => cell(value) === "");
 const numberOf = (value) => { const text = cell(value).replace(/,/g, ""); return text !== "" && Number.isFinite(Number(text)) ? Number(text) : null; };
 const round = (amount) => Math.round(amount * 100) / 100;
-const cents = (amount) => Math.round((amount || 0) * 100);
+export const cents = (amount) => Math.round((amount || 0) * 100);
 const keyOf = (line) => JSON.stringify([line.account, line.chat, line.thread, line.program, line.at]);
 export const monthOf = (at) => (at > 0 ? new Date(at + GMT8).toISOString().slice(0, 7) : "no date");
-const marks = (list) => list.map(() => "?").join(", ");
-const parts = (list, size) => Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, (i + 1) * size));
+export const marks = (list) => list.map(() => "?").join(", ");
+export const parts = (list, size) => Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, (i + 1) * size));
 // A sheet counts days from 30/12/1899, on Malaysia's clock.
 const serialOf = (at) => (at > 0 ? (at + GMT8) / DAY_MS + 25_569 : null);
 const timeOf = (serial) => (serial === null ? 0 : Math.round((serial - 25_569) * DAY_MS) - GMT8);
@@ -70,12 +70,12 @@ function lineOfFields(fields) {
   const text = (name) => toDisplay(fields[name]).trim();
   return Object.fromEntries(COLUMNS.map((name, i) => [NAMES[i], name === "Amount" ? numberOf(text(name)) : name === "Claim Time" ? Number(text(name)) || 0 : text(name)]));
 }
-function lineOfCells(cells) {
+export function lineOfCells(cells) {
   return Object.fromEntries(NAMES.map((name, i) => [name, name === "amount" ? numberOf(cells[i]) : name === "at" ? timeOf(numberOf(cells[i])) : cell(cells[i])]));
 }
-const cellsOf = (line) => NAMES.map((name) => (name === "at" ? serialOf(line.at) : line[name]));
+export const cellsOf = (line) => NAMES.map((name) => (name === "at" ? serialOf(line.at) : line[name]));
 // The columns that do not say the same. The sheet keeps a time less exactly, so within one second is the same.
-const differences = (a, b) => COLUMNS.filter((_, i) => { const name = NAMES[i]; return name === "at" ? Math.abs(a.at - b.at) >= 1_000 : name === "amount" ? (a.amount === null) !== (b.amount === null) || cents(a.amount) !== cents(b.amount) : a[name] !== b[name]; });
+export const differences = (a, b) => COLUMNS.filter((_, i) => { const name = NAMES[i]; return name === "at" ? Math.abs(a.at - b.at) >= 1_000 : name === "amount" ? (a.amount === null) !== (b.amount === null) || cents(a.amount) !== cents(b.amount) : a[name] !== b[name]; });
 
 export class ClaimBook {
   constructor({ storage, base, sheet, now = () => Date.now(), tabRows = TAB_ROWS }) {
