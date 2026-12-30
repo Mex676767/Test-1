@@ -12,11 +12,15 @@ import { ProfileHub } from "../profile-server/src/hub.js";
 import { profileLark } from "../profile-server/src/lark-profile.js";
 import { inquirySheet, inquiryTable } from "../profile-server/src/lark-inquiry.js";
 import { INQUIRY_COLUMNS } from "../functions/_lib/inquiry-groups.js";
+import { dailyOf } from "../profile-server/src/daily-check.js";
+import { ClaimBookWithOld } from "../claim-server/src/old-claims.js";
+import { answer as claimAnswer } from "../claim-server/src/routes.js";
 import { handleRequest } from "../profile-server/src/routes.js";
 
 export const SECRET = "test-profile-secret-0123456789-0123456789";
 const SERVER = "https://profile.test";
 export const T = { ca: "tblCustomer1", pnl: "tblPnl00001", TC: "tblProfileTC", ZYRA: "tblProfileZY", log: "tblClaimLog1", logins: "tblLogins001", inquiry: "tblInquiry01" };
+const HOUR = 3_600_000;
 export const AT = Date.parse("2026-12-30T10:00:00+08:00");
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
@@ -84,7 +88,7 @@ class Sheet {
   }
 }
 
-export async function world(t, { write = true, read = false, seeded = true, server = true, inquiries = false, tabRows } = {}) {
+export async function world(t, { write = true, read = false, seeded = true, server = true, inquiries = false, daily = false, tabRows } = {}) {
   const realNow = Date.now, realFetch = globalThis.fetch, started = realNow();
   const w = { offset: 0, tables: {}, calls: [], sent: [], down: false, onLark: null, serverDown: false, background: [], kv: new Kv(), sheet: new Sheet() };
   const clock = () => AT + w.offset + (realNow() - started);
@@ -159,7 +163,15 @@ export async function world(t, { write = true, read = false, seeded = true, serv
   const background = (promise) => { w.background.push(promise.catch((error) => { w.failed = error; })); };
   const workerEnv = { ...env };
   const hubStorage = w.hubStorage = new Storage();
-  const makeHub = () => new ProfileHub({ storage: hubStorage, lark: profileLark(workerEnv), inquiries: { table: inquiryTable(workerEnv), sheet: inquirySheet(workerEnv), ...(tabRows ? { tabRows } : {}) }, wake: (player) => ledgerFor(player.key).run(), now: clock, background });
+  // The real claim database, filled in by the test: a claim or an undo of the log, and an old claim.
+  const claimBook = w.claimBook = new ClaimBookWithOld({ storage: new Storage(), base: null, sheet: null, oldSheet: null, now: clock });
+  w.claimDown = false; w.claimCalls = 0;
+  workerEnv.CLAIM_LOG = { idFromName: (n) => n, get: () => ({ ask: async (what, input) => { w.claimCalls += 1; if (w.claimDown) throw new Error("claims down"); return structuredClone(await claimAnswer(claimBook, what, input)); } }) };
+  w.claimLine = (caseId, amount, over = {}) => claimBook.add({ chat: "CHAT1", thread: `TH-${caseId}`, account: "lc1", agent: "Amy", brand: "RM", program: "ltvTest", inquiry: "TOP LTV", amount, at: clock() - HOUR, case_id: caseId, atl: "", ...over }, {});
+  let olds = 0;
+  w.oldClaim = (amount, over = {}) => { const row = { case_id: `recOld${String(++olds).padStart(6, "0")}`, chat: "CHAT1", thread: `TO-${olds}`, account: "", agent: "Amy", brand: "RM", program: "", inquiry: "TOP P&L", amount, at: 1, atl: "", username: "player1", source: "July", note: "", ...over }, names = Object.keys(row); claimBook.sql.exec(`INSERT INTO old_claims (${names.join(", ")}) VALUES (${names.map(() => "?").join(", ")})`, ...Object.values(row)); return row.case_id; };
+  w.dailyOn = daily;
+  const makeHub = () => new ProfileHub({ storage: hubStorage, daily: dailyOf({ ...workerEnv, DAILY_CHECK: w.dailyOn ? "on" : "off", DAILY_CHECK_TABLES: T.ca }), lark: profileLark(workerEnv), inquiries: { table: inquiryTable(workerEnv), sheet: inquirySheet(workerEnv), ...(tabRows ? { tabRows } : {}) }, wake: (player) => ledgerFor(player.key).run(), now: clock, background });
   // `oldHeld`: the old rows wait, so a test can look at the time before they are in.
   const heldHub = () => { const hub = makeHub(), { oldDue } = hub.book; hub.book.oldDue = async function () { return w.oldHeld ? 0 : oldDue.call(this); }; return hub; };
   w.hub = heldHub();
@@ -175,6 +187,8 @@ export async function world(t, { write = true, read = false, seeded = true, serv
   };
   const hubStub = new Proxy({}, { get: (_, name) => (name === "inquiries" ? (what, ...input) => w.hub.book[what](...input).catch((error) => { if (error.status === 400) return { refused: error.message }; throw error; })
     : name === "inquiryReport" ? async (query) => w.hub.reportOf(query) : name === "inquiryDetail" ? async (query, how) => w.hub.detail(query, how) : name === "inquiryOptions" ? async () => w.hub.options()
+    : name === "checkStart" ? (mode) => w.hub.daily.start(mode).catch((error) => { if (error.status === 400) return { refused: error.message }; throw error; })
+    : name === "checkResult" ? (id) => w.hub.daily.result(id) : name === "checkResolve" ? (id, how) => w.hub.daily.resolve(id, how)
     : name === "inquiriesGoLive" ? (input) => w.hub.inquiriesGoLive(input).catch((error) => { if (error.status === 400) return { refused: error.message }; throw error; })
     : (...args) => w.hub[name](...args)) });
   Object.assign(workerEnv, { PROFILE_HUB: { idFromName: (n) => n, get: () => hubStub }, PROFILE_PLAYER: { idFromName: (n) => n, get: (key) => ({ ask: async (what, input) => structuredClone(await ledgerFor(key)[what](input)) }) } });

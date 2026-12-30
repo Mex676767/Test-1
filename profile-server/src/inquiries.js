@@ -648,8 +648,9 @@ export class InquiryBook {
     });
   }
   // The cases of the Customer Approaching table, a few players at a time. mode "check" writes nothing; "add" counts what is not
-  // counted yet, and catches up changes.
-  async cases({ players, mode }) {
+  // counted yet, and catches up changes. onlyMissing (the daily check): a case that was counted, waits, or is from before
+  // COUNTED_UNTIL is left alone, so nothing that is there already is ever changed.
+  async cases({ players, mode, onlyMissing = false }) {
     const counts = (await this.storage.get("counts")) || {};
     if (!counts.TC?.at || !counts.ZYRA?.at) throw refused(NO_COPY);
     if (mode === "add" && !(await this.on())) return { off: true };
@@ -665,7 +666,8 @@ export class InquiryBook {
         for (const item of cases) {
           const report = { caseId: item.caseId, createdAt: item.createdAt, table: item.table, player, before: item.inquiry, after: item.inquiry, at: item.modifiedAt || item.createdAt }, old = known.get(item.caseId);
           let verdict, added = 0;
-          if (old) {
+          if (onlyMissing && (old || later(item) || ["waiting", "held"].some((name) => this.all(`SELECT 1 AS yes FROM ${name} WHERE case_id = ?`, item.caseId).length))) verdict = old ? "known" : "waits";
+          else if (old) {
             const has = this.all("SELECT inquiry FROM inquiries WHERE case_id = ? AND case_id <> '' AND count > 0", item.caseId).map((row) => row.inquiry), want = inquiriesOf(item.inquiry);
             const equal = nothingChosen(item.inquiry) || report.at < old.seen || (old.player === player.key && has.length === want.length && want.every(({ name }) => has.some((one) => same(one, name))));
             verdict = equal ? "known" : "edited";

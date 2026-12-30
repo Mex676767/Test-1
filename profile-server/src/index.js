@@ -7,6 +7,7 @@ import { PlayerLedger } from "./ledger.js";
 import { ProfileHub } from "./hub.js";
 import { profileLark } from "./lark-profile.js";
 import { inquirySheet, inquiryTable } from "./lark-inquiry.js";
+import { dailyOf } from "./daily-check.js";
 import { handleRequest, hubOf, ledgerOf } from "./routes.js";
 
 export class ProfilePlayer extends DurableObject {
@@ -26,7 +27,7 @@ export class ProfileHubObject extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.hub = new ProfileHub({
-      storage: ctx.storage, lark: profileLark(env), inquiries: { table: inquiryTable(env), sheet: inquirySheet(env) }, wake: (player) => ledgerOf(env, player).ask("run"),
+      storage: ctx.storage, lark: profileLark(env), inquiries: { table: inquiryTable(env), sheet: inquirySheet(env) }, daily: dailyOf(env), wake: (player) => ledgerOf(env, player).ask("run"),
       background: (promise) => ctx.waitUntil(promise.catch((error) => console.error("inquiries", error?.message))),
     });
   }
@@ -48,6 +49,9 @@ export class ProfileHubObject extends DurableObject {
   // Inquiries: saved cases, the report, and the script's steps. A refusal is an answer here too.
   async inquiries(what, ...input) { try { return await this.hub.book[what](...input); } catch (error) { if (error?.status === 400) return { refused: error.message }; throw error; } }
   async inquiriesGoLive(input) { try { return await this.hub.inquiriesGoLive(input); } catch (error) { if (error?.status === 400) return { refused: error.message }; throw error; } }
+  async checkStart(mode) { try { return await this.hub.daily.start(mode); } catch (error) { if (error?.status === 400) return { refused: error.message }; throw error; } }
+  checkResult(id) { return this.hub.daily.result(id); }
+  checkResolve(id, how) { return this.hub.daily.resolve(id, how); }
   inquiriesAdded(input) { return this.hub.inquiriesAdded(input); }
   inquiryReport(query) { return this.hub.reportOf(query); }
   inquiryDetail(query, how) { return this.hub.detail(query, how); }

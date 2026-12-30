@@ -64,5 +64,11 @@ try {
   await check((await post("inquiryreport", { query: { by: ["week"] } })).report?.total === 0, "the report's SQL");
   await check((await post("inquirystatus")).old === null, "inquiry status");
   await check((await post("inquirycases", { mode: "check", players: [] })).status === 400, "the script needs the copy of the profile tables first");
+  // The daily check is OFF; by hand it runs in the background, and says why it cannot without Lark keys.
+  await check((await post("overview")).daily?.on === false && (await post("checkstart", { mode: "add" })).status === 400 && (await post("checkstart", { mode: "x" })).status === 400, "the daily check starts OFF");
+  const { id } = await post("checkstart", { mode: "dry" });
+  let result = {};
+  for (let i = 0; i < 40 && !result.done; i++) { await wait(500); result = await post("checkresult", { id }); }
+  await check(result.done === true && !!result.error, `a dry run without Lark keys: ${JSON.stringify(result)}`);
   await finish(0, "profile server smoke ok: secret, switches, old claims and a waiting change, the player table and the inquiries in the real runtime");
 } catch (error) { await finish(1, error.stack || error.message); }
