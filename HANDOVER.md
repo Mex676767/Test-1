@@ -261,11 +261,21 @@ The same Worker counts every player inquiry. **The main copy is the hub's own SQ
 
 **Moving to a new month's Customer Approaching table:** set `CA_TABLES` to both table IDs (the new one first) before running a script. A case that is in both is counted once.
 
-**The daily check** (`profile-server/src/daily-check.js`, sums in `claim-totals.js`): 17:00 Malaysia, only with `DAILY_CHECK` = `on` in `profile-server/wrangler.jsonc` (default `off`). It reads the tables in `DAILY_CHECK_TABLES` once, page by page, and looks 7 days back, so a late P&L sync is picked up the next day.
+**The daily check** (`profile-server/src/daily-check.js`, sums in `claim-totals.js`): 17:00 Malaysia, only with `DAILY_CHECK` = `on` in `profile-server/wrangler.jsonc` (on since 30/12/2026). It reads the tables in `DAILY_CHECK_TABLES` once, page by page, and looks 7 days back, so a late P&L sync is picked up the next day.
 - *Missing inquiries:* cases since 28/12/2026 22:17 whose player got a Player Profile row later. Same code and key as a save (`cases` with `onlyMissing`): a case that is known, waits or is older is left alone.
 - *Total Claim too low:* rows made since 29/12/2026 00:00. Compared with `old_claims` and `lines` of the claim Worker, asked through the binding `CLAIM_LOG` (`claimlines`, `oldof`: read only, not on the internet). A claim counts once by record ID, or by thread + amount + inquiry; never by chat ID; without a thread nothing is put together. The same program and inquiry on one record ID is one claim, with the newest amount and never more than the undos left open. A new claim's username comes from its Customer Approaching row; not found = listed. The 12hour Booster and claims of the last 10 minutes are left out. Before a player is listed, the row is read in Lark once more. It never writes a total.
+- *Empty and missing rows:* claims of the log, of every player, whose row has no Released amount or no tick at Claim Secret (one line per row, `empty:<record id>`, goes by itself when the row is filled in), and claims whose row is gone (`lost:claims`). Listed only, nothing is written. `DAILY_CHECK_REPLACED` = "old id=new id": rows the owner replaced.
 - No new case for 24 hours (`noNew`): the admin page says that `DAILY_CHECK_TABLES` may miss a new month's table.
 - When it fails it tries again every 10 minutes, 6 times, then the next day. By hand: `scripts/inquiry-catchup.mjs` (dry run; `--add`). Go live and switch off: `DAILY-CHECK-GUIDE.md`.
+
+## 10b. Claims and inquiries Lark did not take
+
+A save is always for the row and the player it was made for, and it never makes a row (updates by record ID only). `UNSAVED-CLAIMS-GUIDE.md` has the go-live steps.
+- **Widget** (`app.js`, "Saves that are not in Lark yet"): `pendingSave` on the card is the save that is on its way or failed. When another player is looked up it moves to `rc-unsaved-cases` (localStorage) and is sent again from there; the card is cleared for the new player. A claim pressed during another save, or on a recorded case, is saved right after by itself. The warning is on the card and in Needs attention until Lark has it.
+- **Site** (`functions/_lib/unsaved-cases.js`): a failed save is also kept in KV `case-unsaved:<agent>:<record id>` (90 days), because an incognito window forgets everything. `/lark-stale-records` sends it again when that agent's widget is open (at once on opening, then every 4 minutes; after failures up to an hour apart).
+- **Sent again** (`retry: true` in `/lark-record`): written only when the row is empty, says the same, or is still what it was before (`was`); a claim only when the claim log does not say it was undone. Claim log away: it waits. Row deleted: it stops.
+- **Limit:** a save that never reached the site (no internet) from an incognito window that is then closed is lost for the row. If its claim line did arrive, the daily check lists it.
+- **Is there a claim on this row?** `functions/_lib/case-claims.js` asks the claim Worker (`caseclaims`, by record ID). Used by Remove, the Unknown tick, `/lark-delete-record` and the free bonus limit in `/lark-search`. The 90-day cleanup (`qa-retention.js`) does not ask.
 
 ## 11. Greeting server (Auto FRT)
 

@@ -1,7 +1,7 @@
 // Runs the profile Worker (profile-server/) in the real Workers runtime. It gets no Lark keys, so it cannot call Lark: this
 // checks what the fakes cannot, that it loads, keeps its state in the two Durable Objects and answers only with the secret.
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -9,6 +9,7 @@ const WRANGLER = process.env.WRANGLER_VERSION || "3.114.17";
 const PORT = Number(process.env.SMOKE_PORT || 8797);
 const BASE = `http://127.0.0.1:${PORT}`;
 const SECRET = "smoke-test-secret-0123456789-0123456789";
+const dailyOn = /"DAILY_CHECK":\s*"on"/.test(readFileSync("profile-server/wrangler.jsonc", "utf8"));
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const state = mkdtempSync(join(tmpdir(), "profile-smoke-"));
@@ -64,8 +65,8 @@ try {
   await check((await post("inquiryreport", { query: { by: ["week"] } })).report?.total === 0, "the report's SQL");
   await check((await post("inquirystatus")).old === null, "inquiry status");
   await check((await post("inquirycases", { mode: "check", players: [] })).status === 400, "the script needs the copy of the profile tables first");
-  // The daily check is OFF; by hand it runs in the background, and says why it cannot without Lark keys.
-  await check((await post("overview")).daily?.on === false && (await post("checkstart", { mode: "add" })).status === 400 && (await post("checkstart", { mode: "x" })).status === 400, "the daily check starts OFF");
+  // The daily check is ON or OFF as wrangler.jsonc says; by hand it runs in the background, and says why it cannot without Lark keys.
+  await check((await post("overview")).daily?.on === dailyOn && (await post("checkstart", { mode: "add" })).status === 400 && (await post("checkstart", { mode: "x" })).status === 400, "the daily check is as wrangler.jsonc says");
   const { id } = await post("checkstart", { mode: "dry" });
   let result = {};
   for (let i = 0; i < 40 && !result.done; i++) { await wait(500); result = await post("checkresult", { id }); }

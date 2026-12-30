@@ -36,6 +36,8 @@ try {
   await check((await post("save", claim)).existing === false && (await post("save", claim)).existing === true, "the same claim is one line");
   await check((await post("save", { ...claim, claim: { program: "x", amount: "much" } })).status === 400, "a wrong amount is refused");
   await check((await post("save", { ...claim, eventTime: at + 1_000, claim: undefined, remove: true })).existing === false, "an undo is taken");
+  const onCase = await post("caseclaims", { cases: [claim.caRecordId, "recNone"] }), mine = onCase.cases?.[claim.caRecordId];
+  await check(onCase.ok && mine?.undone === true && mine.open.length === 0 && !onCase.cases.recNone, `claims on a row: ${JSON.stringify(onCase)}`);
   const synced = await post("sync");
   // Without Lark settings nothing can be sent: both lines are kept and wait. The undo goes by the database alone.
   await check(synced.ok && synced.waitingBase === 2 && synced.waitingSheet === 2 && synced.undos === 0, `sync: ${JSON.stringify(synced)}`);

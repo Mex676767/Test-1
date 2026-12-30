@@ -4,7 +4,7 @@
 // two monthly tables). Never by the chat ID: a player keeps one chat for months. Without a thread nothing is put together,
 // and the claim is named, so the admin can look.
 import { normalizeInquiries } from "../../functions/_lib/inquiries.js";
-import { COUNTERS, NEVER_COUNTS, playerOf } from "../../functions/_lib/player-profile.js";
+import { centsIn, COUNTERS, NEVER_COUNTS, playerOf } from "../../functions/_lib/player-profile.js";
 
 export const SETTLES_MS = 10 * 60_000; // a claim or an undo made so short ago may still be on its way to the profile
 const word = (value) => String(value ?? "").replace(/\s+/g, " ").trim();
@@ -52,19 +52,34 @@ export function once(claims) {
   return kept;
 }
 
+// "old id = new id, ..." -> a claim on a row that was replaced by another one, with the owner's OK, counts as on that row.
+export function replacedRows(text) {
+  const map = new Map(String(text || "").split(",").map((pair) => pair.split("=").map((id) => id.trim())).filter(([from, to]) => from && to && from !== to));
+  return (id) => map.get(id) || id;
+}
+// A Released amount that cannot be read is something an agent or admin typed: not an empty one.
+const hasAmount = (value) => { try { return !!centsIn(value); } catch (_) { return true; } };
+
 // profiles: [{ recordId, player, brand, cents (Total Claim: zero or negative) }]; lines: the claim log; old: the old claims of
 // these players [{ caseId, player, inquiry, thread, cents }]; caseOf: record ID -> its Customer Approaching row, or nothing;
 // waiting: cases whose claim is on the problem list already, because it could not be written to the profile yet.
 //   low  -> profiles that say less than the claims there are
 //   lost -> claims of the log without a Customer Approaching row (or without a username in it): whose they are is not known.
 //           Never an old claim: those have their username in the claim database
+//   empty -> claims of the log, of every player, whose row is there but has no amount or no tick at Claim Secret
 //   noRow -> the lines of the log with an amount, undos too, whose row is not there: the same count the owner makes by hand
 export function compareTotals({ profiles, lines, old, caseOf, waiting = new Set(), now }) {
-  const { open, known } = openClaims(lines, { now }), mine = new Map(profiles.map(({ player }) => [player, []])), lost = [];
+  const { open, known } = openClaims(lines, { now }), mine = new Map(profiles.map(({ player }) => [player, []])), lost = [], empty = new Map();
   for (const claim of open) {
     if (waiting.has(claim.caseId)) continue;
     const row = caseOf(claim.caseId);
     if (!row || !word(row.username)) { lost.push(claim); continue; }
+    const noAmount = !hasAmount(row.amount), noSecret = row.claimSecret !== true;
+    if (noAmount || noSecret) {
+      const one = empty.get(claim.caseId) || { caseId: claim.caseId, brand: row.brand || claim.brand, cents: 0, bonuses: [], noAmount, noSecret };
+      one.cents += claim.cents; one.bonuses.push(claim.inquiry);
+      empty.set(claim.caseId, one);
+    }
     mine.get(playerOf(row.username, row.brand)?.key)?.push({ ...claim, unticked: row.claimSecret !== true });
   }
   // The claim log is newer than the old claims: a case that is in both counts with what the log says.
@@ -76,5 +91,5 @@ export function compareTotals({ profiles, lines, old, caseOf, waiting = new Set(
     low.push({ ...profile, found: cents, claims: claims.length, noThread: claims.filter((claim) => !word(claim.thread)).map((claim) => claim.caseId), unticked: claims.filter((claim) => claim.unticked).map((claim) => claim.caseId) });
   }
   const without = lines.filter((line) => line.cents && !caseOf(line.caseId)), sum = (sign) => without.reduce((all, { cents }) => all + Math.max(0, sign * cents), 0);
-  return { low: low.sort((a, b) => (b.found + b.cents) - (a.found + a.cents)), lost, noRow: { lines: without.length, claimed: sum(1), undone: sum(-1) } };
+  return { low: low.sort((a, b) => (b.found + b.cents) - (a.found + a.cents)), lost, empty: [...empty.values()], noRow: { lines: without.length, claimed: sum(1), undone: sum(-1) } };
 }

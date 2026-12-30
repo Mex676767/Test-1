@@ -1,6 +1,6 @@
 // What the widget's server and the script may ask. Everything can safely be asked again.
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
-const WHAT = new Set(["save", "lines", "log", "status", "setup", "copy", "sync", "list", "comparebase", "comparesheet", "readers", "basetable",
+const WHAT = new Set(["save", "lines", "caseclaims", "log", "status", "setup", "copy", "sync", "list", "comparebase", "comparesheet", "readers", "basetable",
   "oldsetup", "oldsave", "oldsheet", "oldlist", "oldcompare"]); // the old monthly tables: old-claims.js
 
 async function sameText(a, b) {
