@@ -47,10 +47,9 @@ export class Check extends DurableObject {
     live: async () => { await this.hub.setSwitch({ name: "read", on: true, by: "check" }); await this.hub.inquiriesGoLive({ by: "check" }); await this.hub.inquiriesAdded({ epoch: (await this.hub.switches()).inquiryEpoch }); },
     save: async ({ from, to, names }) => { for (let i = from; i < to; i++) { const player = who(i % PLAYERS); await this.hub.book.event({ caseId: `recCheck${String(i).padStart(8, "0")}`, createdAt: NEW_CASES + i * 60_000, table: "tblCheck", player, was: player, before: [], after: names, at: Date.now() + this.offset }); } },
     batch: async () => { this.offset += 360_000; await this.hub.book.alarm(); return { left: (await this.hub.book.status()).waiting }; },
-    night: async () => {
-      const now = Date.now() + this.offset; this.offset += Math.floor(now / DAY) * DAY + DAY + 20.1 * 3_600_000 - now;
-      let steps = 0; do { await this.hub.book.oldStep(); steps += 1; this.offset += 20_000; } while (!this.hub.book.done && this.hub.book.kept.at - (Date.now() + this.offset) < 3_600_000);
-      return { steps, ...this.hub.book.kept, used: await this.hub.used() };
+    old: async () => {
+      let steps = 0, longest = 0; do { const from = Date.now(); await this.hub.book.oldStep(); longest = Math.max(longest, Date.now() - from); steps += 1; this.offset += 20_000; } while (!this.hub.book.done && !this.hub.book.kept.stopped && !this.hub.book.kept.full && steps < 500);
+      return { steps, longest, ...this.hub.book.kept, used: await this.hub.used() };
     },
     report: async (query) => { const { total, players, groups, leftOut } = await this.hub.reportOf(query); return { total, players, groups, leftOut }; },
     detail: async ({ query, group }) => (await this.hub.detail(query, { group })).count,

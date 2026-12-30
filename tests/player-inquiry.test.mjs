@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { AT, HEADER, SECRET, T, world } from "./profile-world.mjs";
 import { inquiriesOf, inquiryOf, INQUIRY_COLUMNS } from "../functions/_lib/inquiry-groups.js";
 import { FIRST_NEW, weekOf } from "../profile-server/src/inquiries.js";
-import { inNight, LINES_A_STEP, NIGHT_WRITES } from "../profile-server/src/old-inquiries.js";
+import { DAY_WRITES, IMPORT_WRITES, LINES_A_STEP, STEP_EVERY_MS } from "../profile-server/src/old-inquiries.js";
 import { inquiryImport } from "../scripts/inquiry-import.mjs";
 
 const MIN = 60_000, HOUR = 60 * MIN;
@@ -341,33 +341,46 @@ test("the tab was sorted by hand: a correction is searched for, but new lines ar
   assert.ok(w.mostCalls <= 50); assert.deepEqual(await problems(w), []);
 });
 
-// ---- the old rows, every night ----
-const live = async (t, options, before = () => {}) => { const w = await old(t, options); await before(w); await script(w, "add"); return w; };
+// ---- the old rows, one small step after the other ----
+// `live`: the new cases are in, the old rows still wait (w.oldIn() or go() lets them in).
+const live = async (t, options, before = () => {}) => { const w = await old(t, options); await before(w); w.oldHeld = true; await script(w, "add"); return w; };
+const go = async (w) => { w.oldHeld = false; await w.hub.plan(); };
 const saved = (w) => w.hub.all(`SELECT COUNT(*) AS n FROM inquiries WHERE id < ${FIRST_NEW}`)[0].n;
-test("the old rows come in by themselves, only at night; Lark is only read, the totals stay, and nothing starts before --add", async (t) => {
+const to = (w, time) => w.pass((((time - Date.now()) % (24 * HOUR)) + 24 * HOUR) % (24 * HOUR));
+const manyLines = (w) => { for (let i = 0; i < 6_000; i++) w.sheet.old("2026-11-02", "10:00", "RM", `many${i % 700}`, "KYC"); w.sheet.tabs[0].rows = 6_100; w.sheet.tabs[0].lines[3_000][5] = "x"; };
+const manyIn = async (w) => { assert.deepEqual([saved(w), w.hub.all("SELECT SUM(count) AS n FROM inquiries WHERE id < ?", FIRST_NEW)[0].n, await problems(w)], [6_004, 8 + 5_999, ["inq:old:old"]]); assert.match((await w.hub.overview()).problems[0].reason, /line 3001/); };
+test("the old rows come in by themselves right after --add, at any hour; Lark is only read, the totals stay, and nothing starts before --add", async (t) => {
   const w = await old(t); await w.hub.inquiriesGoLive({ by: "a" }); await w.pass(24 * HOUR); assert.equal(saved(w), 0);
-  await script(w, "add"); assert.equal(saved(w), 0, "not in the day"); const before = lark(w); let done = 0;
-  const step = w.hub.book.oldStep; w.hub.book.oldStep = function () { done += 1; assert.ok(inNight(Date.now()) || Date.now() % (24 * HOUR) >= 23.75 * HOUR, new Date(Date.now()).toISOString()); return step.call(this); };
-  assert.equal(await w.oldIn(), 1); assert.ok(done > 3); assert.deepEqual([saved(w), lark(w) === before], [5, true]);
+  const before = lark(w); await to(w, 4 * HOUR); await script(w, "add"); // noon in Malaysia
+  assert.ok((await w.oldIn()) < 10 * MIN); assert.deepEqual([saved(w), lark(w) === before], [5, true]);
   assert.deepEqual((await w.hub.book.status()).old.done, true); assert.deepEqual(await problems(w), []);
   await say(w, w.openCase(), "KYC"); await batch(w); assert.equal(w.inquiryRow()["Total Inquiries"], 7); assert.equal((await script(w, "compare")).match, true);
 });
-test("more old rows than one night may add: a safe amount each night, it goes on after a restart, and nothing is there twice", async (t) => {
-  const w = await old(t); for (let i = 0; i < 6_000; i++) w.sheet.old("2026-11-02", "10:00", "RM", `many${i % 700}`, "KYC"); w.sheet.tabs[0].rows = 6_100; w.sheet.tabs[0].lines[3_000][5] = "x";
-  await script(w, "add"); const perNight = [];
-  for (let night = 0; night < 9 && !w.hub.book.done; night++) {
-    await w.pass(((20 * HOUR - (Date.now() % (24 * HOUR))) + 24 * HOUR) % (24 * HOUR) - MIN);
-    // Most of the night's amount is used already, so each night does three steps.
-    if (w.hub.book.kept.phase === "rows") await w.hub.book.keep({ day: Math.floor(Date.now() / (24 * HOUR)) * 24 * HOUR, night: NIGHT_WRITES - 1_600 - 2.5 * LINES_A_STEP });
-    const had = saved(w); await w.pass(HOUR); if (saved(w) > had) perNight.push(saved(w) - had); if (night === 1) w.restart(); await w.hub.book.load(); await w.pass(4 * HOUR);
-  }
-  assert.ok(perNight.length >= 4 && perNight.every((n) => n <= 3 * LINES_A_STEP), String(perNight));
-  assert.deepEqual([saved(w), w.hub.all("SELECT SUM(count) AS n FROM inquiries")[0].n, await problems(w)], [6_004, 8 + 5_999, ["inq:old:old"]]); assert.match((await w.hub.overview()).problems[0].reason, /line 3001/);
+test("500 old lines a step with 20 seconds between; an agent's inquiry meanwhile is counted and written as always; a restart in the middle adds nothing twice", async (t) => {
+  const w = await old(t); manyLines(w); w.oldHeld = true; await script(w, "add"); const steps = [];
+  const watch = () => { const { book } = w.hub, step = book.oldStep; book.oldStep = async function () { const had = saved(w), at = Date.now(); await step.call(this); steps.push([at, saved(w) - had]); }; };
+  watch(); await go(w); await w.pass(70_000); const had = saved(w); assert.ok(had >= 1_000 && had < 6_004, String(had));
+  await say(w, w.openCase(), "KYC"); w.restart(); watch(); await w.settle(); await batch(w); assert.equal(w.inquiryRow().KYC, 2); assert.equal(lines(w).at(-1)[0], "KYC"); assert.equal(w.hub.book.done, false);
+  const took = await w.oldIn(); assert.ok(took < 30 * MIN, String(took)); await batch(w); await manyIn(w);
+  assert.ok(steps.every(([at, n], i) => n <= LINES_A_STEP && (!i || at - steps[i - 1][0] >= STEP_EVERY_MS - 1_000)), JSON.stringify(steps)); assert.equal((await script(w, "compare")).match, true);
 });
-test("a busy day: no old rows that night, so the free limit is left for the agents; the next night goes on", async (t) => {
-  const w = await live(t); await w.pass(((20 * HOUR - (Date.now() % (24 * HOUR))) + 24 * HOUR) % (24 * HOUR) - MIN);
-  await w.hubStorage.put("used", { day: new Date(Date.now()).toISOString().slice(0, 10), read: 0, written: 60_001 }); await w.pass(4 * HOUR); assert.equal(saved(w), 0);
-  await w.pass(24 * HOUR); assert.equal(saved(w), 5);
+test("the version before waited for 04:00: after the deploy the old rows begin at the first sign of life, whatever time or alarm was kept", async (t) => {
+  for (const at of [undefined, 1]) {
+    const w = await live(t); const four = Math.ceil(Date.now() / (24 * HOUR)) * 24 * HOUR + 20 * HOUR;
+    if (at) await w.hub.book.keep({ at: four }); await w.hubStorage.setAlarm(four); w.oldHeld = false;
+    w.restart(); await w.settle(); assert.ok(w.hubStorage.alarmAt <= Date.now() + 1_000); await w.pass(2_000); assert.equal(saved(w), 5); assert.ok((await w.oldIn()) < 10 * MIN); assert.equal((await script(w, "compare")).match, true);
+  }
+  // Not ON yet, or --add did not run to its end: a start changes nothing.
+  const w = await old(t); await w.hubStorage.setAlarm(5e12); w.restart(); await w.settle(); assert.equal(w.hubStorage.alarmAt, 5e12);
+  await w.hub.inquiriesGoLive({ by: "a" }); await w.hubStorage.setAlarm(5e12); w.restart(); await w.settle(); assert.equal(w.hubStorage.alarmAt, 5e12); assert.equal(saved(w), 0);
+});
+test("the safety limits of a day: the old rows stop, also over a restart, go on at 08:00, and nothing is there twice", async (t) => {
+  const w = await old(t); manyLines(w); w.oldHeld = true; await script(w, "add"); await to(w, 4 * HOUR); await w.hub.book.load();
+  const day = Math.floor(Date.now() / (24 * HOUR)) * 24 * HOUR; await w.hub.book.keep({ day, night: IMPORT_WRITES - 1_600 - 2.5 * LINES_A_STEP }); await go(w);
+  await w.pass(3 * HOUR); const had = saved(w); assert.ok(had > 0 && had <= 3 * LINES_A_STEP, String(had)); w.restart(); await w.settle(); await w.pass(3 * HOUR); assert.equal(saved(w), had); assert.equal((await w.hub.book.load()).at, day + 24 * HOUR);
+  await to(w, 0); await w.pass(HOUR); assert.equal(w.hub.book.done, true); await manyIn(w);
+  const busy = await live(t); await to(busy, 4 * HOUR); await busy.hubStorage.put("used", { day: new Date(Date.now()).toISOString().slice(0, 10), read: 0, written: DAY_WRITES + 1 });
+  await go(busy); await busy.pass(10 * HOUR); assert.equal(saved(busy), 0); await to(busy, 0); await busy.pass(HOUR); assert.equal(saved(busy), 5);
 });
 test("an old case that is saved again waits for the old rows, then: the same = nothing, changed = the old line is corrected, not there = added; never twice", async (t) => {
   let ids; const w = await live(t, {}, (one) => {
@@ -387,7 +400,7 @@ test("old cases where more than one old line fits go to the admin list; 'Fixed b
 });
 test("the sheet is changed while the old rows come in: a corrected line is taken over; a sorted sheet stops it until it is in order again", async (t) => {
   const w = await live(t, {}, (one) => { one.openCase({ Inquiry: ["Feedback"] }, { createdAt: FRESH }); }); const tab = w.sheet.tabs[0];
-  await w.pass(((20 * HOUR - (Date.now() % (24 * HOUR))) + 24 * HOUR) % (24 * HOUR)); await w.pass(30_000); assert.equal(saved(w), 5); tab.lines[4][4] = "OTP failure";
+  await go(w); await w.pass(2_000); assert.equal(saved(w), 5); tab.lines[4][4] = "OTP failure";
   const [first] = tab.lines.splice(6, 1); tab.lines.splice(3, 0, first); await w.pass(2 * HOUR); assert.equal(w.hub.book.done, false); assert.deepEqual(await problems(w), ["inq:old:old"]); assert.match((await w.hub.book.status()).old.stopped, /Case ID/);
   tab.lines.splice(3, 1); tab.lines.push(first); await w.oldIn(); assert.deepEqual([saved(w), w.hub.all("SELECT inquiry FROM inquiries WHERE id = 5")[0].inquiry], [5, "OTP failure"]);
   // The table says KYC for it, the sheet OTP failure: the table keeps its number until the admin decides.
@@ -406,10 +419,9 @@ test("a player with old lines but no row in the table: the row begins with the n
   assert.equal(lost, 1); assert.deepEqual([w.inquiryRow("gone1")["Total Inquiries"], w.inquiryRow("gone1").Feedback], [1, 1]);
   await w.oldIn(); await batch(w); assert.deepEqual([w.inquiryRow("gone1")["Total Inquiries"], w.inquiryRow("gone1").KYC, await problems(w)], [2, 1, []]); assert.equal((await script(w, "compare")).match, true);
 });
-const night = (w) => w.pass(((20 * HOUR - (Date.now() % (24 * HOUR))) + 24 * HOUR) % (24 * HOUR));
 test("the last steps of the old rows: an old page mark, a sheet that changed four times, and a restart just before the end do not stop them for good", async (t) => {
   const w = await live(t, {}, (one) => { one.openCase({ Inquiry: ["Feedback"] }, { createdAt: FRESH }); one.player({ fields: { Username: "gone1" } }); one.openCase({ Inquiry: ["Feedback"], Username: "gone1" }, { createdAt: FRESH }); return copyAgain(one); });
-  await night(w); await w.hub.book.load(); const { book } = w.hub, real = book.old_check; let changes = 5;
+  await go(w); await w.hub.book.load(); const { book } = w.hub, real = book.old_check; let changes = 5;
   book.old_check = function () { if (this.kept.next > this.kept.end && changes-- > 0) this.kept.changed = 1; return real.call(this); };
   const page = book.table.page; let refuse = true, asked = 0; book.table.page = async (token) => { asked += 1; if (token === "old") throw new Error("InvalidPageToken"); const got = await page.call(book.table, token); return refuse && !token ? { ...got, next: "old" } : got; };
   await w.pass(3.5 * HOUR); assert.deepEqual([book.done, book.kept.phase], [false, "table"]); assert.ok(asked > 1); refuse = false;

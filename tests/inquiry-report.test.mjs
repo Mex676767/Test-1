@@ -26,7 +26,7 @@ const filled = async (t, more = () => {}) => {
   add("2026-10-01", "month only", "RM", "player1", "KYC", 5); add("2026-10-01", "month only", "JOM", "0123", "TOP P&L", 2);
   for (let i = 0; i < 60; i++) add("2026-12-01", `10:${String(i).padStart(2, "0")}`, "RM", "player1", "Game tips", 1);
   add("2026-12-03", "09:00", "JOM", "0123", "TOP P&L"); add("2026-12-03", "09:01", "JOM", "0123", "KYC"); add("2026-12-07", "09:00", "RM", "player1", "KYC");
-  more(add); await w.oldIn(); return w;
+  more(add); await w.oldIn(); await w.pass(3_600_000); return w; // the hour: the copy of the profile tables is read again
 };
 const report = async (w, query) => { const answer = await ask(w, "leader", "report", { query }); assert.equal(answer.ok, true, answer.error); return answer.report; };
 const rows = (got) => got.rows.map((row) => [row.k1, ...(row.k2 === undefined ? [] : [row.k2]), row.n, row.players]);
@@ -79,7 +79,7 @@ test("player table: total, last inquiry and its time, sorting, filters, and the 
 });
 test("while the old lines come in, the report and the player table say so; new inquiries are there at once", async (t) => {
   const w = await world(t, { write: false, read: true }); office(w); w.player(); w.sheet.old("2026-12-01", "10:00", "RM", "player1", "KYC"); w.row(T.inquiry, { Username: "player1", Brand: "RM", KYC: 1, "Total Inquiries": 1 });
-  await w.pass(3_700_000); await w.hub.inquiriesGoLive({ by: "a" }); await w.hub.inquiriesAdded({ epoch: 1 });
+  w.oldHeld = true; await w.pass(3_700_000); await w.hub.inquiriesGoLive({ by: "a" }); await w.hub.inquiriesAdded({ epoch: 1 });
   await w.save(w.openCase(), { inquiry: ["Feedback"], status: "Done", releasedAmount: "", claimSecret: false }); await w.settle(); await w.pass(400_000);
   const during = await report(w, { by: ["month"] }); assert.deepEqual([during.total, during.old], [1, { have: 0, all: 1 }]);
   const players = async () => { const { rows: [row], old } = await ask(w, "leader", "players", { query: {} }, profileHandler); return [row.inquiries, old, (await ask(w, "leader", "player", { id: row.id }, profileHandler)).player.inquiries.list.map((one) => [one.name, one.count])]; };

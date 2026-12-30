@@ -5,7 +5,7 @@ Run the commands in PowerShell, one at a time. Nothing is on until you run the g
 **Before you start**
 - Choose a quiet time.
 - The deletion of old rows in Customer Approaching must be finished.
-- Cloudflare: the free plan is enough. The old inquiries (91,846 lines) come into the app's database by themselves, a safe amount every night, so player search never stops.
+- Cloudflare: Workers Paid. The old inquiries (91,846 lines) come into the app's database by themselves, in small steps (about 2 hours), so agents can work as always.
 - Keep the secret keys in your password manager. Never paste them in a chat.
 
 ---
@@ -195,7 +195,7 @@ node "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\player-inq
 ```
 
 ### 7. The old lines
-Nothing to do. They come in every night between 04:00 and 07:45, for about 7 to 8 nights. The page Player Profile shows how many are in. Until then the Inquiry report shows too few inquiries for the months before 29/12/2026, and says so. The totals in the table Player Inquiry are right from the first day.
+Nothing to do. They come in by themselves right after `--add`, for about 2 hours. The page Player Profile shows how many are in. Until then the Inquiry report shows too few inquiries for the months before 29/12/2026, and says so. The totals in the table Player Inquiry are right from the first day.
 **Do not sort the tab "Inquiry Log 1" and do not insert or delete lines** while the old lines come in.
 
 ---

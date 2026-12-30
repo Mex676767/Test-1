@@ -160,8 +160,10 @@ export async function world(t, { write = true, read = false, seeded = true, serv
   const workerEnv = { ...env };
   const hubStorage = w.hubStorage = new Storage();
   const makeHub = () => new ProfileHub({ storage: hubStorage, lark: profileLark(workerEnv), inquiries: { table: inquiryTable(workerEnv), sheet: inquirySheet(workerEnv), ...(tabRows ? { tabRows } : {}) }, wake: (player) => ledgerFor(player.key).run(), now: clock, background });
-  w.hub = makeHub();
-  w.restart = () => { w.hub = makeHub(); };
+  // `oldHeld`: the old rows wait, so a test can look at the time before they are in.
+  const heldHub = () => { const hub = makeHub(), { oldDue } = hub.book; hub.book.oldDue = async function () { return w.oldHeld ? 0 : oldDue.call(this); }; return hub; };
+  w.hub = heldHub();
+  w.restart = () => { w.hub = heldHub(); };
   const ledgerFor = w.ledgerFor = (key, { restart = false } = {}) => {
     const kept = objects.get(key);
     if (kept && !restart) return kept.ledger;
@@ -233,12 +235,13 @@ export async function world(t, { write = true, read = false, seeded = true, serv
     return fields ? Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== 0)) : null;
   };
   w.counted = (username = "player1") => w.hub.all("SELECT inquiry, count FROM inquiries WHERE username = ? ORDER BY id", username).map((row) => `${row.inquiry}:${row.count}`);
-  // Nights go by until all old rows of the sheet are in the database.
+  // Time goes by until all old rows of the sheet are in the database.
   w.oldIn = async () => {
+    w.oldHeld = false;
     if (!(await w.hub.book.load()).end) await w.hub.inquiriesGoLive({ by: "a" });
     await w.hub.inquiriesAdded({ epoch: (await w.hub.switches()).inquiryEpoch });
-    let nights = 0; while (!(await w.hub.book.load()).done) { if (++nights > 12) throw new Error("the old rows do not get in"); await w.pass(86_400_000); }
-    return nights;
+    const from = clock(); while (!(await w.hub.book.load()).done) { if (clock() - from > 5 * 86_400_000) throw new Error("the old rows do not get in"); await w.pass(60_000); }
+    return clock() - from;
   };
   w.writes = () => w.calls.filter((call) => [T.TC, T.ZYRA].includes(call.table) && ["update", "create", "batch"].includes(call.kind));
   return w;

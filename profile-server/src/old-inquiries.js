@@ -1,10 +1,11 @@
-// The old rows of the Lark Sheet (the ones from before the go-live) come into the database last, and by themselves: some every
-// night, between 04:00 and 07:45 Malaysia time. Cloudflare's free day ends at 08:00, so what a day needed is known by then,
-// and even if a limit is reached it is free again soon after. The sheet and the Lark table are only read here.
+// The old rows of the Lark Sheet (the ones from before the go-live) come into the database last, and by themselves: one small
+// step every 20 seconds, day and night, until all are in (about 2 hours). Between two steps the agents' claims and inquiries are
+// saved as always. The account is on Workers Paid since 29/12/2026 (50 million rows written a month are included); the limits
+// below only stop a mistake from running on and on. The sheet and the Lark table are only read here.
 //
 // The state is the storage key `old` (this.kept). Its phases, each a small step at a time:
 //   rows   -> 500 lines a step into the database; the row's id is its line, so the same line is never added twice
-//   check  -> every line is compared with its row again; somebody may have changed the sheet in these nights
+//   check  -> every line is compared with its row again; somebody may have changed the sheet meanwhile
 //   people -> total and last inquiry of the players who had no new inquiry yet
 //   table  -> the Lark table's numbers are compared with the old rows; where they differ the table keeps its number (people.delta)
 //   done   -> from now on everything is counted from the database, and the cases that waited are looked at
@@ -14,27 +15,33 @@ import { toDisplay } from "../../functions/_lib/lark.js";
 import { caseText, cell, clockIn, dayIn, FIRST_NEW, isEmpty, marks, MONTH_ONLY, parts, same, valuesOf } from "./inquiry-cells.js";
 import { IF } from "./lark-inquiry.js";
 
-const HOUR = 3_600_000, DAY = 24 * HOUR;
-const FROM = 20 * HOUR, UNTIL = 23.75 * HOUR; // 04:00 and 07:45 in Malaysia, as UTC
+const DAY = 86_400_000;
 export const STEP_EVERY_MS = 20_000;
 const RETRY_MS = 10 * 60_000;
 export const LINES_A_STEP = 500;
 const CHECKED_A_STEP = 1_000, PEOPLE_A_STEP = 500, PASSES = 4;
-// Rows written to the database: at most this many by the old rows in one night, and nothing more when this object wrote so
-// many today. The free plan allows 100,000 a day for all servers together.
-export const NIGHT_WRITES = 30_000, DAY_WRITES = 60_000, DAY_READS = 3_000_000;
+// Safety limits for one day (08:00 to 08:00 Malaysia). The whole import needs about 200,000 written rows. When one is reached,
+// the old rows go on at 08:00: at most this many rows written by them, and nothing more when this object used so many today.
+export const IMPORT_WRITES = 500_000, DAY_WRITES = 1_000_000, DAY_READS = 50_000_000;
 const STEP_WRITES = 1_600;
 
-const dayStart = (ms) => Math.floor(ms / DAY) * DAY;
-export const inNight = (ms) => { const at = ms - dayStart(ms); return at >= FROM && at < UNTIL; };
-export const nextNight = (ms) => { const start = dayStart(ms) + FROM; return start > ms ? start : start + DAY; };
+const dayStart = (ms) => Math.floor(ms / DAY) * DAY; // 08:00 in Malaysia
 
 export const oldRows = {
   // When the next step is due; 0 when there is nothing to do. It begins after the catch-up of the new cases (`--add`).
   async oldDue() {
     const old = await this.load();
     if (!old.end || (old.done && !old.after) || !old.ready || !(await this.on())) return 0;
-    return old.at || (inNight(this.now()) ? this.now() : nextNight(this.now()));
+    // Only the daily limit (`full`) makes it wait longer than a retry. A time the version before kept (04:00) does not count.
+    return !old.at || (!old.full && old.at > this.now() + RETRY_MS) ? this.now() : old.at;
+  },
+  // The object has just started, after a deploy for example: its alarm can still be the one of the version before.
+  oldWake() {
+    return this.inLine(async () => {
+      const due = await this.oldDue(); if (!due) return;
+      const alarm = await this.storage.getAlarm();
+      if (!alarm || alarm > Math.max(due, this.now()) + STEP_EVERY_MS) await this.hub.plan();
+    });
   },
   // The new cases are in: the old rows may begin.
   oldMayStart() { return this.inLine(async () => { if (this.kept.end && !this.kept.ready) await this.keep({ ready: true }); }); },
@@ -43,22 +50,22 @@ export const oldRows = {
     return this.inLine(async () => {
       const now = this.now(), today = dayStart(now), old = this.kept;
       if (!old.end || (old.done && !old.after)) return;
-      const tonight = old.day === today ? old.night || 0 : 0, used = await this.hub.used();
-      if (!inNight(now) || tonight + STEP_WRITES > NIGHT_WRITES || used.written > DAY_WRITES || used.read > DAY_READS) return this.keep({ at: nextNight(now) });
+      const wrote = old.day === today ? old.night || 0 : 0, used = await this.hub.used();
+      if (wrote + STEP_WRITES > IMPORT_WRITES || used.written > DAY_WRITES || used.read > DAY_READS) return this.keep({ at: today + DAY, full: true });
       const before = this.hub.written();
       try {
         if (old.after) { await this.afterOld(); await this.keep({ after: false, failed: 0, stopped: "" }); return; } // stopped just before the end
-        // Lark's mark for the next page is from another night, or was refused: the table is read from its first page again.
+        // Lark's mark for the next page is from another day, or was refused: the table is read from its first page again.
         if (old.phase === "table" && old.token && (old.failed || old.day !== today)) await this.keep({ token: "", differs: 0, differRows: [] });
         const next = await this[`old_${old.phase}`]();
-        const night = tonight + Math.max(0, this.hub.written() - before) + 2;
-        await this.keep({ ...next, day: today, night, failed: 0, stopped: "", at: this.now() + STEP_EVERY_MS });
+        const night = wrote + Math.max(0, this.hub.written() - before) + 2;
+        await this.keep({ ...next, day: today, night, full: false, failed: 0, stopped: "", at: this.now() + STEP_EVERY_MS });
         if (this.done) { await this.afterOld(); await this.keep({ after: false }); }
       } catch (error) {
         const failed = (old.failed || 0) + 1, reason = String(error?.message || error).slice(0, 200);
         console.warn("Old inquiries wait", old.phase, reason);
-        await this.keep({ day: today, night: tonight + Math.max(0, this.hub.written() - before) + 2, failed, stopped: reason, at: this.now() + RETRY_MS });
-        if (failed === 6) await this.notice("inq:old:stopped", `The old inquiries do not come in, the app keeps trying every night: ${reason}`, { code: "old" });
+        await this.keep({ day: today, night: wrote + Math.max(0, this.hub.written() - before) + 2, full: false, failed, stopped: reason, at: this.now() + RETRY_MS });
+        if (failed === 6) await this.notice("inq:old:stopped", `The old inquiries do not come in, the app keeps trying every 10 minutes: ${reason}`, { code: "old" });
       }
     });
   },
@@ -86,7 +93,7 @@ export const oldRows = {
       if (changed && pass < PASSES) return { next: 2, pass: pass + 1, changed: 0, bad: 0, badLines: [] };
       if (changed) {
         await this.keep({ next: 2, pass: 1, changed: 0, bad: 0, badLines: [] });
-        throw new Error("The old lines of the sheet change all the time. Leave them as they are for one night.");
+        throw new Error("The old lines of the sheet change all the time. Leave them as they are for some hours.");
       }
       return { phase: "people", cursor: "" };
     }
