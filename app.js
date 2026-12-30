@@ -933,7 +933,7 @@ function agentLoginPanel(innerHtml) {
   }
   agentSigningIn = false;
   updateAgentBadge();
-  overlay.innerHTML = `<div class="agent-login-card"><div class="login-mark">◆</div><div class="agent-login-app">${IS_EMBEDDED_APP ? "Customer Approaching App" : "Customer Approaching Admin Page"}</div>${innerHtml}</div>`;
+  overlay.innerHTML = `<div class="agent-login-card"><div class="login-mark">◆</div><div class="agent-login-app">${IS_EMBEDDED_APP ? "Customer Approaching" : "Customer Approaching Admin Page"}</div>${innerHtml}</div>`;
   return overlay;
 }
 

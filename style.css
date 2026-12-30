@@ -1034,7 +1034,7 @@ body { font-size: 13px; }
 .topbar-row { min-height: 34px; }
 .brand-mark { font-size: 11px; }
 .brand-name { font-size: 14px; font-weight: 700; }
-/* In LiveChat's narrow sidebar the full name goes over two lines, three when it is very narrow. */
+/* In LiveChat's narrow sidebar the full name goes over two lines. */
 @media (max-width: 430px) { .brand-name { white-space: normal; font-size: 12px; line-height: 1.2; } }
 @media (max-width: 350px) { .brand-name { font-size: 11px; } }
 @media (max-width: 305px) { .brand-name { font-size: 9.5px; } }
