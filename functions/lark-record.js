@@ -3,11 +3,13 @@ import { saveCaseContext, contextFields, supportedFields } from "./_lib/case-con
 import { adapt } from "./_lib/adapt.js";
 import { isTrainingWrite } from "./_lib/training.js";
 import { updateRecord, TABLE_CUSTOMER_APPROACHING } from "./_lib/lark.js";
-import { readOwnershipMerged, ownedBy, parseChatLink } from "./_lib/ca-row.js";
+import { readOwnershipMerged, ownedBy, parseChatLink, summarizeRow } from "./_lib/ca-row.js";
 import { chatExclusion, clearExclusion } from "./_lib/exclusions.js";
 import { runWithRequestStart } from "./_lib/lark.js";
 import { beside, isMaintenance, trackCaseTickets } from "./_lib/maintenance-tracking.js";
 import { CLAIM_COLUMNS, claimWatch, profileServerOn } from "./_lib/profile-server.js";
+import { claimsOnCases } from "./_lib/case-claims.js";
+import { dropSave, keepSave } from "./_lib/unsaved-cases.js";
 
 function extractAmount(str) {
   const s = String(str || "");
@@ -73,7 +75,29 @@ async function inlineContext(body, ownerKnown, warnings) {
   return available;
 }
 
-export function handler(event) { return runWithRequestStart(() => recordHandler(event)); }
+export function handler(event) {
+  const work = runWithRequestStart(() => recordHandler(event));
+  // The browser can be closed before the answer is there: the save is still finished, or kept for later.
+  event.waitUntil?.(work);
+  return work;
+}
+
+// A save that is sent again later (body.retry) may only finish what it began. It is written when the row is still empty, says
+// the same already, or is still what it was before the save (body.was). Anything else was saved after it and stays, except that
+// a claim the claim log knows still goes in when the row says nothing of a claim.
+const contentOf = (inquiry, status, amount, claimSecret) => JSON.stringify([[...new Set(normalizeInquiries([].concat(inquiry || [])))].sort(), String(status || "").trim(), Number(amount) || 0, !!claimSecret]);
+async function overtaken(env, body, fields) {
+  const row = summarizeRow({ fields }), now = contentOf(row.inquiry, row.status, row.amount, row.claimSecret);
+  const said = (one) => contentOf(one.inquiry, one.status, extractAmount(one.releasedAmountRaw !== undefined ? one.releasedAmountRaw : one.releasedAmount), one.claimSecret);
+  const other = now !== contentOf([], "", 0, false) && now !== said(body) && !(body.was && now === said(body.was));
+  if (!body.claimSecret) return other;
+  if (other && (row.claimSecret || Number(row.amount))) return true;
+  const claims = await claimsOnCases(env, [body.recordId], { waiting: true });
+  if (!claims) throw new Error("The claim log could not be checked.");
+  const claim = claims[body.recordId];
+  if (other) return !claim?.open.length;
+  return !!claim && claim.undone && !claim.open.length; // undone meanwhile. A claim the log does not know yet is still on its way there
+}
 
 async function recordHandler(event) {
   try {
@@ -104,13 +128,18 @@ async function recordHandler(event) {
     const maintenance = !body.unclaim && !body.linkOnly && isMaintenance(inquiry);
     var ownership = await readOwnershipMerged(recordId, body.username, agentName, [
       ...(maintenance ? ["Ticket ID", "Player Tier at Lookup"] : []),
-      ...(profileServerOn(event.env) && !body.linkOnly ? CLAIM_COLUMNS : []),
+      ...((profileServerOn(event.env) && !body.linkOnly) || body.retry ? CLAIM_COLUMNS : []),
     ], profileServerOn(event.env) && !body.linkOnly);
     if (!ownedBy(ownership.owner, agentName)) {
+      if (body.retry) await dropSave(event.env, agentName, recordId);
       return { statusCode: 409, body: JSON.stringify({ ok: false, notOwner: true, owner: ownership.owner,
         error: "This case is logged under " + ownership.owner + " — not changed. Press Look up to log your own record." }) };
     }
 
+    if (body.retry && await overtaken(event.env, body, ownership.fields)) {
+      await dropSave(event.env, agentName, recordId);
+      return { statusCode: 200, body: JSON.stringify({ ok: true, overtaken: true }) };
+    }
     // The Player Profile hears about every save of a claim, and about every undo. It never holds up or fails the save.
     const profile = claimWatch(event, recordId, body, ownership.fields, ownership.createdAt);
 
@@ -128,6 +157,7 @@ async function recordHandler(event) {
       await profile.before(clearFields);
       var cleared = await updateRecord(TABLE_CUSTOMER_APPROACHING, recordId, clearFields);
       profile.after(clearFields);
+      await dropSave(event.env, agentName, recordId);
       return { statusCode: 200, body: JSON.stringify({ ok: true, record: cleared }) };
     }
 
@@ -156,6 +186,7 @@ async function recordHandler(event) {
       return { statusCode: 400, body: JSON.stringify({ ok: false, error: "Both VS96 feedback answers are required before claiming" }) };
     }
 
+    var complete = true; // from here on it is a whole save: when it fails, it is kept and sent again
     var fields = {
       "Agent Name": agentName,
       "Brand": brand,
@@ -199,7 +230,7 @@ async function recordHandler(event) {
     if (!record) record = await updateRecord(TABLE_CUSTOMER_APPROACHING, recordId, fields);
     profile.after(fields);
     for (const warning of feedbackWarnings) console.warn(warning);
-    const [, laterWarnings] = await Promise.all([clearChatExclusion(event.env, body), context ? [] : saveCaseContext(body)]);
+    const [, laterWarnings] = await Promise.all([clearChatExclusion(event.env, body), context ? [] : saveCaseContext(body), dropSave(event.env, agentName, recordId)]);
     const warnings = [...feedbackWarnings, ...contextWarnings, ...laterWarnings];
     return { statusCode: 200, body: JSON.stringify({ ok: true, record: record, warnings }) };
   } catch (err) {
@@ -208,10 +239,17 @@ async function recordHandler(event) {
     if (recordMissing(err) && event.env?.UNKNOWN_TICKS) {
       try {
         const excluded = await chatExclusion(event.env.UNKNOWN_TICKS, parseChatLink(String(body?.chatLink || "")));
+        if (excluded) await dropSave(event.env, agentName, recordId);
         if (excluded) return { statusCode: 200, body: JSON.stringify({ ok: true, skipped: true, excluded: true }) };
       } catch (_) { }
     }
-    return { statusCode: 500, body: JSON.stringify({ ok: false, error: err.message }) };
+    if (body?.retry && recordMissing(err)) {
+      await dropSave(event.env, agentName, recordId);
+      return { statusCode: 410, body: JSON.stringify({ ok: false, gone: true, error: "The row in Customer Approaching was deleted." }) };
+    }
+    const wholeSave = complete || (body && recordId && String(agentName).trim() && !body.unclaim && !body.linkOnly && inquiry?.length && status);
+    const kept = wholeSave && !recordMissing(err) && await keepSave(event.env, body);
+    return { statusCode: 500, body: JSON.stringify({ ok: false, error: err.message, ...(kept ? { kept: true } : {}) }) };
   }
 }
 const recordMissing = (error) => Number(error?.code) === 1254043 || /RecordIdNotFound/i.test(`${error?.larkMsg || ""} ${error?.message || ""}`);

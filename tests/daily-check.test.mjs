@@ -187,3 +187,24 @@ test("the script stops above 30 cases, in the Worker too, and when another check
   const { id } = await w.hub.daily.start("add"); await assert.rejects(script(w, "dry"), /Another check is still running/); await w.pass(5_000); assert.match((await w.hub.daily.result(id)).error, /31 cases are missing/); assert.deepEqual(w.counted(), []);
   w.claimBook.claimlines = undefined; await assert.rejects(script(w, "dry"), /claim log Worker is still the old version/);
 });
+
+test("a claim whose row has no amount or no tick is listed, for every player; nothing is changed; it goes when the row is filled in", async (t) => {
+  const w = await start(t), empty = claimed(w, 18, { Username: "nobody", Inquiry: [], "Released amount": null, "Claim Secret": false }), unticked = claimed(w, 20, { "Claim Secret": false }), good = claimed(w, 30);
+  const undone = claimed(w, 5, { "Released amount": null, "Claim Secret": false }); w.claimLine(undone, -5, { program: "undo:ltvTest" });
+  await day(w); const list = await problems(w), before = writesTo(w, [T.ca, T.pnl, T.TC, T.ZYRA, T.log]);
+  assert.deepEqual(list.map((item) => [item.id, item.code, item.brand]).sort(), [[`empty:${empty}`, "empty", "RM"], [`empty:${unticked}`, "empty", "RM"]].sort());
+  const text = (id) => list.find((item) => item.id === `empty:${id}`).reason;
+  assert.match(text(empty), /A claim of RM18 \(TOP LTV\).*no Released amount and no tick at Claim Secret.*Nothing was changed/); assert.match(text(unticked), /the row in Customer Approaching has no tick at Claim Secret/);
+  assert.ok(!JSON.stringify(list).includes("nobody") && !JSON.stringify(list).includes(good)); assert.equal(before, 0);
+  Object.assign(w.tables[T.ca].get(empty).fields, { "Released amount": 18, "Claim Secret": true }); await w.hub.daily.resolve(`empty:${unticked}`, "accept"); await day(w, 1);
+  assert.deepEqual(await problems(w), []); assert.equal(writesTo(w, [T.ca]), 0);
+  const last = (await w.hub.overview()).daily.last; assert.deepEqual([last.empty, last.lost], [1, 0]);
+});
+test("a claim whose row is gone is listed until it is seen; a row that was replaced with the owner's OK is not", async (t) => {
+  const w = await start(t), gone = claimed(w, 18), other = claimed(w, 25), next = claimed(w, 18); w.tables[T.ca].delete(gone); w.tables[T.ca].delete(other);
+  await day(w); const [item] = await problems(w); assert.equal(item.id, "lost:claims"); assert.ok(item.reason.includes(`RM ${gone} RM18`) && item.reason.includes(`RM ${other} RM25`), item.reason);
+  w.replaced = `${gone} = ${next}`; w.restart(); await day(w, 1);
+  const [left] = await problems(w); assert.ok(!left.reason.includes(gone) && left.reason.includes(other), left.reason);
+  const id = profile(w, { fields: { "Total Claim": -18 } }, "2026-12-31T18:00:00"); await day(w, 2); assert.ok(!(await problems(w)).some((one) => one.id === `low:${id}`), "the replaced claim counts once for the player");
+  await w.hub.daily.resolve("lost:claims", "accept"); await day(w, 3); assert.deepEqual(await problems(w), []);
+});

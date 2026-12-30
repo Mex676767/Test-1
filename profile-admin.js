@@ -63,7 +63,7 @@
   }
   function dailyText(daily) {
     if (!daily) return "";
-    const last = daily.last ? ` Last: ${dateTime(daily.last.at)}, ${daily.last.added} missing case(s) added, ${daily.last.low} player(s) with a Total Claim that is too low.` : "";
+    const last = daily.last ? ` Last: ${dateTime(daily.last.at)}, ${daily.last.added} missing case(s) added, ${daily.last.low} player(s) with a Total Claim that is too low${daily.last.empty === undefined ? "" : `, ${daily.last.empty} claim(s) with an empty row, ${daily.last.lost} without a row`}.` : "";
     return `<p class="bonus-admin-help">Daily check: ${daily.on ? `ON, next ${dateTime(daily.next)}` : "OFF"}.${last}</p>`;
   }
   function draw() {

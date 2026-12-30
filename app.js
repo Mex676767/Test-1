@@ -421,12 +421,18 @@ const FREE_BONUS_PROGRAMS = new Set(["topPnl", "ltvTest", "mooncake", "vs96Feedb
 function malaysiaDay(ms) {
   return new Date((ms ?? Date.now()) + 8 * 3600_000).toISOString().slice(0, 10);
 }
+function anyClaimed(s) { return Object.values(s?.claimedPrograms || {}).some(Boolean); }
+// The claim log says this bonus is already claimed on this very case, but the card does not show it.
+function claimedBefore(s, programKey) {
+  return !s?.claimedPrograms?.[programKey] && (s?.matchedRow?.claimedHere || []).some((claim) => claim.program === programKey);
+}
 function freeBonusGivenToday(s) {
   const r = s?.matchedRow;
   if (!r || !Array.isArray(r.claimsToday) || r.claimsDay !== malaysiaDay()) return "";
   const freeInquiries = new Set([...FREE_BONUS_PROGRAMS].map((key) => BONUS_INQUIRY_MAP[key]).filter(Boolean));
   for (const claim of r.claimsToday) {
-    if (!claim || claim.recordId === s.caRecordId) continue;
+    // The card shows its own claims. One that only the claim log knows is not on the card, so it counts.
+    if (!claim || (claim.recordId === s.caRecordId && (!claim.logged || anyClaimed(s)))) continue;
     const hit = (claim.inquiry || []).find((inquiry) => freeInquiries.has(inquiry));
     if (hit) return hit;
   }
@@ -1906,17 +1912,22 @@ function releaseLookupLock(chatId) {
 
 // A lookup made a new row in a chat whose card holds a recorded case (another username or brand was looked up): the
 // recorded case moves to "Cases in this chat", and the card is a new case that is not recorded yet.
+const casePlayerKey = (username, brand) => `${String(username || "").trim().toLowerCase()}|${brand || ""}`;
+// What the agent filled in for a player never goes on to the next player's row.
+function clearCaseInput(s) {
+  s.inquiry = [];
+  s.status = "";
+  s.dob = "";
+  s.caseFeedback = ""; s.stillDeposited = ""; s.feedbackNote = ""; s.feedbackTouched = false;
+  s.claimTickets = {};
+}
 function parkRecordedCase(s) {
   if (s.caRecordId && (s.inquiry || []).length && s.status) {
     s.caseNo = s.caseNo || 1;
     s.logs = [...(s.logs || []), snapshotCase(s)];
     s.caseNo = Math.max(...s.logs.map((c) => c.caseNo || 0)) + 1;
   }
-  s.inquiry = [];
-  s.status = "";
-  s.dob = "";
-  s.caseFeedback = ""; s.stillDeposited = ""; s.feedbackNote = ""; s.feedbackTouched = false;
-  s.claimTickets = {};
+  clearCaseInput(s);
   s.logged = false;
   s.loggedSnapshot = "";
   s.attentionIgnored = false;
@@ -1926,6 +1937,9 @@ async function runLookup(chatId, { username, brand, telegramNow = false, link = 
   const s = state[chatId];
   if (!s || s.lookupInFlight) return;
   let needFullRender = forcing;
+  const wasLogged = !!s.logged, lookedUpBefore = s.lookedUpFor;
+  // From here on the card can become another player's. What is not in Lark yet is kept apart, with its own row and player.
+  holdPendingSave(chatId);
   const controller = new AbortController();
   let timedOut = false;
   const timeoutId = setTimeout(() => {
@@ -1966,7 +1980,22 @@ async function runLookup(chatId, { username, brand, telegramNow = false, link = 
     const { row, otherBrands, lookupWarnings, caRecordId, caseRowError, caseTableFull, notVip, readOnly, readOnlyReason, loginRequired, training } = await fetchBonusRow(username, brand, link, telegramNow, selectedAgent, previousRecordId, controller.signal, forceVip, recordedRecordId);
     // Same recorded case (or its row could not be checked just now): what was recorded stays on the card as it is.
     const keepRecorded = !!recordedRecordId && !readOnly && (caRecordId === recordedRecordId || !caRecordId || !!training);
-    const newCase = !previewMode && !readOnly && !keepRecorded && s.logged && caRecordId !== s.caRecordId;
+    const pending = s.pendingSave, player = casePlayerKey(username, brand);
+    // The same player and row while its save still waits, or a save that finished during this lookup: the card keeps it all.
+    const stays = keepRecorded || (!readOnly && !training && (s.logged
+      ? !wasLogged && !!caRecordId && caRecordId === s.caRecordId
+      : !!pending && casePlayerKey(pending.body.username, pending.body.brand) === player && (!caRecordId || caRecordId === pending.body.recordId)));
+    const newCase = !previewMode && !readOnly && !stays && s.logged && caRecordId !== s.caRecordId;
+    const otherPlayer = s.casePlayer ? s.casePlayer !== player
+      : lookedUpBefore ? String(lookedUpBefore).trim().toLowerCase() !== username.toLowerCase() : !!s.caRecordId && s.caRecordId !== caRecordId;
+    let leftBehind = "";
+    if (!previewMode && !stays && !newCase && (pending || otherPlayer)) {
+      if (pending) leftBehind = `The case of ${pending.body.username} is saved separately.`;
+      else if ((s.inquiry || []).length || s.status) leftBehind = `The Inquiry and Status you chose were for another player, so they were cleared. Choose them for ${username}.`;
+      clearCaseInput(s);
+    }
+    if (!stays) delete s.pendingSave;
+    if (!readOnly) s.casePlayer = player;
     if (newCase) parkRecordedCase(s);
     s.training = !!training;
     if (training) fillTrainingConfiguredBonuses(row);
@@ -1978,12 +2007,17 @@ async function runLookup(chatId, { username, brand, telegramNow = false, link = 
     s.caLinkSaved = !readOnly && !!link;
     s.matchedRow = row;
     s.lookedUpFor = username;
-    if (row?.pnlBirthday && !s.dob && !keepRecorded) s.dob = row.pnlBirthday;
+    if (row?.pnlBirthday && !s.dob && !stays) s.dob = row.pnlBirthday;
     s.otherBrandMatches = otherBrands;
-    if (!readOnly && !keepRecorded) s.caRecordId = caRecordId;
+    if (!readOnly && !stays) s.caRecordId = caRecordId;
     s.caseTableFull = !!caseTableFull;
     if (!readOnly) s.caOwner = selectedAgent;
-    if (!keepRecorded) {
+    if (stays && s.pendingSave) {
+      dropUnsavedCase(s.pendingSave.body.recordId);
+      s.autoRecordError = "Save interrupted — retrying automatically.";
+      scheduleRecordRetry(chatId);
+    }
+    if (!stays) {
       s.claimedPrograms = {};
       s.vs96FeedbackQuery1 = "";
       s.vs96FeedbackQuery2 = "";
@@ -2001,7 +2035,7 @@ async function runLookup(chatId, { username, brand, telegramNow = false, link = 
       if (caseTableFull) showChatToast("⚠ Looked up, but the Customer Approaching table is full: this chat cannot be recorded. Tell your admin.", "warn");
       else showChatToast(`✓ Looked up "${username}" — ${brand}`, "info");
     }
-    if (notVip && !forcing && !sameForced && !keepRecorded) {
+    if (notVip && !forcing && !sameForced && !stays) {
       s.notVipResult = true;
       s.forcedVipFor = "";
       // Non-VVIP chats are not stored in Customer Approaching: the auto-tick removes the fresh row and writes a KV exclusion.
@@ -2025,6 +2059,7 @@ async function runLookup(chatId, { username, brand, telegramNow = false, link = 
       lookupSay(chatId, lookupWarnings.length ? `${caseRowError} Also unavailable: ${lookupWarnings.join(", ")}.` : caseRowError, "error", true);
     }
     if (readOnly) lookupSay(chatId, readOnlyReason || "Read-only lookup — nothing will be recorded.");
+    if (leftBehind) lookupSay(chatId, `${s.lookupMessage?.text || ""} ${leftBehind}`.trim(), s.lookupMessage?.kind, true);
   } catch (err) {
     s.lookupReadOnlyReason = "Lookup did not finish. Look up again before making changes.";
     needFullRender = true;
@@ -3497,7 +3532,7 @@ function renderCasesBar(chatId) {
 async function ensureActiveCaseSaved(chatId) {
   const s = state[chatId];
   if (s.logged && !isCaseDirty(s)) return true;
-  if (s.logged) return resyncLoggedRecord(chatId);
+  if (s.logged) return saveChangedCase(chatId);
   await submitRecord(chatId, { auto: false });
   return !!s.logged;
 }
@@ -4539,6 +4574,7 @@ function renderExpandedCard(chat) {
     </section>
 
     ${s.autoRecordError && !previewMode ? `<div class="record-error-banner">⚠︎ ${s.autoRecordError}</div>` : ""}
+    ${previewMode ? "" : renderUnsavedBanner(chat.chatId)}
 
     ${
       s.lookupReadOnly ? `<div class="record-pending-hint">Read-only lookup — no record will be created when this chat closes.</div>` : previewMode
@@ -8122,6 +8158,11 @@ chatListEl.addEventListener("click", async (e) => {
     const programKey = btn.dataset.program;
     const r = s.matchedRow;
 
+    if (!previewMode && claimedBefore(s, programKey)) {
+      setStatus("Not claimed: the claim log says this bonus is already claimed on this case. Do not claim it again. Fill in Inquiry and Status, or tell your admin.", "error");
+      return;
+    }
+
     if (programKey === "halloween") {
       await claimHalloween(chatId, btn, card);
       return;
@@ -8339,8 +8380,12 @@ chatListEl.addEventListener("click", async (e) => {
     s.unclaimInFlight = true;
     btn.disabled = true;
     try {
+      // A save still on its way would put the claim back after the undo.
+      clearRecordRetry(chatId);
+      while (recordSubmitInFlight.has(chatId)) await recordSubmitInFlight.get(chatId);
+      if (unsavedSending?.recordId === s.caRecordId) await unsavedSending.task.catch(() => {});
       if (programKey === "halloween") await undoHalloween(chatId);
-      if (!previewMode && s.logged && s.caRecordId && !s.isUnknown) {
+      if (!previewMode && (s.logged || s.pendingSave) && s.caRecordId && !s.isUnknown) {
         const res = await fetch("/lark-record", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -8353,10 +8398,18 @@ chatListEl.addEventListener("click", async (e) => {
       s.unclaimInFlight = false;
       btn.disabled = false;
       setStatus("Unclaim failed: " + err.message, "error");
+      if (s.pendingSave) scheduleRecordRetry(chatId);
       return;
     }
     s.unclaimInFlight = false;
     reportClaim(chatId, null);
+    clearRecordRetry(chatId);
+    delete s.pendingSave;
+    if (s.caRecordId) dropUnsavedCase(s.caRecordId);
+    if (s.matchedRow) {
+      s.matchedRow.claimedHere = [];
+      if (Array.isArray(s.matchedRow.claimsToday)) s.matchedRow.claimsToday = s.matchedRow.claimsToday.filter((claim) => claim?.recordId !== s.caRecordId);
+    }
 
     s.doubleBonusAck = "";
     const prevFirstAmount = String(s.releasedBonusAmount || "").split(" | ")[0];
@@ -8462,7 +8515,7 @@ chatListEl.addEventListener("click", async (e) => {
   if (btn.dataset.action === "saveCase") {
     if (addingCaseFor.has(chatId)) return;
     addingCaseFor.add(chatId);
-    try { await resyncLoggedRecord(chatId); } finally { addingCaseFor.delete(chatId); }
+    try { await saveChangedCase(chatId); } finally { addingCaseFor.delete(chatId); }
     renderChats(activeChats);
   }
 
@@ -8975,7 +9028,7 @@ chatListEl.addEventListener("change", (e) => {
       s.claimSecretManual = true;
       const label = secretCheck.closest(".auto-value")?.querySelector(".secret-label");
       if (label) label.textContent = s.claimSecret ? "✓ Ticked" : "— Not ticked";
-      if (s.logged) resyncLoggedRecord(secretCheck.dataset.chat);
+      if (s.logged) saveChangedCase(secretCheck.dataset.chat);
       saveState();
     }
     return;
@@ -9105,6 +9158,7 @@ function setUnknown(chatId, value, { silent = false, reason = "" } = {}) {
   }
 
   const hasClaim = Object.values(s.claimedPrograms || {}).some(Boolean);
+  if (!hasClaim && s.pendingSave) { dropUnsavedCase(s.pendingSave.body.recordId); delete s.pendingSave; }
   const leftovers = removeStaleRecordsForChat(chatId);
   const sentRecordId = hasClaim ? null : s.caRecordId;
   let removedId = null;
@@ -9140,7 +9194,9 @@ function removeStaleRecordsForChat(chatId) {
   if (Object.values(s.claimedPrograms || {}).some(Boolean)) return [];
   const link = String(s.chatUrl || "").match(/\/(?:chats\/[^/?#]+\/|archives\/)([^/?#]+)/);
   const threads = new Set([String(chatId), link ? link[1] : ""].filter(Boolean));
-  const rows = staleRecords.filter((r) => r.threadId && threads.has(String(r.threadId)) && r.recordId !== s.caRecordId);
+  // A row that a save still waits for, or that a bonus was claimed on, is no leftover.
+  const waiting = new Set([...Object.keys(unsavedCases()), ...serverUnsaved.map((one) => one.recordId)]);
+  const rows = staleRecords.filter((r) => r.threadId && threads.has(String(r.threadId)) && r.recordId !== s.caRecordId && !r.claimed && !waiting.has(r.recordId));
   for (const row of rows) rememberDeletedRecord(row.recordId);
   if (rows.length) renderNeedsAttentionPanel();
   return rows;
@@ -9287,12 +9343,15 @@ async function writeLarkRecord(payload) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
+        keepalive: true, // also when the browser is closed right after the click
       });
       let data;
       try { data = await res.json(); } catch (_) { data = null; }
       if (!res.ok || !data?.ok) {
         const err = new Error(data?.error || `Record failed (${res.status || "network error"})`);
         err.retryable = !res.status || res.status >= 500;
+        err.refused = !err.retryable;
+        err.gone = !!data?.gone;
         throw err;
       }
       return data;
@@ -9306,28 +9365,202 @@ async function writeLarkRecord(payload) {
   throw lastError || new Error("Record failed");
 }
 
+// ---- Saves that are not in Lark yet --------------------------------------------------------
+// s.pendingSave: the open case's save that is on its way or failed. It was made for one row and one player and keeps both.
+// rc-unsaved-cases: the same for a card that went on to another player, by record ID. It is sent again until Lark has it. The
+// site keeps a copy of a failed save too (lark-stale-records.js), because an incognito window forgets all of this when it is closed.
+const UNSAVED_CASES_KEY = "rc-unsaved-cases";
+const SAVE_INTERRUPTED = /save interrupted/i;
+let unsavedMemory = null; // only when this browser cannot store it
+let unsavedSending = null;
+let serverUnsaved = [];
+
+function caseSave(chatId) {
+  const s = state[chatId];
+  const snapshot = caseContentJson(s);
+  const body = {
+    accountKey: currentLiveChatAccount,
+    recordId: s.caRecordId,
+    username: s.username,
+    agentName: selectedAgent,
+    brand: s.brand,
+    inquiry: [...s.inquiry],
+    status: s.status,
+    releasedAmount: s.releasedBonusAmount,
+    releasedAmountRaw: s.releasedAmountRaw,
+    claimSecret: s.claimSecret,
+    chatLink: s.chatUrl || activeChats.find((c) => c.chatId === chatId)?.link || "",
+    dob: s.dob || "",
+    telegram: !!s.telegram,
+    vs96FeedbackQuery1: s.vs96FeedbackQuery1 || "",
+    vs96FeedbackQuery2: s.vs96FeedbackQuery2 || "",
+    caseFeedback: s.caseFeedback || "",
+    stillDeposited: s.stillDeposited || "",
+    feedbackNote: s.caseFeedback === "Other" ? String(s.feedbackNote || "").trim() : "",
+    feedbackTouched: !!s.feedbackTouched,
+    doubleBonusAck: s.doubleBonusAck || "",
+  };
+  // What the row says before this save, so that sending it again later never undoes a newer change.
+  let was = null;
+  try { was = s.logged && s.loggedSnapshot ? JSON.parse(s.loggedSnapshot) : null; } catch (_) { was = null; }
+  if (was) body.was = { inquiry: was.inquiry || [], status: was.status || "", releasedAmount: was.releasedBonusAmount || "", ...(was.releasedAmountRaw ? { releasedAmountRaw: was.releasedAmountRaw } : {}), claimSecret: !!was.claimSecret };
+  return { body, snapshot };
+}
+function sameSave(a, b) {
+  return !!a && !!b && a.body.recordId === b.body.recordId && a.snapshot === b.snapshot;
+}
+// A bonus claimed (or grace activated) after the last save of this case.
+function claimNotRecorded(s) {
+  if (!s?.logged || !s.loggedSnapshot || !s.caRecordId || !anyClaimed(s)) return false;
+  let was;
+  try { was = JSON.parse(s.loggedSnapshot); } catch (_) { return false; }
+  return JSON.stringify([was.claimedPrograms || {}, was.halloweenClaim || null]) !== JSON.stringify([s.claimedPrograms || {}, s.halloweenClaim || null]);
+}
+
+// Sends the open case. moved: the card is another case's by now, so nothing on it may change.
+async function sendCase(chatId, { manual = false } = {}) {
+  const s = state[chatId], save = caseSave(chatId), startedAt = Date.now();
+  const again = !manual && sameSave(s.pendingSave, save);
+  s.pendingSave = save;
+  saveState();
+  try {
+    const data = await writeLarkRecord(again ? { ...save.body, retry: true } : save.body);
+    dropUnsavedCase(save.body.recordId, startedAt);
+    const moved = s.caRecordId !== save.body.recordId;
+    if (!moved && sameSave(s.pendingSave, save)) delete s.pendingSave;
+    return { moved, overtaken: !!data?.overtaken, snapshot: save.snapshot, username: save.body.username };
+  } catch (err) {
+    err.moved = s.caRecordId !== save.body.recordId;
+    if (err.gone && !err.moved) delete s.pendingSave;
+    changeUnsavedCase(save.body.recordId, { failed: true });
+    renderNeedsAttentionPanel();
+    throw err;
+  }
+}
+function saveFailedText(err) {
+  return err.gone ? "This case's row was deleted in Lark, so it could not be saved. Press Look up to start a new row, and tell your admin if a bonus was claimed."
+    : `Save interrupted (${err.message}) — retrying automatically.`;
+}
+
+function unsavedCases() {
+  if (unsavedMemory) return { ...unsavedMemory };
+  try { return JSON.parse(localStorage.getItem(UNSAVED_CASES_KEY) || "{}") || {}; } catch (_) { return {}; }
+}
+function keepUnsavedCases(all) {
+  try {
+    if (Object.keys(all).length) localStorage.setItem(UNSAVED_CASES_KEY, JSON.stringify(all)); else localStorage.removeItem(UNSAVED_CASES_KEY);
+    unsavedMemory = null;
+  } catch (_) { unsavedMemory = all; }
+}
+function changeUnsavedCase(recordId, change) {
+  const all = unsavedCases();
+  if (!all[recordId]) return;
+  all[recordId] = { ...all[recordId], ...change };
+  keepUnsavedCases(all);
+}
+// before: only what was kept before that moment, so a newer save of the same row stays.
+function dropUnsavedCase(recordId, before = Infinity) {
+  const all = unsavedCases();
+  serverUnsaved = serverUnsaved.filter((one) => one.recordId !== recordId);
+  if (!all[recordId] || all[recordId].since > before) return;
+  delete all[recordId];
+  keepUnsavedCases(all);
+}
+function holdPendingSave(chatId) {
+  const s = state[chatId];
+  if (previewMode || !s?.pendingSave) return;
+  const all = unsavedCases(), { body, snapshot } = s.pendingSave;
+  all[body.recordId] = { body, snapshot, chatId, failed: SAVE_INTERRUPTED.test(s.autoRecordError || ""), since: Date.now(), tries: 0, nextAt: 0 };
+  keepUnsavedCases(all);
+}
+async function sendUnsavedCases() {
+  if (unsavedSending || previewMode || isLoggingPaused()) return;
+  for (const [recordId, one] of Object.entries(unsavedCases())) {
+    if (one.stopped || one.nextAt > Date.now() || recordSubmitInFlight.has(one.chatId)) continue;
+    changeUnsavedCase(recordId, { nextAt: Date.now() + 60_000 }); // another tab leaves it alone meanwhile
+    unsavedSending = { recordId, task: writeLarkRecord({ ...one.body, retry: true }) };
+    try {
+      await unsavedSending.task;
+      dropUnsavedCase(recordId, one.since);
+      const s = state[one.chatId];
+      if (s && s.caRecordId === recordId && sameSave(s.pendingSave, one)) {
+        delete s.pendingSave;
+        Object.assign(s, { logged: true, loggedSnapshot: one.snapshot, autoRecordError: "" });
+        saveState();
+      }
+      setStatus(`The case of ${one.body.username} is saved in Lark now.`, "success");
+    } catch (err) {
+      const tries = (one.tries || 0) + 1;
+      changeUnsavedCase(recordId, { failed: true, tries, nextAt: Date.now() + Math.min(5_000 * 2 ** (tries - 1), 60_000), ...(err.refused ? { stopped: err.message } : {}) });
+      logDiagnostic(`A case is not in Lark yet: ${err.message}`, "error");
+    } finally {
+      unsavedSending = null;
+    }
+    renderChats(activeChats);
+    renderNeedsAttentionPanel();
+  }
+}
+setInterval(sendUnsavedCases, 5_000);
+
+const unsavedText = ({ inquiry, amount }) => [[].concat(inquiry || []).join(" + "), amount ? (/^\d/.test(amount) ? `RM${amount}` : amount) : ""].filter(Boolean).join(" ");
+// Everything this agent has that is not in Lark yet: on a card, kept for an earlier player, or kept by the site.
+function getUnsavedCases() {
+  const list = new Map();
+  const add = (body, more = {}) => list.set(body.recordId, { recordId: body.recordId, username: body.username || "", brand: body.brand || "", what: unsavedText({ inquiry: body.inquiry, amount: String(body.releasedAmountRaw || body.releasedAmount || "") }), chatLink: body.chatLink || "", ...more });
+  for (const one of serverUnsaved) add({ ...one, releasedAmountRaw: one.amount });
+  let persisted = {};
+  try { persisted = loadPersistedState(); } catch (_) { }
+  for (const [chatId, s] of Object.entries({ ...persisted, ...state })) {
+    if (s?.pendingSave && s.pendingSave.body.agentName === selectedAgent && SAVE_INTERRUPTED.test(s.autoRecordError || "")) add(s.pendingSave.body, { chatId });
+  }
+  for (const one of Object.values(unsavedCases())) if (one.failed || one.stopped) add(one.body, { chatId: one.chatId, stopped: one.stopped || "" });
+  return [...list.values()];
+}
+function unsavedReason(one) {
+  return one.stopped ? `Could not be saved in Lark: ${one.stopped} Tell your admin if a bonus was claimed.` : "Not in Lark yet — it is sent again by itself. Do not claim again.";
+}
+// On the card that went on to another player: the earlier player's case is still not saved.
+function renderUnsavedBanner(chatId) {
+  const all = Object.values(unsavedCases()).filter((one) => one.chatId === chatId && (one.failed || one.stopped) && one.body.recordId !== state[chatId]?.caRecordId);
+  return all.map((one) => `<div class="record-error-banner">⚠︎ ${escapeHtml(one.body.username)} · ${escapeHtml(unsavedText({ inquiry: one.body.inquiry, amount: String(one.body.releasedAmountRaw || "") }))}: ${escapeHtml(unsavedReason(one))}</div>`).join("");
+}
+
 function scheduleRecordRetry(chatId) {
   const s = state[chatId];
-  if (!s || s.logged || recordRetryTimers.has(chatId)) return;
+  if (!s || (s.logged && !s.pendingSave) || recordRetryTimers.has(chatId)) return;
   const attempt = (recordRetryAttempts.get(chatId) || 0) + 1;
   recordRetryAttempts.set(chatId, attempt);
   const delay = Math.min(5_000 * (2 ** (attempt - 1)), 60_000);
   const timer = setTimeout(async () => {
     recordRetryTimers.delete(chatId);
     const current = state[chatId];
-    if (!current || current.logged || current.isUnknown) return clearRecordRetry(chatId);
+    if (!current || (current.logged && !current.pendingSave) || current.isUnknown) return clearRecordRetry(chatId);
+    if (current.pendingSave && isLoggingPaused()) return scheduleRecordRetry(chatId); // goes on when the agent is back on Retention
     await submitRecord(chatId, { auto: true, reason: "Retrying the interrupted save" });
   }, delay);
   recordRetryTimers.set(chatId, timer);
 }
 
 function shouldResumeInterruptedSave(s) {
-  return !!(s && !s.logged && !s.isUnknown && s.caRecordId && s.username && s.brand
+  return !!(s && !s.isUnknown && s.caRecordId && s.username && s.brand
     && (s.inquiry || []).length && s.status
-    && /failed to fetch|network|save interrupted/i.test(String(s.autoRecordError || "")));
+    && (s.pendingSave || !s.logged) // pendingSave without an error: the browser was closed in the middle of the save
+    && (s.pendingSave || /failed to fetch|network|save interrupted/i.test(String(s.autoRecordError || ""))));
 }
 
-async function resyncLoggedRecord(chatId) {
+// A recorded case that was changed. Waits for a save that is still running, so the newest one is always the last one.
+async function saveChangedCase(chatId) {
+  while (recordSubmitInFlight.has(chatId)) await recordSubmitInFlight.get(chatId);
+  const task = resyncLoggedRecord(chatId);
+  recordSubmitInFlight.set(chatId, task);
+  try {
+    return await task;
+  } finally {
+    if (recordSubmitInFlight.get(chatId) === task) recordSubmitInFlight.delete(chatId);
+  }
+}
+
+async function resyncLoggedRecord(chatId, { auto = false } = {}) {
   const s = state[chatId];
   if (s?.lookupReadOnly) return false;
   if (previewMode) return true;
@@ -9337,39 +9570,42 @@ async function resyncLoggedRecord(chatId) {
     return false;
   }
   try {
-    await writeLarkRecord({
-        recordId: s.caRecordId,
-        username: s.username,
-        agentName: selectedAgent,
-        brand: s.brand,
-        inquiry: s.inquiry,
-        status: s.status,
-        releasedAmount: s.releasedBonusAmount,
-        releasedAmountRaw: s.releasedAmountRaw,
-        claimSecret: s.claimSecret,
-        chatLink: s.chatUrl || activeChats.find((c) => c.chatId === chatId)?.link || "",
-        dob: s.dob || "",
-        telegram: !!s.telegram,
-        vs96FeedbackQuery1: s.vs96FeedbackQuery1 || "",
-        vs96FeedbackQuery2: s.vs96FeedbackQuery2 || "",
-        caseFeedback: s.caseFeedback || "",
-        stillDeposited: s.stillDeposited || "",
-        feedbackNote: s.caseFeedback === "Other" ? String(s.feedbackNote || "").trim() : "",
-        feedbackTouched: !!s.feedbackTouched,
-        doubleBonusAck: s.doubleBonusAck || "",
-      });
-    markCaseRecorded(s);
-    setStatus("Changes saved to Lark Base.", "success");
+    const { moved, overtaken, snapshot } = await sendCase(chatId, { manual: !auto });
+    if (moved) return true;
+    clearRecordRetry(chatId);
+    s.loggedSnapshot = snapshot;
+    s.autoRecordError = "";
+    saveState();
+    setStatus(overtaken ? "This case was changed in Lark meanwhile, so that change was kept." : "Changes saved to Lark Base.", overtaken ? "info" : "success");
+    renderChats(activeChats);
+    renderNeedsAttentionPanel();
     return true;
   } catch (err) {
+    if (!err.moved) {
+      s.autoRecordError = saveFailedText(err);
+      if (!err.gone) scheduleRecordRetry(chatId);
+      saveState();
+    }
     setStatus("Couldn't update Lark: " + err.message, "error");
+    renderChats(activeChats);
+    renderNeedsAttentionPanel();
     return false;
   }
 }
 
 async function submitRecord(chatId, options = {}) {
-  if (recordSubmitInFlight.has(chatId)) return recordSubmitInFlight.get(chatId);
-  const task = submitRecordOnce(chatId, options);
+  const s = state[chatId], running = recordSubmitInFlight.get(chatId);
+  if (running) {
+    // A bonus claimed while a save is on its way is not in that save. It is bound to its row now and sent right after.
+    const claimed = !!s?.pendingSave && !s.lookupReadOnly && anyClaimed(s) && (s.inquiry || []).length && s.status && s.pendingSave.snapshot !== caseContentJson(s);
+    if (!claimed) return running;
+    s.pendingSave = caseSave(chatId);
+    await running;
+    return s.pendingSave ? submitRecord(chatId, options) : undefined;
+  }
+  // A bonus claimed on a case that was recorded already is saved by itself too.
+  const recorded = !!s?.logged && (!!s.pendingSave || claimNotRecorded(s));
+  const task = recorded ? resyncLoggedRecord(chatId, options) : submitRecordOnce(chatId, options);
   recordSubmitInFlight.set(chatId, task);
   try {
     return await task;
@@ -9487,48 +9723,26 @@ async function submitRecordOnce(chatId, { auto, reason } = {}) {
   if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = "Recording…"; }
 
   try {
-    await writeLarkRecord({
-        recordId: s.caRecordId,
-        username: s.username,
-        agentName: selectedAgent,
-        brand: s.brand,
-        inquiry: s.inquiry,
-        status: s.status,
-        releasedAmount: s.releasedBonusAmount,
-        releasedAmountRaw: s.releasedAmountRaw,
-        claimSecret: s.claimSecret,
-        chatLink: s.chatUrl || activeChats.find((c) => c.chatId === chatId)?.link || "",
-        dob: s.dob || "",
-        telegram: !!s.telegram,
-        vs96FeedbackQuery1: s.vs96FeedbackQuery1 || "",
-        vs96FeedbackQuery2: s.vs96FeedbackQuery2 || "",
-        caseFeedback: s.caseFeedback || "",
-        stillDeposited: s.stillDeposited || "",
-        feedbackNote: s.caseFeedback === "Other" ? String(s.feedbackNote || "").trim() : "",
-        feedbackTouched: !!s.feedbackTouched,
-        doubleBonusAck: s.doubleBonusAck || "",
-      });
+    const { moved, snapshot, username } = await sendCase(chatId, { manual: !auto });
+    if (moved) return; // the card is another player's by now
     s.logged = true;
     clearRecordRetry(chatId);
-    markCaseRecorded(s);
+    s.loggedSnapshot = snapshot; // what was sent, not what the card says now
+    s.autoRecordError = "";
     saveState();
-    setStatus(`Logged ${s.username} to Lark Base${auto ? ` (auto — ${reasonText.toLowerCase()})` : ""}.`, "success");
+    setStatus(`Logged ${username} to Lark Base${auto ? ` (auto — ${reasonText.toLowerCase()})` : ""}.`, "success");
     renderChats(activeChats);
     renderNeedsAttentionPanel();
     scheduleNeedsAttentionRefresh(200);
   } catch (err) {
-    if (auto) {
-      s.autoRecordError = `Save interrupted (${err.message}) — retrying automatically.`;
-      logDiagnostic(s.autoRecordError, "error");
-      renderChats(activeChats);
-      scheduleRecordRetry(chatId);
-    } else {
-      if (submitBtn) {
-        submitBtn.disabled = false;
-        submitBtn.textContent = "Record to Lark Base";
-      }
-      setStatus("Recording failed: " + err.message, "error");
-    }
+    if (err.moved) return; // kept with its own row and sent again (sendUnsavedCases)
+    s.autoRecordError = saveFailedText(err);
+    logDiagnostic(s.autoRecordError, "error");
+    if (!auto) setStatus("Recording failed: " + err.message + (err.gone ? "" : " It is sent again by itself."), "error");
+    if (!err.gone) scheduleRecordRetry(chatId);
+    saveState();
+    renderChats(activeChats);
+    renderNeedsAttentionPanel();
   }
 }
 
@@ -9911,7 +10125,7 @@ function markResolvedElsewhere(recordIds) {
     const raw = JSON.parse(localStorage.getItem(STATE_STORAGE_KEY) || "{}");
     let changed = false;
     for (const entry of Object.values(raw)) {
-      if (entry && ids.has(entry.caRecordId) && !entry.logged) {
+      if (entry && ids.has(entry.caRecordId) && !entry.logged && !entry.pendingSave) {
         entry.logged = true;
         entry.autoRecordError = "";
         entry._savedAt = Date.now();
@@ -9921,7 +10135,7 @@ function markResolvedElsewhere(recordIds) {
     if (changed) localStorage.setItem(STATE_STORAGE_KEY, JSON.stringify(raw));
   } catch (_) { }
   for (const [chatId, st] of Object.entries(state)) {
-    if (st && ids.has(st.caRecordId) && !st.logged) {
+    if (st && ids.has(st.caRecordId) && !st.logged && !st.pendingSave) {
       st.logged = true;
       st.autoRecordError = "";
       markStateSynced(chatId);
@@ -9966,6 +10180,9 @@ async function openEmptyCase(chatId, threadId) {
   const recordedHere = new Set([s, ...(s.logs || [])].filter(filledIn).map((c) => c.caRecordId));
   const row = records.find((r) => isEmptyRow(r) && !recordedHere.has(r.recordId) && !isDeletedRecord(r.recordId));
   if (!row) return false;
+  holdPendingSave(threadId);
+  delete s.pendingSave;
+  delete s.casePlayer;
   s.logs = s.logs || [];
   if (filledIn(s)) {
     s.caseNo = s.caseNo || 1;
@@ -10225,12 +10442,15 @@ async function fetchStaleRecords() {
       body: JSON.stringify({
         agentName: agentAtRequest,
         accountKey: currentLiveChatAccount,
+        paused: isLoggingPaused(),
         localRecordIds: getIncompleteChats().map((c) => c.recordId).filter(Boolean),
       }),
     });
     const data = await res.json();
     if (agentAtRequest !== selectedAgent) return;
+    if (Array.isArray(data.unsaved)) serverUnsaved = data.unsaved;
     if (!data.ok) {
+      renderNeedsAttentionPanel();
       logDiagnostic("Unfinished-records check failed: " + (data.error || "unknown error"), "error");
       return;
     }
@@ -10251,7 +10471,7 @@ function getStaleLarkRecords() {
   for (const s of [...Object.values(persisted), ...Object.values(state)]) {
     if (s && s.caRecordId) localByRecord.set(s.caRecordId, s);
   }
-  const shownLocally = new Set(getIncompleteChats().map((c) => c.recordId).filter(Boolean));
+  const shownLocally = new Set([...getIncompleteChats(), ...getUnsavedCases()].map((c) => c.recordId).filter(Boolean));
   return staleRecords
     .filter((r) => {
       if (currentLiveChatAccount && r.accountKey && r.accountKey !== currentLiveChatAccount) return false;
@@ -10276,7 +10496,9 @@ function getStaleLarkRecords() {
 
 // The card of a removed row must not write to it again: it goes back to the chat's recorded case, or to "not recorded".
 function forgetRemovedRow(recordId) {
+  dropUnsavedCase(recordId);
   const drop = (s) => {
+    delete s.pendingSave;
     const earlier = (s.logs || []).pop();
     if (earlier) {
       loadCaseInto(s, earlier);
@@ -10363,13 +10585,14 @@ function renderNeedsAttentionPanel() {
   const listEl = document.getElementById("needsAttentionList");
   if (!panel || !countEl || !listEl) return;
 
-  const incomplete = getIncompleteChats();
-  const stale = getStaleLarkRecords();
+  const unsaved = getUnsavedCases(), unsavedIds = new Set(unsaved.map((c) => c.recordId));
+  const incomplete = getIncompleteChats().filter((c) => !unsavedIds.has(c.recordId));
+  const stale = getStaleLarkRecords(), claimedOn = new Map(staleRecords.map((r) => [r.recordId, r.claimed || ""]));
   const unrecorded = getUnrecordedChats();
   const unrecordedShown = [...unrecorded].sort((a, b) => b.date - a.date).slice(0, UNRECORDED_SHOWN_MAX);
   const previewCount = previewMode && showPreviewClosedChat ? 1 : 0;
-  const total = incomplete.length + stale.length + unrecorded.length + previewCount;
-  noticeAttention([...incomplete.map((c) => c.chatId), ...stale.map((r) => r.threadId || r.recordId), ...unrecorded.map((c) => c.threadId)]);
+  const total = unsaved.length + incomplete.length + stale.length + unrecorded.length + previewCount;
+  noticeAttention([...unsaved.map((c) => c.recordId), ...incomplete.map((c) => c.chatId), ...stale.map((r) => r.threadId || r.recordId), ...unrecorded.map((c) => c.threadId)]);
   if (!total) {
     panel.classList.add("hidden");
     return;
@@ -10385,13 +10608,22 @@ function renderNeedsAttentionPanel() {
       <div class="na-item-reason">Chat ended without Inquiry or Status — not recorded. Preview only.</div>
       <div class="na-item-actions"><span class="preview-mode-badge">LOCAL EXAMPLE</span></div>
     </div>
-  ` : "") + incomplete.map((c) => `
+  ` : "") + unsaved.map((c) => `
+    <div class="na-item">
+      <div class="na-item-username">${escapeHtml(c.username)} · ${escapeHtml(c.brand)}${c.what ? ` · ${escapeHtml(c.what)}` : ""}</div>
+      <div class="na-item-reason">${escapeHtml(unsavedReason(c))}</div>
+      <div class="na-item-actions">
+        ${/^https:\/\//.test(c.chatLink) ? `<a class="na-item-link" href="${escapeHtml(c.chatLink)}" target="_blank">Open ↗</a>` : ""}
+        ${c.stopped ? `<button type="button" class="na-item-ignore" data-action="ignoreUnsaved" data-record="${escapeHtml(c.recordId)}" title="It cannot be saved any more: stop showing it here">OK, seen</button>` : ""}
+      </div>
+    </div>
+  `).join("") + incomplete.map((c) => `
     <div class="na-item">
       <div class="na-item-username">${c.username}</div>
       <div class="na-item-reason">${c.reason}</div>
       <div class="na-item-actions">
         ${c.chatUrl ? `<a class="na-item-link" href="${c.chatUrl}" target="_blank">Open ↗</a>` : ""}
-        ${c.removable
+        ${claimedOn.get(c.recordId) ? `<span class="na-item-reason">Bonus claimed (${escapeHtml(claimedOn.get(c.recordId))}): record the case. It cannot be removed.</span>` : c.removable
           ? removalButtons(c.recordId, "na-item-ignore") || `<button type="button" class="na-item-ignore" data-action="removeStale" data-record="${escapeHtml(c.recordId)}" title="Not a valid case: delete this empty row from Lark">Remove</button>`
           : `<button type="button" class="na-item-ignore" data-action="ignoreAttention" data-chat="${c.chatId}" title="Stop showing this chat here">Ignore</button>`}
       </div>
@@ -10399,10 +10631,10 @@ function renderNeedsAttentionPanel() {
   `).join("") + stale.map((r) => `
     <div class="na-item">
       <div class="na-item-username">${escapeHtml(r.username)} · ${escapeHtml(r.brand)}</div>
-      <div class="na-item-reason">${r.chatEnded ? "Chat ended" : "Not finished"}${r.accountKey ? "" : " · account unknown"} — no Inquiry/Status in Lark (looked up ${formatAge(now - r.createdAt)})</div>
+      <div class="na-item-reason">${r.chatEnded ? "Chat ended" : "Not finished"}${r.accountKey ? "" : " · account unknown"} — ${r.claimed ? `a bonus was claimed (${escapeHtml(r.claimed)}) but the row is empty. Open the chat and record the case. It cannot be removed.` : "no Inquiry/Status in Lark"} (looked up ${formatAge(now - r.createdAt)})</div>
       <div class="na-item-actions">
         ${r.chatUrl ? `<a class="na-item-link" href="${escapeHtml(r.chatUrl)}" target="_blank">Open ↗</a>` : ""}
-        ${removalButtons(r.recordId, "na-item-ignore") || `<button type="button" class="na-item-ignore" data-action="removeStale" data-record="${escapeHtml(r.recordId)}" title="Not a valid case: delete this empty row from Lark">Remove</button>`}
+        ${r.claimed ? "" : removalButtons(r.recordId, "na-item-ignore") || `<button type="button" class="na-item-ignore" data-action="removeStale" data-record="${escapeHtml(r.recordId)}" title="Not a valid case: delete this empty row from Lark">Remove</button>`}
       </div>
     </div>
   `).join("") + unrecordedShown.map((c) => `
@@ -10433,6 +10665,8 @@ document.getElementById("needsAttentionList").addEventListener("click", (e) => {
   const removalBtn = e.target.closest("button[data-action='confirmRemoval']");
   if (removalBtn) { removeStaleRecord(removalBtn.dataset.record, removalBtn); return; }
   if (e.target.closest("button[data-action='cancelRemoval']")) { askRemoval(""); return; }
+  const unsavedBtn = e.target.closest("button[data-action='ignoreUnsaved']");
+  if (unsavedBtn) { dropUnsavedCase(unsavedBtn.dataset.record); renderChats(activeChats); renderNeedsAttentionPanel(); return; }
   if (e.target.closest("button[data-action='ignoreAllUnrecorded']")) { ignoreAllUnrecorded(); return; }
   const unrecordedBtn = e.target.closest("button[data-action='ignoreUnrecorded']");
   if (unrecordedBtn) { resolveUnrecorded(unrecordedBtn.dataset.thread, "Ignored"); return; }

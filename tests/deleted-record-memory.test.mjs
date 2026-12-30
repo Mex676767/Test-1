@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
+import { UNSAVED_CODE } from './unsaved-code.mjs';
 
 const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
 const fn = (name) => app.match(new RegExp(`(?:async )?function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}`))[0];
@@ -101,7 +102,7 @@ function staleList({ stale, local = {}, deletedAgoMs = null, state = {} }) {
     loadPersistedState: () => ({ c1: local }), getIncompleteChats: () => [],
   });
   vm.runInContext([constLine('DELETED_RECORDS_KEY'), constLine('DELETED_RECORDS_TTL_MS'), constLine('DELETED_RECORD_HIDE_MS'),
-    fn('readDeletedRecords'), fn('rememberDeletedRecord'), fn('deletedRecordAgeMs'), fn('isConfirmedNonVvip'), fn('noLogNeeded'), fn('getStaleLarkRecords')].join(NEWLINE), context);
+    fn('readDeletedRecords'), fn('rememberDeletedRecord'), fn('deletedRecordAgeMs'), fn('isConfirmedNonVvip'), fn('noLogNeeded'), fn('getStaleLarkRecords'), 'let selectedAgent = "";', UNSAVED_CODE].join(NEWLINE), context);
   if (deletedAgoMs !== null) { clock.now -= deletedAgoMs; vm.runInContext("rememberDeletedRecord('rec1')", context); clock.now += deletedAgoMs; }
   return vm.runInContext("getStaleLarkRecords().map((r) => r.recordId).join(',')", context);
 }
@@ -200,7 +201,7 @@ function cardHarness({ records = [], card, reply = { ok: true } }) {
   });
   const block = (name) => app.match(new RegExp('const ' + name + ' = \\[[\\s\\S]*?\\n\\];'))[0];
   vm.runInContext([block('CASE_CONTENT_KEYS'), constLine('CASE_FEEDBACK_KEYS'), block('CASE_KEYS'), constLine('emptyCaseAskedAt'), 'let removalAsked = "";',
-    ...['epochToDateInput', 'caseFromLarkRow', 'caseContentJson', 'markCaseRecorded', 'isCaseDirty', 'snapshotCase', 'loadCaseInto', 'isEmptyRow', 'openEmptyCase', 'forgetRemovedRow', 'askRemoval', 'removalButtons', 'removeStaleRecord', 'ownsCaseRecord', 'canDeleteCase', 'deleteCaseFlow', 'caseAmountText', 'caseSummaryText', 'renderCasesBar'].map(fn)].join(NEWLINE), h.context);
+    ...['epochToDateInput', 'caseFromLarkRow', 'caseContentJson', 'markCaseRecorded', 'isCaseDirty', 'snapshotCase', 'loadCaseInto', 'isEmptyRow', 'openEmptyCase', 'forgetRemovedRow', 'askRemoval', 'removalButtons', 'removeStaleRecord', 'ownsCaseRecord', 'canDeleteCase', 'deleteCaseFlow', 'caseAmountText', 'caseSummaryText', 'renderCasesBar'].map(fn), UNSAVED_CODE].join(NEWLINE), h.context);
   return { st, calls, store, run: h.run };
 }
 const recordedCard = { username: 'u1', brand: 'EZ', caseNo: 1, caRecordId: 'rec-done', inquiry: ['PG Maintenance'], status: 'Solved', logged: true, chatOpen: false, claimedPrograms: {}, logs: [] };

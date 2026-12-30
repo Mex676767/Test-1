@@ -17,6 +17,7 @@ import { readHalloweenRow, readOptionMaps } from "./_lib/halloween-io.js";
 import { birthdayGivenThisYearFrom, readBirthdayClaimHistory, epochOf, malaysiaDateOf } from "./_lib/birthday.js";
 import { lookupChatAccess } from "./_lib/chat-access.js";
 import { isTrainingPlayer, trainingLookupBody } from "./_lib/training.js";
+import { claimsOnCases } from "./_lib/case-claims.js";
 import { afterLookup, profileForWidget, profileServerOn, readProfile } from "./_lib/profile-server.js";
 
 const FIRST_PASS_TIMEOUT_MS = 22_000;
@@ -61,6 +62,18 @@ export function claimsTodayFrom(rows, brand, today) {
       inquiry: [].concat(r.fields?.[F.inquiry] ?? []).map((value) => toDisplay(value)).filter(Boolean),
     }));
 }
+
+// The same limit from the claim log: a claim made today counts, also when its row stayed empty or was made on another day.
+// logged: from the claim log, so the widget counts it on the chat's own row too when the card does not show the claim.
+export function withLoggedClaims(claimsToday, claims, today) {
+  const all = [...claimsToday];
+  for (const [recordId, { open }] of Object.entries(claims)) for (const { inquiry, at } of open) {
+    if (!inquiry || malaysiaToday(at) !== today || all.some((one) => one.recordId === recordId && one.inquiry.includes(inquiry))) continue;
+    all.push({ recordId, inquiry: [inquiry], logged: true });
+  }
+  return all;
+}
+const LIMIT_ROWS = 200, LIMIT_WAIT_MS = 4_000;
 
 // /queue-stats timing: the Customer Approaching player search (other brands + today's free-bonus claims) against
 // the other lookup searches, first pass only. Average = lookupMs:<name> / lookupN:<name>. lookupSlowest:caSearch
@@ -289,6 +302,9 @@ async function lookupHandler(event, hardEnd) {
         birthdayGivenThisYear: birthdayGivenThisYearFrom(caUsernameOnly, brandVal, malaysiaToday(Date.now()).slice(0, 4)),
       };
     }, { otherBrands: [], claimsToday: null, birthdayGivenThisYear: false });
+    const claimsOf = (rows) => claimsOnCases(event.env, rows.filter((r) => toDisplay(r.fields?.[F.brand]).trim().toUpperCase() === brandVal.toUpperCase())
+      .sort((a, b) => (Number(b.created_time) || 0) - (Number(a.created_time) || 0)).slice(0, LIMIT_ROWS).map((r) => r.record_id), { timeout: Math.max(500, Math.min(LIMIT_WAIT_MS, hardEnd - 2_500 - Date.now())) }).catch(() => null);
+    const loggedClaimsP = otherBrandsTaskP.then((task) => (task.error || !task.value?.rows ? undefined : claimsOf(task.value.rows)));
     const pnlTaskP = optionalLookup("P&L tier", async () => {
       if (!TABLE_PNL) return { tier: "", customerName: "", notVip: false };
       const pnlMatches = await search(TABLE_PNL, [
@@ -551,7 +567,14 @@ async function lookupHandler(event, hardEnd) {
     })();
     const { tier, customerName, notVip, birthday: pnlBirthday = "" } = pnlInfo;
     const otherBrands = playerCases?.otherBrands || [];
-    const claimsToday = playerCases?.claimsToday ?? null;
+    let claimsToday = playerCases?.claimsToday ?? null, loggedClaims = null;
+    if (claimsToday) {
+      let logged = await loggedClaimsP;
+      if (logged === undefined) logged = await claimsOf(playerCases.rows || []);
+      loggedClaims = logged;
+      if (logged) claimsToday = withLoggedClaims(claimsToday, logged, malaysiaToday(Date.now()));
+      else lookupWarnings.push("Free bonus limit (claim log)");
+    }
     const birthdayGivenThisYear = !!playerCases?.birthdayGivenThisYear || !!birthdayHistory?.claimed;
     const halloween = halloweenRead?.failed
       ? { state: "closed", failed: true, message: "Halloween progress could not be read. Press Look Up again." }
@@ -648,6 +671,8 @@ async function lookupHandler(event, hardEnd) {
           ...(profileView ? { profile: profileView } : {}),
           pnlRecordId: pnlInfo.pnlRecordId || "",
           claimsToday,
+          // Claims of any day on this chat's own row, so a row whose save failed cannot be claimed a second time.
+          claimedHere: (loggedClaims?.[caRecordId]?.open || []).map(({ program, inquiry }) => ({ program, inquiry })),
           claimsDay: malaysiaToday(Date.now()),
           pnlBirthday,
           birthdayEnabled: !!TABLE_BIRTHDAY,

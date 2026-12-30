@@ -83,5 +83,7 @@ npx.cmd wrangler rollback OLD-VERSION-ID --name rtn-claim-log --message "back to
 - **OK, seen:** takes the line off. It comes back only when more is missing than you saw.
 - **Claims without a player:** new claims only. The claim's row in Customer Approaching was not found, or has no username. The app does not guess whose it is. An old claim has its username in the claim database and is never listed here.
 
+- **A claim whose row has no amount or no tick:** the claim is in the claim database, but its row in Customer Approaching is not complete. Fill in the row in Lark; the line goes away with the next check. "OK, seen" takes it off for good.
+
 ## A new Customer Approaching table
 Put its ID first in `DAILY_CHECK_TABLES` in `profile-server\wrangler.jsonc`, keep the old one after a comma, and do step 2 again. If you forget it, the admin page shows a red box, "The daily check finds no new cases in Customer Approaching", at the first 17:00 after 24 hours without a new case. Nothing is lost: the check looks 7 days back. The box goes away with the next daily check, or right after a dry run.

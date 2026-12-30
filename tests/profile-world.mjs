@@ -171,7 +171,7 @@ export async function world(t, { write = true, read = false, seeded = true, serv
   let olds = 0;
   w.oldClaim = (amount, over = {}) => { const row = { case_id: `recOld${String(++olds).padStart(6, "0")}`, chat: "CHAT1", thread: `TO-${olds}`, account: "", agent: "Amy", brand: "RM", program: "", inquiry: "TOP P&L", amount, at: 1, atl: "", username: "player1", source: "July", note: "", ...over }, names = Object.keys(row); claimBook.sql.exec(`INSERT INTO old_claims (${names.join(", ")}) VALUES (${names.map(() => "?").join(", ")})`, ...Object.values(row)); return row.case_id; };
   w.dailyOn = daily;
-  const makeHub = () => new ProfileHub({ storage: hubStorage, daily: dailyOf({ ...workerEnv, DAILY_CHECK: w.dailyOn ? "on" : "off", DAILY_CHECK_TABLES: T.ca }), lark: profileLark(workerEnv), inquiries: { table: inquiryTable(workerEnv), sheet: inquirySheet(workerEnv), ...(tabRows ? { tabRows } : {}) }, wake: (player) => ledgerFor(player.key).run(), now: clock, background });
+  const makeHub = () => new ProfileHub({ storage: hubStorage, daily: dailyOf({ ...workerEnv, DAILY_CHECK: w.dailyOn ? "on" : "off", DAILY_CHECK_TABLES: T.ca, DAILY_CHECK_REPLACED: w.replaced || "" }), lark: profileLark(workerEnv), inquiries: { table: inquiryTable(workerEnv), sheet: inquirySheet(workerEnv), ...(tabRows ? { tabRows } : {}) }, wake: (player) => ledgerFor(player.key).run(), now: clock, background });
   // `oldHeld`: the old rows wait, so a test can look at the time before they are in.
   const heldHub = () => { const hub = makeHub(), { oldDue } = hub.book; hub.book.oldDue = async function () { return w.oldHeld ? 0 : oldDue.call(this); }; return hub; };
   w.hub = heldHub();

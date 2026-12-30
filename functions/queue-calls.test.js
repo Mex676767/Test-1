@@ -373,7 +373,8 @@ test("3a: the queue-side events are noted: requests without a start time, queue-
 
 test("C: the widget sends the username with every record write (submit, edit, unclaim, link)", async () => {
   const app = (await import("node:fs")).readFileSync(new URL("../app.js", import.meta.url), "utf8");
-  assert.equal((app.match(/recordId: s\.caRecordId,\s+username: s\.username,\s+agentName: selectedAgent,/g) || []).length, 2, "both submit payloads");
+  assert.equal((app.match(/recordId: s\.caRecordId,\s+username: s\.username,\s+agentName: selectedAgent,/g) || []).length, 1, "one place makes the payload");
+  assert.equal((app.match(/await sendCase\(chatId, /g) || []).length, 2, "submit and edit both send that one");
   assert.match(app, /unclaim: true, agentName: selectedAgent, username: s\.username/);
   assert.match(app, /linkOnly: true, chatLink: s\.chatUrl, agentName: selectedAgent, username: s\.username/);
 });

@@ -365,6 +365,27 @@ export class ClaimBook {
     const rows = parts([...new Set(chats.map(String))], 50).flatMap((some) => this.all(`SELECT * FROM lines WHERE chat IN (${marks(some)})`, ...some)).sort((a, b) => a.created - b.created || a.seq - b.seq);
     return { ready: true, rows: rows.map((row) => ({ record_id: idOf(row), created_time: row.created, fields: Object.fromEntries(COLUMNS.map((name, i) => [name, row[NAMES[i]] || (name === "Amount" ? row.amount : "")])) })) };
   }
+  // Is a bonus claimed on these Customer Approaching rows? Only this database is read.
+  //   open   -> the newest claim of each bonus that no undo took back, also one without an amount
+  //   undone -> an undo was pressed on the row, also when its line still has to be written
+  async caseclaims({ cases }) {
+    if (!Array.isArray(cases) || cases.length > 200) throw bad("At most 200 rows at a time.");
+    const answer = {};
+    for (const some of parts([...new Set(cases.map(String))].filter(Boolean), 50)) {
+      const undos = this.all(`SELECT case_id, account, agent, at FROM undos WHERE case_id IN (${marks(some)})`, ...some), groups = new Map();
+      for (const line of this.all(`SELECT seq, case_id, account, agent, program, inquiry, amount, at FROM lines WHERE case_id IN (${marks(some)}) ORDER BY at, seq`, ...some)) {
+        const one = answer[line.case_id] ||= { open: [], undone: false }, program = line.program.replace(/^undo:/, ""), key = JSON.stringify([line.case_id, line.account, line.agent, program]);
+        if (!groups.has(key)) groups.set(key, { one, sum: 0, amounts: false, last: null });
+        const group = groups.get(key);
+        group.sum += cents(line.amount); group.amounts ||= !!line.amount;
+        if (program !== line.program) one.undone = true;
+        else if (!undos.some((undo) => undo.case_id === line.case_id && undo.account === line.account && undo.agent === line.agent && undo.at >= line.at)) group.last = { program, inquiry: line.inquiry, cents: cents(line.amount), at: line.at };
+      }
+      for (const { one, sum, amounts, last } of groups.values()) if (last && (!amounts || sum > 0)) one.open.push(last);
+      for (const undo of undos) (answer[undo.case_id] ||= { open: [], undone: false }).undone = true;
+    }
+    return { cases: answer };
+  }
   // The same page as the profile Worker's "log", for the day scripts/profile-topup.mjs may leave the Base table.
   async log({ pageToken }) {
     const rows = this.all("SELECT * FROM lines WHERE seq > ? ORDER BY seq LIMIT 500", Number(pageToken) || 0);

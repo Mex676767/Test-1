@@ -1,6 +1,8 @@
 import { saveCaseContext, RETENTION_SECONDS } from "./_lib/case-context.js";
 import { isTrainingWrite, isTrainingRecord } from "./_lib/training.js";
 import { adapt } from "./_lib/adapt.js";
+import { claimsOnCases } from "./_lib/case-claims.js";
+import { dropSave, keptSaves } from "./_lib/unsaved-cases.js";
 import { putRetained } from './_lib/retained-kv.js';
 import { getRecord, deleteRecord, toDisplay, noteCounter, TABLE_CUSTOMER_APPROACHING } from "./_lib/lark.js";
 import { CA, ownedBy, isBlank, linkUrl, parseChatLink } from "./_lib/ca-row.js";
@@ -129,12 +131,16 @@ export async function handler(event) {
     // Kept for QA compatibility: the per-agent tick is still written.
     // These four do not depend on each other, so they run together (the row itself was read first, above).
     // The widget's own claim state counts too: never delete a row the agent claimed a bonus on.
-    const [, , reason, claimed] = await Promise.all([
+    // The claim log and the saves that still wait: a row can look empty because its save failed.
+    const [, , reason, chatClaim, logged, waiting] = await Promise.all([
       putRetained(kv, tickKey(threadId, chatId, agent), "1", { threadId, chatId, agent, source, at }),
       kv.get("meta:since").then((since) => (since ? null : kv.put("meta:since", String(at)))),
       tickReason(body, record, kv, exclusionIds),
       body.claimed === true ? true : chatHasClaim(kv, threadId, chatId),
+      claimsOnCases(event.env, [recordId, ...staleIds]).catch(() => null),
+      keptSaves(event.env, agent, staleIds),
     ]);
+    const claimedRow = (id) => !!logged?.[id]?.open.length, claimed = chatClaim || claimedRow(recordId);
     if (!reason) { noteCounter("exclusionNoReason"); console.warn("Unknown tick without a usable reason"); }
     let row = {};
     if (recordId) {
@@ -143,9 +149,10 @@ export async function handler(event) {
         row = recordGone ? { deleted: recordId } : await removeCaseRow(record, recordId, agent, claimed, reason);
       } catch (_) { row = { kept: "error" }; warnings.push("The case row could not be removed; it was kept."); }
     }
+    if (row.deleted) await dropSave(event.env, agent, row.deleted);
     const chat = { ...exclusionIds, account: clean(body.accountKey) };
     const caseRowsP = reason && !claimed && !row.kept ? readCaseRows(chat) : null;
-    const staleDeleted = !reason || claimed || row.kept === "claimed" ? [] : await removeStaleRows(staleIds, agent, threadId, chatId);
+    const staleDeleted = !reason || claimed || row.kept === "claimed" ? [] : await removeStaleRows(staleIds.filter((id) => !claimedRow(id) && !waiting.has(id)), agent, threadId, chatId);
     if (row.kept) {
       if (row.kept === "noReason") warnings.push(NO_REASON_WARNING);
       await clearExclusion(kv, { threadId, chatId });

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
+import { UNSAVED_CODE } from './unsaved-code.mjs';
 
 const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
 const fn = (name) => app.match(new RegExp(`function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}`))[0];
@@ -113,7 +114,7 @@ function unknownHarness({ staleRecords = [], chatUrl = 'https://my.livechatinc.c
     saveState() {}, logDiagnostic() {}, Set, String, Object, Error, JSON,
     fetch: async (url, options) => { calls.fetched.push([url, JSON.parse(options.body)]); return { json: async () => (typeof reply === 'function' ? reply(JSON.parse(options.body)) : reply) }; },
   });
-  vm.runInContext(['setUnknown', 'reportUnknownTick', 'removeStaleRecordsForChat', 'settleStaleRecords', 'ownsCaseRecord'].map(fn).join('\n'), context);
+  vm.runInContext(['setUnknown', 'reportUnknownTick', 'removeStaleRecordsForChat', 'settleStaleRecords', 'ownsCaseRecord'].map(fn).join('\n') + '\n' + UNSAVED_CODE, context);
   return { context, calls, s: () => vm.runInContext('state.THREAD', context), run: (value = true, opts = {}) => { vm.runInContext(`setUnknown('THREAD', ${value}, ${JSON.stringify(opts)})`, context); return new Promise((resolve) => setTimeout(resolve, 20)); } };
 }
 

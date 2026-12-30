@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
+import { UNSAVED_CODE } from './unsaved-code.mjs';
 
 const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
 const fn = (name) => app.match(new RegExp(`(?:async )?function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}`))[0];
@@ -135,7 +136,7 @@ test('a saved case that was never looked up (no player, no Lark record) is check
       chatListEl: { querySelector: () => null }, logDiagnostic: (text) => logs.push(text), renderChats: () => {}, renderNeedsAttentionPanel: () => {}, setStatus: () => {},
       agentWroteInChat: async () => { logs.push('asked'); return wrote; },
     });
-    vm.runInContext(fn('agentActed') + '\n' + fn('caseNeverLookedUp') + '\n' + fn('ownsCaseRecord') + '\n' + fn('isConfirmedNonVvip') + '\n' + fn('noLogNeeded') + '\n' + fn('submitRecordOnce'), c);
+    vm.runInContext(fn('agentActed') + '\n' + fn('caseNeverLookedUp') + '\n' + fn('ownsCaseRecord') + '\n' + fn('isConfirmedNonVvip') + '\n' + fn('noLogNeeded') + '\n' + fn('submitRecordOnce') + '\nconst caseContentJson = (s) => JSON.stringify(s.inquiry);\n' + UNSAVED_CODE, c);
     await vm.runInContext('submitRecordOnce("c1", { auto: true, reason: "Retrying" })', c);
     return { state: c.state.c1, logs };
   };

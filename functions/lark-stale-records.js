@@ -4,6 +4,9 @@ import { isTrainingWrite } from './_lib/training.js';
 import { searchRecords, getRecord, deleteRecord, toDisplay, TABLE_CUSTOMER_APPROACHING, TABLE_PNL } from "./_lib/lark.js";
 import { tickKey } from "./unknown-tick.js";
 import { LIVECHAT_PATS, accountKeyForPat } from "./_lib/livechat.js";
+import { claimsOnCases, claimsText, CLAIM_CHECK_FAILED } from "./_lib/case-claims.js";
+import { dropSave, resendSaves } from "./_lib/unsaved-cases.js";
+import { handler as saveCase } from "./lark-record.js";
 import { CA, CA_SUMMARY_FIELDS, summarizeRow, parseChatLink, archiveUrl, isBlank } from "./_lib/ca-row.js";
 
 const MIN_AGE_NO_LINK_MS = 30 * 60 * 1000;
@@ -94,8 +97,9 @@ async function inspectThread(chatId, threadId, preferredAccountKey) {
 }
 
 export async function handler(event) {
+  let unsaved = [];
   try {
-    const { agentName, accountKey, deleteRecordId, localRecordIds } = JSON.parse(event.body || "{}");
+    const { agentName, accountKey, deleteRecordId, localRecordIds, paused } = JSON.parse(event.body || "{}");
     const agent = String(agentName || "").trim();
     if (!agent) {
       return { statusCode: 400, body: JSON.stringify({ ok: false, error: "agentName is required" }) };
@@ -122,10 +126,19 @@ export async function handler(event) {
       if (Number(toDisplay(f[CA.amount])) || f[CA.claimSecret] === true) {
         return { statusCode: 409, body: JSON.stringify({ ok: false, error: "A bonus was given on this record — fill it in instead." }) };
       }
+      // The row can be empty because the save of the claim failed: the claim log knows.
+      const claims = await claimsOnCases(event.env, [deleteRecordId], { waiting: true });
+      if (!claims) return { statusCode: 409, body: JSON.stringify({ ok: false, error: CLAIM_CHECK_FAILED }) };
+      const open = claims[deleteRecordId]?.open || [];
+      if (open.length) return { statusCode: 409, body: JSON.stringify({ ok: false, claimed: claimsText(open), error: `A bonus was claimed on this record (${claimsText(open)}), so it cannot be removed. Record the case, or tell your admin.` }) };
       await deleteRecord(TABLE_CUSTOMER_APPROACHING, deleteRecordId);
+      await dropSave(event.env, agent, deleteRecordId);
       return { statusCode: 200, body: JSON.stringify({ ok: true }) };
     }
 
+    // Saves Lark did not take, also those of a browser that was closed: sent again now, before the empty rows are read.
+    unsaved = await resendSaves(event, agent, saveCase, { paused: paused === true });
+    const waiting = new Set(unsaved.map((one) => one.recordId));
     const items = await searchRecords(TABLE_CUSTOMER_APPROACHING, [
       { field_name: CA.agentName, operator: "is", value: [agent] },
       { field_name: CA.inquiry, operator: "isEmpty", value: [] },
@@ -138,7 +151,7 @@ export async function handler(event) {
     const blankIds = new Set(blank.map((r) => r.recordId));
 
     const now = Date.now();
-    const candidates = await withoutUnloggedPlayers(blank.filter((r) => r.username && r.brand && r.createdAt
+    const candidates = await withoutUnloggedPlayers(blank.filter((r) => !waiting.has(r.recordId) && r.username && r.brand && r.createdAt
       && now - r.createdAt >= MIN_AGE_ENDED_MS), agent, event.env);
 
     const kv = event.env?.UNKNOWN_TICKS;
@@ -167,12 +180,15 @@ export async function handler(event) {
     }));
 
     const records = checked.filter(Boolean).sort((a, b) => b.createdAt - a.createdAt);
+    // Said on the list itself, so the agent does not have to press Remove to find out. Remove asks once more.
+    const claims = (await claimsOnCases(event.env, records.map((r) => r.recordId))) || {};
+    for (const record of records) { const open = claims[record.recordId]?.open || []; if (open.length) record.claimed = claimsText(open); }
     const resolvedIds = (Array.isArray(localRecordIds) ? localRecordIds : [])
       .filter((id) => typeof id === "string" && id && !blankIds.has(id));
 
-    return { statusCode: 200, body: JSON.stringify({ ok: true, records, resolvedIds }) };
+    return { statusCode: 200, body: JSON.stringify({ ok: true, records, resolvedIds, unsaved }) };
   } catch (err) {
-    return { statusCode: 200, body: JSON.stringify({ ok: false, records: [], resolvedIds: [], error: err.message }) };
+    return { statusCode: 200, body: JSON.stringify({ ok: false, records: [], resolvedIds: [], unsaved, error: err.message }) };
   }
 }
 

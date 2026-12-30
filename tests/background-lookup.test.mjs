@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
+import { UNSAVED_CODE } from './unsaved-code.mjs';
 
 const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const block = app.slice(app.indexOf('const LOOKUP_RESUME_MAX_AGE_MS'), app.indexOf('function applyProfile(profile) {'));
@@ -36,6 +37,7 @@ function widget({ persisted = {}, agent = 'Agent A', focus = null, storage, cloc
   });
   vm.runInContext(`const LOOKUP_INSTANCE_ID_OVERRIDE = ${JSON.stringify(instance)};`, context);
   vm.runInContext(block.replace(/const LOOKUP_INSTANCE_ID = [^\n]*\n/, `const LOOKUP_INSTANCE_ID = ${JSON.stringify(instance)};\n`), context);
+  vm.runInContext(UNSAVED_CODE + 'function scheduleRecordRetry() {}', context);
   vm.runInContext(announce, context);
   return { context, state, calls, els, run: (code) => vm.runInContext(code, context),
     focus: (chatId) => { context.activeChats = chatId ? [{ chatId, customerName: chatId }] : []; },
