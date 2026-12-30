@@ -261,6 +261,11 @@ The same Worker counts every player inquiry. **The main copy is the hub's own SQ
 
 **Moving to a new month's Customer Approaching table:** set `CA_TABLES` to both table IDs (the new one first) before running a script. A case that is in both is counted once.
 
+**The daily check** (`profile-server/src/daily-check.js`, sums in `claim-totals.js`): 17:00 Malaysia, only with `DAILY_CHECK` = `on` in `profile-server/wrangler.jsonc` (default `off`). It reads the tables in `DAILY_CHECK_TABLES` once, page by page, and looks 7 days back, so a late P&L sync is picked up the next day.
+- *Missing inquiries:* cases since 28/12/2026 22:17 whose player got a Player Profile row later. Same code and key as a save (`cases` with `onlyMissing`): a case that is known, waits or is older is left alone.
+- *Total Claim too low:* rows made since 29/12/2026 00:00. Compared with `old_claims` and `lines` of the claim Worker, asked through the binding `CLAIM_LOG` (`claimlines`, `oldof`: read only, not on the internet). A claim counts once by record ID, or by thread + amount + inquiry; never by chat ID; without a thread nothing is put together. A new claim's username comes from its Customer Approaching row; not found = listed. The 12hour Booster and claims of the last 10 minutes are left out. Before a player is listed, the row is read in Lark once more. It never writes a total.
+- When it fails it tries again every 10 minutes, 6 times, then the next day. By hand: `scripts/inquiry-catchup.mjs` (dry run; `--add`). Go live and switch off: `DAILY-CHECK-GUIDE.md`.
+
 ## 11. Greeting server (Auto FRT)
 
 Worker **rtn-auto-greet** (`greet-server/`), one Durable Object per LiveChat account. Off until the settings in step 4 exist.

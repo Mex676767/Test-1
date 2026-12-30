@@ -59,6 +59,11 @@ const routes = {
       if (item && how === "accept") await hubOf(env).note({ what: "fixed", kind: "inquiry", claimId: item.caseId, brand: item.player.brand, ...person({ by, via }) });
       return { ...(await hubOf(env).overview()), message: left.problem || "" };
     }
+    if (/^(low|lost|daily):/.test(id)) {
+      const item = await hubOf(env).problem(String(id)), left = await asked(hubOf(env).checkResolve(String(id), how));
+      if (item && how === "accept") await hubOf(env).note({ what: "fixed", kind: item.kind, claimId: item.recordId || "", brand: item.player.brand, ...person({ by, via }) });
+      return { ...(await hubOf(env).overview()), message: left.problem || "" };
+    }
     const item = await hubOf(env).problem(String(id || ""));
     const left = item ? await ledgerOf(env, item.player).ask(how, { caseId: item.caseId }) : {};
     if (item && how === "accept") await hubOf(env).note({ what: "fixed", claimId: item.caseId, brand: item.player.brand, ...person({ by, via }) });
@@ -111,6 +116,9 @@ const routes = {
   inquirystatus: (env) => asked(hubOf(env).inquiries("status")),
   inquirygolive: (env, { by, via }) => asked(hubOf(env).inquiriesGoLive(person({ by, via }))),
   inquiryadded: (env, { epoch }) => hubOf(env).inquiriesAdded({ epoch }),
+  // For scripts/inquiry-catchup.mjs: the daily check once, by hand. It runs in the Worker; the script asks for the result.
+  checkstart: (env, { mode }) => { if (!["dry", "add"].includes(mode)) throw bad("Unknown mode."); return asked(hubOf(env).checkStart(mode)); },
+  checkresult: (env, { id }) => asked(hubOf(env).checkResult(String(id || ""))),
   toppedup: (env, { epoch }) => hubOf(env).toppedUp({ epoch }),
   // Only this one and `inquirygolive` turn anything ON: the last request of --save-old, and the first of the inquiry script's --add. None turns it OFF.
   golive: (env, { claims, by, via }) => hubOf(env).goLive({ claims: Number(claims) || 0, ...person({ by, via }) }),

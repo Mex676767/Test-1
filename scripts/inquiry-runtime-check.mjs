@@ -40,5 +40,9 @@ try {
     const { out } = await ask("report", query); right(out.total > 0, `report ${JSON.stringify(query)}`, out); if (group) right((await ask("detail", { query, group })).out === out.total, "the inquiries behind a group", out);
   }
   const { out: players } = await ask("players", { sort: "inquiries", down: true, inquiry: "Feedback" }); right(players.total === 2_000 && players.first === 10 && players.bonus.join() === "TOP P&L", "the player table", players);
-  await finish(`inquiry runtime check ok: one new inquiry reads ${one.read} and writes ${one.written} rows, 16,000 old lines came in with ${old.out.steps} steps (${old.read} rows read, ${old.written} written, the longest step ${old.out.longest} ms)`);
+  // The daily check: the live row is gone in this made-up Lark, so nobody is listed; the sums are looked at with `totals`.
+  await ask("claims"); const daily = await ask("daily"), again = await ask("daily"), { out: totals } = await ask("totals");
+  right(daily.out.missing.cases === 10 && again.out.missing.cases === 0 && daily.out.profiles === 100 && daily.out.lost === 0, "the daily check adds what is missing, once", [daily, again]);
+  right(totals.low === 100 && totals.first.found === 2 * 1_800 + 9 * 1_000 && totals.first.claims === 11, "the claims of one player", totals); right(again.read < 60_000 && again.written < 20, "what the daily check costs", again);
+  await finish(`inquiry runtime check ok: one new inquiry reads ${one.read} and writes ${one.written} rows, 16,000 old lines came in with ${old.out.steps} steps (${old.read} rows read, ${old.written} written, the longest step ${old.out.longest} ms), a daily check reads ${again.read}`);
 } catch (error) { await finish(error.message, true); }

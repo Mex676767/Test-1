@@ -15,7 +15,7 @@ export const PF = {
 };
 // A counter column has the same name as its Inquiry option.
 export const COUNTERS = ["TOP P&L", "TOP LTV", "Grace Period", "7D", "14D", "19D", "24D", "30D", "Birthday", "Telegram RM28", "Reload - Ang Pao", "Redeem Code", "Christmas Promotion"];
-const NEVER_COUNTS = "12hour VIP Deposit Booster";
+export const NEVER_COUNTS = "12hour VIP Deposit Booster";
 // Lark or the Google script fills in every other column (Tier, Current SW, VIP Status, Former VVIP).
 const WRITABLE = new Set([PF.name, PF.total, PF.balance, PF.count, PF.tgLink, PF.lcLink, PF.lastClaim, ...COUNTERS]);
 const NEW_ROW_ONLY = new Set([PF.username, PF.brand]);

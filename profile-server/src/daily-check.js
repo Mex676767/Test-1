@@ -1,0 +1,199 @@
+// The daily check, 17:00 Malaysia time (P&L and the Google script are done by about 16:00). Off unless DAILY_CHECK is "on".
+//   1. Missing inquiries: a case that was saved before its player had a Player Profile row was not counted (inquiries.js, take).
+//      When the row is there now, the case is counted, with the same code, the same key and the time the case was made.
+//   2. Total Claim lower than the claims in the claim database: goes on the admin's problem list. It never changes a total.
+// It looks 7 days back, so what comes in late (a late P&L sync, a day without Lark) is found on one of the next days.
+//
+// scripts/inquiry-catchup.mjs runs the same thing by hand: "dry" only counts, "add" does part 1 for all cases since the go-live.
+//
+// Storage: checkAt -> when the next daily check is due; checkTries -> how often it failed today; checkLast -> what the last one
+// did; checkAsk -> a run the script asked for; checkResult -> its result. seen:low:<record id>, seen:lost -> what the admin took
+// off the list. Lark's Customer Approaching table is read once, page by page; the claim database is asked directly.
+import { inquiriesOf } from "../../functions/_lib/inquiry-groups.js";
+import { centsIn, PF, playerOf, toRm } from "../../functions/_lib/player-profile.js";
+import { readCaseTables } from "../../scripts/case-tables.mjs";
+import { compareTotals } from "./claim-totals.js";
+import { COUNTED_UNTIL } from "./inquiries.js";
+import { FIRST_NEW, parts, refused } from "./inquiry-cells.js";
+
+const DAY_MS = 86_400_000, CHECK_AT_MS = 9 * 3_600_000; // 17:00 in Malaysia, in UTC
+export const LOOK_BACK_MS = 7 * DAY_MS;
+// The rows filled in on 28/12/2026 were compared with P&L by the owner.
+export const PROFILES_FROM = Date.parse("2026-12-29T00:00:00+08:00");
+export const ADD_LIMIT = 30; // more missing cases than this by hand: something else is wrong
+const RETRY_MS = 10 * 60_000, TRIES = 6, ASK_TRIES = 2, LISTED = 50, LOST_LISTED = 30, SEEN_KEPT = 5_000;
+const PLAYERS = 50, NAMES = 90;
+
+export const nextCheck = (now) => { const today = Math.floor(now / DAY_MS) * DAY_MS + CHECK_AT_MS; return today > now ? today : today + DAY_MS; };
+const rm = (cents) => `RM${toRm(cents).toLocaleString("en-US")}`;
+const signed = (cents) => `${cents < 0 ? "-" : ""}${rm(Math.abs(cents))}`;
+const some = (ids, most = 10) => `${ids.slice(0, most).join(", ")}${ids.length > most ? ` and ${ids.length - most} more` : ""}`;
+
+export function dailyOf(env) {
+  return {
+    on: String(env.DAILY_CHECK || "").trim().toLowerCase() === "on",
+    tables: String(env.DAILY_CHECK_TABLES || "").split(",").map((table) => table.trim()).filter(Boolean),
+    claims: async (what, input) => {
+      const answer = await env.CLAIM_LOG.get(env.CLAIM_LOG.idFromName("claims")).ask(what, input);
+      if (!answer?.ok) throw new Error(/is not a function/.test(answer?.error) ? "The claim log Worker is still the old version. Deploy it first." : `The claim database: ${answer?.error || "no answer"}`);
+      return answer;
+    },
+  };
+}
+
+export class DailyCheck {
+  constructor({ hub, on = false, tables = [], claims = null }) { Object.assign(this, { hub, on, tables, claims, storage: hub.storage, now: hub.now }); }
+
+  // ---- the clock ----
+  async due() {
+    const ask = await this.storage.get("checkAsk"), at = await this.storage.get("checkAt");
+    // Turned on: the first check is the next 17:00. Turned off: nothing is kept, so turning it on again starts the same way.
+    if (this.on && !at) { const next = nextCheck(this.now()); await this.storage.put("checkAt", next); return ask ? Math.min(ask.at, next) : next; }
+    if (!this.on && at) await this.storage.delete("checkAt");
+    const times = [ask?.at, this.on ? at : 0].filter(Boolean);
+    return times.length ? Math.min(...times) : 0;
+  }
+  // One run for one alarm. The next try is written down first, so a run that is cut off is done again; that is safe, a case
+  // counts once.
+  async run() {
+    const ask = await this.storage.get("checkAsk");
+    if (ask && ask.at <= this.now()) return this.asked(ask);
+    const tries = ((await this.storage.get("checkTries")) || 0) + 1, last = tries >= TRIES, next = nextCheck(this.now());
+    await this.storage.put({ checkTries: last ? 0 : tries, checkAt: last ? next : this.now() + RETRY_MS });
+    try {
+      const got = await this.check({ since: this.now() - LOOK_BACK_MS, add: true });
+      await this.list(got);
+      await this.storage.put({ checkAt: nextCheck(this.now()), checkTries: 0, checkLast: { at: this.now(), added: got.missing.cases, players: got.missing.players, low: got.low.length, lost: got.lost.length } });
+      await this.hub.clear("daily:failed");
+    } catch (error) {
+      const reason = String(error?.message || error).slice(0, 160);
+      console.warn("Daily check stopped", tries, reason);
+      if (last) await this.report("daily:failed", "failed", `The daily check could not be done today: ${reason} It is tried again tomorrow and then looks 7 days back.`);
+    }
+  }
+  async status() { return { on: this.on, next: this.on ? (await this.storage.get("checkAt")) || 0 : 0, last: (await this.storage.get("checkLast")) || null }; }
+
+  // ---- by hand ----
+  async start(mode) {
+    if (mode === "add" && !(await this.hub.switches()).inquiries) throw refused("The counting of inquiries is not ON.");
+    const running = await this.storage.get("checkAsk");
+    if (running && running.mode !== mode) throw refused("Another check is still running. Wait 5 minutes and try again.");
+    if (running) return { id: running.id };
+    const id = crypto.randomUUID();
+    await this.storage.put("checkAsk", { id, mode, at: this.now(), tries: 0 });
+    await this.hub.plan();
+    return { id };
+  }
+  async result(id) { const kept = await this.storage.get("checkResult"); return kept?.id === id ? kept : { id, running: (await this.storage.get("checkAsk"))?.id === id }; }
+  async asked(ask) {
+    if (ask.tries >= ASK_TRIES) return this.finish(ask, { error: "It was cut off twice. Try again later." });
+    await this.storage.put("checkAsk", { ...ask, tries: ask.tries + 1, at: this.now() + RETRY_MS });
+    try {
+      const add = ask.mode === "add", got = await this.check({ since: COUNTED_UNTIL, add, limit: ADD_LIMIT, totals: !add });
+      await this.finish(ask, { ...got, old: await this.oldLines(), low: got.low.slice(0, LISTED), lowAll: got.low.length, lost: got.lost.slice(0, LISTED), lostAll: got.lost.length });
+    } catch (error) { await this.finish(ask, { error: String(error?.message || error).slice(0, 200) }); }
+  }
+  async finish({ id, mode }, result) { await this.storage.put("checkResult", { id, mode, at: this.now(), done: true, ...result }); await this.storage.delete("checkAsk"); }
+  // The old lines of the inquiry sheet in the database, counted there.
+  async oldLines() {
+    const { done, end } = await this.hub.book.load(), [{ lines, count }] = this.hub.all(`SELECT COUNT(*) AS lines, COALESCE(SUM(count), 0) AS count FROM inquiries WHERE id < ${FIRST_NEW}`);
+    return { done: done === true, all: end ? end - 1 : 0, lines, count };
+  }
+
+  // ---- the check itself ----
+  async check({ since, add, limit = 0, totals = true }) {
+    if (!this.tables.length) throw new Error("DAILY_CHECK_TABLES is empty in wrangler.jsonc.");
+    const readAll = async (_label, { table }) => { const rows = []; let next = ""; do { const page = await this.hub.lark.cases(table, next); rows.push(...page.rows); next = page.next; } while (next); return rows; };
+    const { cases, leftOut } = await readCaseTables({ tables: this.tables, readAll, log: () => {} });
+    if (leftOut.length) throw new Error(`${leftOut.join(", ")} is a copy of another table. Take it out of DAILY_CHECK_TABLES.`);
+    const missing = await this.missing([...cases.values()].filter((row) => row.createdAt >= Math.max(since, COUNTED_UNTIL)), { add, limit });
+    return { missing, ...(totals ? await this.totals(cases) : { low: [], lost: [], profiles: 0 }) };
+  }
+  // Cases with an inquiry that counts, a player with a Player Profile row, and nothing saved.
+  async missing(rows, { add, limit }) {
+    const players = new Map(), noRow = { cases: 0, players: 0 }, brands = {}, found = [];
+    for (const row of rows) {
+      const player = playerOf(row.username, row.brand);
+      if (!player || !inquiriesOf(row.inquiry).length) continue;
+      if (!players.has(player.key)) players.set(player.key, { player: { username: player.username, brand: player.brand }, cases: [] });
+      players.get(player.key).cases.push(row);
+    }
+    const ask = async (mode, list) => { const got = await this.hub.book.cases({ mode, players: list, onlyMissing: true }); if (got.off) throw new Error("The counting of inquiries is not ON."); return got.answers; };
+    for (const group of parts([...players.values()], PLAYERS)) (await ask("check", group)).forEach((answers, i) => {
+      const { player, cases } = group[i], mine = cases.filter((_, c) => answers[c].verdict === "new");
+      if (answers.some(({ verdict }) => verdict === "skip")) { noRow.cases += cases.length; noRow.players += 1; }
+      if (!mine.length) return;
+      const brand = brands[player.brand] ||= { cases: 0, players: 0 };
+      brand.cases += mine.length; brand.players += 1;
+      found.push({ player, cases: mine });
+    });
+    const count = found.reduce((sum, one) => sum + one.cases.length, 0);
+    if (add && limit && count > limit) throw new Error(`${count} cases are missing, more than ${limit}. Nothing was added.`);
+    if (add) for (const group of parts(found, PLAYERS)) await ask("add", group);
+    return { cases: count, players: found.length, brands, noRow };
+  }
+  async totals(cases) {
+    const from = Math.max(PROFILES_FROM, this.now() - LOOK_BACK_MS), lines = [], old = [];
+    const profiles = this.hub.all("SELECT record_id AS recordId, player, grp, brand, username, total FROM rows WHERE gone_at = 0 AND created_at >= ?", from).map(({ total, ...row }) => ({ ...row, cents: total || 0 }));
+    for (let after = 0, more = true; more;) { const page = await this.claims("claimlines", { after }); lines.push(...page.rows); after = page.next; more = !!after; }
+    for (const group of parts([...new Set(profiles.map((row) => row.username.trim().toLowerCase()))], NAMES)) {
+      for (const { username, brand, ...claim } of (await this.claims("oldof", { usernames: group })).rows) { const player = playerOf(username, brand)?.key; if (player) old.push({ ...claim, player }); }
+    }
+    const waiting = new Set([...(await this.storage.list({ prefix: "problem:" })).values()].filter((item) => item.caseId && !item.kind).map((item) => item.caseId));
+    const compare = (list) => compareTotals({ profiles: list, lines, old, waiting, now: this.now(), caseOf: (id) => cases.get(id) });
+    const first = compare(profiles), sure = [];
+    // The copy can be an hour old: before a player is listed, the row is read in Lark once more.
+    for (const { username, grp, player: key, ...row } of first.low) {
+      const cents = sure.length < LISTED ? await this.liveTotal({ username, brand: row.brand, group: grp, key }, row.recordId) : row.cents;
+      if (cents !== null && -cents < row.found) sure.push({ ...row, cents });
+    }
+    return { low: sure, lost: first.lost.map(({ caseId, brand, cents }) => ({ caseId, brand, cents })), profiles: profiles.length };
+  }
+  // Total Claim as it is in Lark now; null when the row is gone.
+  async liveTotal(player, recordId) {
+    const { row, several } = await this.hub.lark.find(player), now = (several || [row]).find((one) => one?.recordId === recordId);
+    return now ? centsIn(now.fields[PF.total]) ?? 0 : null;
+  }
+
+  // ---- the admin's problem list ----
+  // A line that is there keeps its time; its text gets the new numbers.
+  async report(id, code, message, more = {}) {
+    const known = await this.hub.problem(id);
+    await this.hub.report({ id, kind: "check", caseId: "", player: { brand: more.brand || "" }, since: known?.since || this.now(), code, message, ...more });
+  }
+  lowText({ recordId, cents, found, claims, noThread, unticked }) {
+    return `Total Claim is lower than the claims in the claim database. Player Profile row: ${recordId}. Profile total: ${signed(cents)}. Total found: ${rm(found)} in ${claims} claim${claims === 1 ? "" : "s"}. Nothing was changed.`
+      + (noThread.length ? ` Without a thread ID, so each was counted by itself: ${some(noThread)}.` : "") + (unticked.length ? ` Claim Secret is not ticked in: ${some(unticked)}.` : "");
+  }
+  // Listed until the admin takes it off. After that only when more is missing than the admin saw.
+  async list({ low, lost }) {
+    const listed = new Set((await this.storage.list({ prefix: "problem:low:" })).keys()), more = [];
+    for (const one of low) {
+      const id = `low:${one.recordId}`, gap = one.found + one.cents;
+      if (gap <= ((await this.storage.get(`seen:${id}`)) || 0)) continue;
+      if (!listed.has(`problem:${id}`) && listed.size >= LISTED) { more.push(one); continue; }
+      listed.add(`problem:${id}`);
+      await this.report(id, "low", this.lowText(one), { brand: one.brand, recordId: one.recordId, found: one.found, gap });
+    }
+    if (more.length) await this.report("lost:more", "more", `${more.length} more Player Profile rows have a Total Claim that is lower than the claims in the claim database. Only ${LISTED} are listed at a time.`); else await this.hub.clear("lost:more");
+    const seen = new Set((await this.storage.get("seen:lost")) || []), open = lost.filter(({ caseId }) => !seen.has(caseId));
+    if (!open.length) return this.hub.clear("lost:claims");
+    await this.report("lost:claims", "lost", `${open.length} claim${open.length === 1 ? "" : "s"} in the claim database without a player: the row in Customer Approaching was not found, or it has no username. ${some(open.map(({ caseId, brand, cents }) => `${brand} ${caseId} ${rm(cents)}`), LOST_LISTED)}`, { ids: open.map(({ caseId }) => caseId) });
+  }
+  async resolve(id, how) {
+    const item = await this.hub.problem(id);
+    if (!item) return {};
+    if (how === "accept") {
+      if (id.startsWith("low:")) await this.storage.put(`seen:${id}`, item.gap);
+      if (id === "lost:claims") await this.storage.put("seen:lost", [...new Set([...((await this.storage.get("seen:lost")) || []), ...item.ids])].slice(-SEEN_KEPT));
+      await this.hub.clear(id);
+      return {};
+    }
+    if (!id.startsWith("low:")) return { problem: "This is looked at again with the next daily check." };
+    // Corrected in Lark? Then it goes off the list.
+    const [row] = this.hub.all("SELECT username, brand, grp, player FROM rows WHERE record_id = ?", item.recordId);
+    const cents = row ? await this.liveTotal({ username: row.username, brand: row.brand, group: row.grp, key: row.player }, item.recordId) : null;
+    if (cents === null || -cents >= item.found) { await this.hub.clear(id); return {}; }
+    return { problem: `Total Claim is still lower: ${signed(cents)}, and the claims are ${rm(item.found)}.` };
+  }
+}

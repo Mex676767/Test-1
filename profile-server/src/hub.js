@@ -11,6 +11,7 @@
 //   counts                -> how many rows each table had, and when
 //   catchUp               -> { from, to }: the write switch was OFF in this time, and no top-up was run since
 //   inquiryCatchUp        -> the same for the switch "Save inquiries"; inquiriesReady -> the lines of the old rows are known
+//   checkAt, checkAsk, checkTries, checkLast, checkResult, seen:low:<record id>, seen:lost -> the daily check (daily-check.js)
 //   old                   -> the old rows of the inquiry sheet and how far they are (old-inquiries.js)
 // SQL table rows: the backup copy of the two Lark tables, also what the admin page's player table shows. Lark is the main copy.
 //   link:<BRAND|username> -> { tg, lc: { url, at, saved } }; linkq:<...> -> a link that waits for the next batch
@@ -18,6 +19,7 @@ import { centsIn, COUNTERS, FILLED_AT, PF, pickRow, playerOf, toRm } from "../..
 import { toDisplay } from "../../functions/_lib/lark.js";
 import { COUNTED_UNTIL, FIRST_NEW, InquiryBook } from "./inquiries.js";
 import { inquiryDetail, inquiryOptions, inquiryReport } from "./inquiry-report.js";
+import { DailyCheck } from "./daily-check.js";
 
 export const LINKS_EVERY_MS = 5 * 60_000;
 export const ROWS_WARNING = 18_000;
@@ -78,13 +80,14 @@ function metered(storage, sql, meter) {
 }
 
 export class ProfileHub {
-  constructor({ storage, sql = storage.sql, lark, inquiries = {}, wake = async () => {}, now = () => Date.now(), background }) {
+  constructor({ storage, sql = storage.sql, lark, inquiries = {}, daily = {}, wake = async () => {}, now = () => Date.now(), background }) {
     this.meter = { read: 0, written: 0 }; this.metered = { read: 0, written: 0 };
     Object.assign(this, metered(storage, sql, this.meter), { lark, wake, now });
     this.line = Promise.resolve();
     this.savedByApp = new Map(); // record id -> when the app itself last changed the row
     for (const statement of SCHEMA) this.sql.exec(statement);
     this.book = new InquiryBook({ ...inquiries, hub: this, background });
+    this.daily = new DailyCheck({ ...daily, hub: this });
     background?.(this.book.oldWake());
   }
   all(query, ...values) { return this.sql.exec(query, ...values).toArray(); }
@@ -138,7 +141,7 @@ export class ProfileHub {
     if (Object.keys(put).length) await this.storage.put(put);
     for (const name of changed) await this.note({ what: "switch", name, on, by, via });
     if (writeOn) {
-      const players = new Map([...(await this.storage.list({ prefix: "problem:" })).values()].filter((item) => item.kind !== "inquiry").map((item) => [item.player.key, item.player]));
+      const players = new Map([...(await this.storage.list({ prefix: "problem:" })).values()].filter((item) => !item.kind).map((item) => [item.player.key, item.player]));
       for (const player of players.values()) await this.wake(player).catch(() => {});
     }
     if (inquiriesOn) await this.book.later();
@@ -163,7 +166,8 @@ export class ProfileHub {
       seeded: seeded || null,
       catchUp: state.write.on ? catchUp || null : null,
       // Claims that are not in the profile yet, also the ones that only wait for the next try.
-      unwritten: [...problems.values()].filter((item) => item.caseId && item.kind !== "inquiry").length,
+      unwritten: [...problems.values()].filter((item) => item.caseId && !item.kind).length,
+      daily: await this.daily.status(),
       problems: [...problems.values()].filter((item) => item.code !== "pending" || now - item.since > PENDING_LISTED_MS)
         .sort((a, b) => a.since - b.since).map(({ id, kind, caseId, player, code, message, since }) => ({ id, ...(kind ? { kind } : {}), claimId: caseId, brand: player.brand, code, reason: message, since })),
       log: [...log.values()].reverse().slice(0, 20),
@@ -420,13 +424,16 @@ export class ProfileHub {
     return night > last ? night : night + DAY_MS;
   }
   async plan() {
-    const times = [await this.copyDue(), await this.book.due(), await this.book.oldDue()].filter(Boolean);
+    const times = [await this.copyDue(), await this.book.due(), await this.book.oldDue(), await this.daily.due()].filter(Boolean);
     const linksAt = await this.storage.get("linksAt");
     if (linksAt && (await this.switches()).write) times.push(linksAt);
     if (times.length) await this.storage.setAlarm(Math.max(this.now() + 1_000, Math.min(...times)));
     else await this.storage.deleteAlarm();
   }
   async alarm() {
+    // The daily check has an alarm of its own; what else is due comes a second later.
+    const dailyAt = await this.daily.due();
+    if (dailyAt && dailyAt <= this.now()) { await this.daily.run(); await this.saveUsed(); return this.plan(); }
     const linksAt = await this.storage.get("linksAt");
     if (linksAt && linksAt <= this.now() && (await this.switches()).write) await this.flushLinks();
     const inquiriesAt = await this.book.due();

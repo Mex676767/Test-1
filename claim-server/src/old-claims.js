@@ -55,6 +55,20 @@ export class ClaimBookWithOld extends ClaimBook {
     return { next: rows.length === LIST_ROWS ? rows.at(-1).case_id : "", rows: rows.map((row) => ({ id: row.case_id, source: row.source, cents: row.amount === null ? null : cents(row.amount), at: row.at })) };
   }
 
+  // ---- for the daily check of the profile Worker (profile-server/src/daily-check.js) ----
+  // Only read, and only through the Durable Object binding: routes.js does not offer these two on the internet.
+  // One page of the claim log, undos too.
+  async claimlines({ after }) {
+    const rows = this.all("SELECT seq, case_id, thread, brand, program, inquiry, amount, at FROM lines WHERE seq > ? ORDER BY seq LIMIT ?", Number(after) || 0, LIST_ROWS);
+    return { next: rows.length === LIST_ROWS ? rows.at(-1).seq : 0, rows: rows.map(({ case_id: caseId, amount, ...row }) => ({ ...row, caseId, cents: cents(amount) })) };
+  }
+  // The old claims with an amount of up to 90 usernames (small letters), of every brand.
+  async oldof({ usernames }) {
+    if (!Array.isArray(usernames) || usernames.length > 90) throw bad("At most 90 usernames at a time.");
+    if (!usernames.length) return { rows: [] };
+    return { rows: this.all(`SELECT case_id, username, brand, thread, inquiry, amount FROM old_claims WHERE amount > 0 AND LOWER(username) IN (${marks(usernames)})`, ...usernames).map(({ case_id: caseId, amount, ...row }) => ({ ...row, caseId, cents: cents(amount) })) };
+  }
+
   // ---- the sheet ----
   async oldTab() {
     const tab = (await this.oldSheet.tabs()).find((one) => one.title.trim() === OLD_TAB);
