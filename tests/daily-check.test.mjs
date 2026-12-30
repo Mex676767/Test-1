@@ -96,6 +96,26 @@ test("old and new together: the same record ID once, undone claims and the Boost
 test("two programs on one case are two claims", async (t) => {
   const w = await start(t); profile(w); const id = claimed(w, 18); w.claimLine(id, 18, { program: "halloween" }); await day(w); assert.match((await problems(w))[0].reason, /RM36 in 2 claims/);
 });
+test("the same bonus on one record ID counts once, with the newest amount; undos still count", async (t) => {
+  const w = await start(t, {}), id = profile(w, { fields: { "Total Claim": -18 } }), twice = claimed(w, 18, {}, { at: AT - 3 * HOUR }); w.claimLine(twice, 18, { at: AT - 2 * HOUR, thread: "other" });
+  await day(w); assert.deepEqual(await problems(w), []);
+  w.claimLine(twice, 30, { at: AT - HOUR }); await day(w, 1); assert.match((await problems(w))[0].reason, /RM30 in 1 claim\./);
+  w.claimLine(twice, -66, { program: "undo:ltvTest", at: AT - HOUR + 1 }); w.claimLine(twice, 20, { at: AT - HOUR + 2 }); await day(w, 2); // undone, then claimed again
+  w.claimLine(twice, 5, { at: AT - HOUR + 3, inquiry: "7D" }); await day(w, 3); const [item] = await problems(w); assert.equal(item.id, `low:${id}`); assert.match(item.reason, /RM25 in 2 claims/);
+});
+test("an old claim is found by its own username, never listed as without a player", async (t) => {
+  const w = await start(t, { daily: false }); profile(w); w.oldClaim(50); w.oldClaim(40, { username: "nobody1" }); w.oldClaim(30, { username: "" }); await w.pass(HOUR);
+  w.claimLine("recGone00001", 88, {}); w.claimLine("recGone00001", -88, { program: "undo:ltvTest" }); w.claimLine("recGone00002", 7, {});
+  const got = await script(w, "dry"); assert.deepEqual([got.lowAll, got.low[0].found, got.lostAll, got.noRow], [1, 5_000, 1, { lines: 3, claimed: 9_500, undone: 8_800 }]);
+  assert.match(w.said.join("\n"), /3 lines with an amount, RM95 claimed and RM88 undone\. You counted 8 lines/); assert.ok(!/LOOK: many more|nobody1/.test(w.said.join("\n")));
+});
+test("no new case for 24 hours: the admin page says so, until the new table is there", async (t) => {
+  const w = await start(t); profile(w); w.openCase({}, { createdAt: FIVE - HOUR }); await day(w); assert.deepEqual([(await w.hub.overview()).daily.last.noNew, (await w.hub.overview()).daily.last.newest], [false, FIVE - HOUR]);
+  await day(w, 1); assert.equal((await w.hub.overview()).daily.last.noNew, true);
+  await script(w, "dry"); assert.match(w.said.join("\n"), /LOOK: the newest case is more than 24 hours old/);
+  w.openCase({}, { createdAt: Date.now() }); await script(w, "dry"); assert.equal((await w.hub.overview()).daily.last.noNew, false); await day(w, 2); assert.equal((await w.hub.overview()).daily.last.noNew, false);
+  const none = await start(t); await day(none); assert.deepEqual([(await none.hub.overview()).daily.last.noNew, (await none.hub.overview()).daily.last.newest], [true, 0]);
+});
 test("only rows made since 29/12/2026 00:00 and in the last 7 days", async (t) => {
   const w = await start(t); profile(w, {}, "2026-12-28T23:59:59"); const id = profile(w, { fields: { Username: "player2" } }, "2026-12-29T00:00:00");
   w.oldClaim(50); w.oldClaim(50, { username: "player2" }); await day(w); assert.deepEqual((await problems(w)).map((item) => item.id), [`low:${id}`]);

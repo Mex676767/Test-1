@@ -15,6 +15,8 @@ import { goLiveCheck } from "./go-live-check.mjs";
 import { ADD_LIMIT } from "../profile-server/src/daily-check.js";
 
 export const OLD = { lines: 91_846, count: 108_340 }; // the old lines of the sheet on 28/12/2026
+// Lines of the claim log with an amount, undos too, without a Customer Approaching row: 8 lines, RM126 (owner, 30/12/2026).
+const NO_ROW = { lines: 8, look: 20 };
 const COUNTED = { cases: 9, players: 8 }; // what the owner counted on 30/12/2026
 const n = (value) => Number(value || 0).toLocaleString("en-US");
 const money = (cents) => `${cents < 0 ? "-" : ""}RM${(Math.abs(cents) / 100).toLocaleString("en-US")}`;
@@ -70,9 +72,11 @@ export async function inquiryCatchup({ url, secret, mode = "dry", old = OLD, fet
     log(`\nTotal Claim lower than the claims in the claim database: ${n(before.lowAll)} of ${n(before.profiles)} Player Profile rows made since 29/12/2026 (last 7 days).`);
     for (const one of before.low) log(`  ${one.brand.padEnd(6)} ${one.recordId}  profile ${money(one.cents)}, found ${money(one.found)} in ${n(one.claims)} claim(s)${one.noThread.length ? `, without a thread ID: ${one.noThread.join(", ")}` : ""}${one.unticked.length ? `, Claim Secret not ticked: ${one.unticked.join(", ")}` : ""}`);
     if (before.lowAll > before.low.length) log(`  and ${n(before.lowAll - before.low.length)} more`);
-    log(`Claims without a row (or a username) in Customer Approaching: ${n(before.lostAll)}`);
+    log(`\nNew claims without a row in Customer Approaching: ${n(before.noRow.lines)} lines with an amount, ${money(before.noRow.claimed)} claimed and ${money(before.noRow.undone)} undone. You counted ${NO_ROW.lines} lines and RM126 on 30/12/2026.${before.noRow.lines > NO_ROW.look ? " LOOK: many more. Do not go on, send this text to Claude." : ""}`);
+    log(`Claims of these (or without a username) that are still open, so they cannot be given to a player: ${n(before.lostAll)}`);
     for (const one of before.lost) log(`  ${one.brand.padEnd(6)} ${one.caseId}  ${money(one.cents)}`);
     if (before.lostAll > before.lost.length) log(`  and ${n(before.lostAll - before.lost.length)} more`);
+    if (before.noNew) log(`\nLOOK: the newest case is ${before.newest ? "more than 24 hours old" : "not there: no case was found"}. Is there a new Customer Approaching table? Its ID must be in DAILY_CHECK_TABLES.`);
     lastCheck.remember(numbers(before));
     log("\nDRY RUN: nothing was written.");
     return before;

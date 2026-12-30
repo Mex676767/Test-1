@@ -15,21 +15,27 @@ export function isBooster(inquiry) {
 }
 
 // The lines of the claim log -> what is still claimed: [{ caseId, brand, inquiry, thread, cents }]. An undo is a line with a
-// minus amount. One case can have claims of two programs: those are two claims. `known`: every case that has a line, also when
-// nothing is left of it.
+// minus amount, for everything that was open of that program. Two bonuses on one case are two claims. The same bonus (program
+// and inquiry) on one case is one claim, however many lines it has: the newest amount, like in Customer Approaching.
+// `known`: every case that has a line, also when nothing is left of it.
 export function openClaims(lines, { now }) {
   const cases = new Map(), open = [];
   for (const line of lines) { const key = line.caseId || `clm${line.seq}`; if (!cases.has(key)) cases.set(key, []); cases.get(key).push(line); }
   for (const [caseId, all] of cases) {
     if (all.some((line) => line.at > now - SETTLES_MS)) continue;
     const programs = new Map();
-    for (const line of all) {
-      const program = line.program.replace(/^undo:/, ""), one = programs.get(program) || { caseId, brand: line.brand, inquiry: "", thread: "", cents: 0 };
-      one.cents += line.cents;
-      if (line.cents > 0) Object.assign(one, { inquiry: line.inquiry, thread: line.thread });
-      programs.set(program, one);
+    for (const line of all) { const program = line.program.replace(/^undo:/, ""); programs.set(program, [...(programs.get(program) || []), line]); }
+    for (const mine of programs.values()) {
+      // From the newest claim back, never more than what the undos left open.
+      let left = mine.reduce((sum, line) => sum + line.cents, 0);
+      const bonuses = new Set();
+      for (const line of mine.filter(({ cents }) => cents > 0).sort((a, b) => b.at - a.at || b.seq - a.seq)) {
+        const bonus = word(line.inquiry).toLowerCase(), cents = Math.min(line.cents, left);
+        if (bonuses.has(bonus) || cents <= 0) continue;
+        bonuses.add(bonus); left -= cents;
+        if (!isBooster(line.inquiry)) open.push({ caseId, brand: line.brand, inquiry: line.inquiry, thread: line.thread, cents });
+      }
     }
-    open.push(...[...programs.values()].filter((one) => one.cents > 0 && !isBooster(one.inquiry)));
   }
   return { open, known: new Set(cases.keys()) };
 }
@@ -50,7 +56,9 @@ export function once(claims) {
 // these players [{ caseId, player, inquiry, thread, cents }]; caseOf: record ID -> its Customer Approaching row, or nothing;
 // waiting: cases whose claim is on the problem list already, because it could not be written to the profile yet.
 //   low  -> profiles that say less than the claims there are
-//   lost -> claims of the log without a Customer Approaching row (or without a username in it): whose they are is not known
+//   lost -> claims of the log without a Customer Approaching row (or without a username in it): whose they are is not known.
+//           Never an old claim: those have their username in the claim database
+//   noRow -> the lines of the log with an amount, undos too, whose row is not there: the same count the owner makes by hand
 export function compareTotals({ profiles, lines, old, caseOf, waiting = new Set(), now }) {
   const { open, known } = openClaims(lines, { now }), mine = new Map(profiles.map(({ player }) => [player, []])), lost = [];
   for (const claim of open) {
@@ -67,5 +75,6 @@ export function compareTotals({ profiles, lines, old, caseOf, waiting = new Set(
     if (-profile.cents >= cents) continue;
     low.push({ ...profile, found: cents, claims: claims.length, noThread: claims.filter((claim) => !word(claim.thread)).map((claim) => claim.caseId), unticked: claims.filter((claim) => claim.unticked).map((claim) => claim.caseId) });
   }
-  return { low: low.sort((a, b) => (b.found + b.cents) - (a.found + a.cents)), lost };
+  const without = lines.filter((line) => line.cents && !caseOf(line.caseId)), sum = (sign) => without.reduce((all, { cents }) => all + Math.max(0, sign * cents), 0);
+  return { low: low.sort((a, b) => (b.found + b.cents) - (a.found + a.cents)), lost, noRow: { lines: without.length, claimed: sum(1), undone: sum(-1) } };
 }

@@ -20,6 +20,7 @@ const DAY_MS = 86_400_000, CHECK_AT_MS = 9 * 3_600_000; // 17:00 in Malaysia, in
 export const LOOK_BACK_MS = 7 * DAY_MS;
 // The rows filled in on 28/12/2026 were compared with P&L by the owner.
 export const PROFILES_FROM = Date.parse("2026-12-29T00:00:00+08:00");
+export const NO_NEW_MS = DAY_MS; // no new case for so long: probably a new month's table that is not in DAILY_CHECK_TABLES
 export const ADD_LIMIT = 30; // more missing cases than this by hand: something else is wrong
 const RETRY_MS = 10 * 60_000, TRIES = 6, ASK_TRIES = 2, LISTED = 50, LOST_LISTED = 30, SEEN_KEPT = 5_000;
 const PLAYERS = 50, NAMES = 90;
@@ -63,7 +64,7 @@ export class DailyCheck {
     try {
       const got = await this.check({ since: this.now() - LOOK_BACK_MS, add: true });
       await this.list(got);
-      await this.storage.put({ checkAt: nextCheck(this.now()), checkTries: 0, checkLast: { at: this.now(), added: got.missing.cases, players: got.missing.players, low: got.low.length, lost: got.lost.length } });
+      await this.storage.put({ checkAt: nextCheck(this.now()), checkTries: 0, checkLast: { at: this.now(), added: got.missing.cases, players: got.missing.players, low: got.low.length, lost: got.lost.length, newest: got.newest, noNew: got.noNew } });
       await this.hub.clear("daily:failed");
     } catch (error) {
       const reason = String(error?.message || error).slice(0, 160);
@@ -90,6 +91,8 @@ export class DailyCheck {
     await this.storage.put("checkAsk", { ...ask, tries: ask.tries + 1, at: this.now() + RETRY_MS });
     try {
       const add = ask.mode === "add", got = await this.check({ since: COUNTED_UNTIL, add, limit: ADD_LIMIT, totals: !add });
+      // The message about a forgotten table goes away with a dry run too, not only at the next 17:00.
+      const last = await this.storage.get("checkLast"); if (last) await this.storage.put("checkLast", { ...last, newest: got.newest, noNew: got.noNew });
       await this.finish(ask, { ...got, old: await this.oldLines(), low: got.low.slice(0, LISTED), lowAll: got.low.length, lost: got.lost.slice(0, LISTED), lostAll: got.lost.length });
     } catch (error) { await this.finish(ask, { error: String(error?.message || error).slice(0, 200) }); }
   }
@@ -107,7 +110,8 @@ export class DailyCheck {
     const { cases, leftOut } = await readCaseTables({ tables: this.tables, readAll, log: () => {} });
     if (leftOut.length) throw new Error(`${leftOut.join(", ")} is a copy of another table. Take it out of DAILY_CHECK_TABLES.`);
     const missing = await this.missing([...cases.values()].filter((row) => row.createdAt >= Math.max(since, COUNTED_UNTIL)), { add, limit });
-    return { missing, ...(totals ? await this.totals(cases) : { low: [], lost: [], profiles: 0 }) };
+    const newest = Math.max(0, ...[...cases.values()].map((row) => row.createdAt));
+    return { missing, newest, noNew: this.now() - newest > NO_NEW_MS, ...(totals ? await this.totals(cases) : { low: [], lost: [], noRow: null, profiles: 0 }) };
   }
   // Cases with an inquiry that counts, a player with a Player Profile row, and nothing saved.
   async missing(rows, { add, limit }) {
@@ -147,7 +151,7 @@ export class DailyCheck {
       const cents = sure.length < LISTED ? await this.liveTotal({ username, brand: row.brand, group: grp, key }, row.recordId) : row.cents;
       if (cents !== null && -cents < row.found) sure.push({ ...row, cents });
     }
-    return { low: sure, lost: first.lost.map(({ caseId, brand, cents }) => ({ caseId, brand, cents })), profiles: profiles.length };
+    return { low: sure, lost: first.lost.map(({ caseId, brand, cents }) => ({ caseId, brand, cents })), noRow: first.noRow, profiles: profiles.length };
   }
   // Total Claim as it is in Lark now; null when the row is gone.
   async liveTotal(player, recordId) {
