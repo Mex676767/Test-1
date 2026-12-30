@@ -198,7 +198,7 @@ export class InquiryBook {
     this.sql.exec("INSERT OR IGNORE INTO cases (case_id, player, at, seen, tbl) VALUES (?, ?, ?, 0, ?)", item.caseId, rows[0]?.player || item.player?.key || "", item.createdAt, item.table || "");
   }
   // The case now has the inquiries `after`: its rows follow. Nothing chosen (an undone claim) changes nothing.
-  follow({ caseId, player, after, at }, known = this.all("SELECT * FROM cases WHERE case_id = ?", caseId)[0]) {
+  follow({ caseId, player, after, at, monthOnly = false }, known = this.all("SELECT * FROM cases WHERE case_id = ?", caseId)[0]) {
     if (at < known.seen || nothingChosen(after)) return false;
     const rows = this.all("SELECT * FROM inquiries WHERE case_id = ? AND case_id <> '' ORDER BY id", caseId);
     // A player without a Player Profile row (another brand or username on the case): nothing is stored for them.
@@ -214,7 +214,7 @@ export class InquiryBook {
         if (gone.includes(row)) gone.splice(gone.indexOf(row), 1);
         this.sql.exec("UPDATE inquiries SET inquiry = ?, col = ?, count = 1, todo = 1 WHERE id = ?", name, column, row.id);
         this.nameOf("inquiry", column, name);
-      } else this.insert([{ case_id: caseId, at: known.at, player, inquiry: name, col: column }]);
+      } else this.insert([{ case_id: caseId, at: known.at, player, inquiry: name, col: column, month_only: Number(monthOnly || rows.some((one) => one.month_only)) }]);
     }
     for (const row of gone) this.sql.exec("UPDATE inquiries SET count = ?, todo = 1 WHERE id = ?", row.count - 1, row.id);
     if (moved) this.sql.exec("UPDATE inquiries SET player = ?, grp = ?, brand = ?, username = ?, todo = 1 WHERE case_id = ? AND case_id <> ''", player.key, player.group, player.brand, this.spelled(player), caseId);
@@ -240,12 +240,13 @@ export class InquiryBook {
     this.sql.exec("INSERT OR IGNORE INTO names (kind, a, b) VALUES (?, ?, ?)", kind, a, b);
     this.named.add(key);
   }
-  // Total and last inquiry of one player. The last inquiry only moves forward.
+  // Total and last inquiry of one player. The last inquiry only moves forward. A "month only" row the app added has no time, so
+  // it is never the last inquiry.
   recount(key) {
-    const rows = this.all(`SELECT at, inquiry, count, grp, brand, username FROM inquiries WHERE player = ? ${this.done ? "" : `AND id >= ${FIRST_NEW}`} ORDER BY id`, key);
+    const rows = this.all(`SELECT id, at, inquiry, count, month_only, grp, brand, username FROM inquiries WHERE player = ? ${this.done ? "" : `AND id >= ${FIRST_NEW}`} ORDER BY id`, key);
     const [person] = this.all("SELECT * FROM people WHERE player = ?", key), one = person || rows[0];
     if (!one) return;
-    const total = rows.reduce((sum, row) => sum + row.count, sumOf(this.extraOf(person))), counted = rows.filter((row) => row.count > 0);
+    const total = rows.reduce((sum, row) => sum + row.count, sumOf(this.extraOf(person))), counted = rows.filter((row) => row.count > 0 && !(row.month_only && row.id >= FIRST_NEW));
     const at = counted.reduce((last, row) => Math.max(last, row.at), person?.last_at || 0), last = counted.find((row) => row.at === at)?.inquiry || person?.last_inquiry || "";
     this.sql.exec(`INSERT INTO people (player, grp, brand, username, record_id, base, delta, total, last_inquiry, last_at, todo) VALUES (?, ?, ?, ?, '', '', '', ?, ?, ?, 1)
       ON CONFLICT (player) DO UPDATE SET total = excluded.total, last_inquiry = excluded.last_inquiry, last_at = excluded.last_at, todo = 1`, key, one.grp, one.brand, one.username, total, last, at);
@@ -645,6 +646,36 @@ export class InquiryBook {
       }
       const people = next ? [] : this.all(`SELECT p.brand, p.record_id, p.todo FROM (SELECT DISTINCT player FROM inquiries WHERE id >= ${FIRST_NEW} AND count > 0) i JOIN people p ON p.player = i.player`).map((person) => ({ brand: person.brand, recordId: person.record_id, waits: person.todo === 1, twice: person.todo === 2 }));
       return { checked: known.size, seen: [...known.keys()], people, differs, next };
+    });
+  }
+  // Cases from before the go-live of players who are not in the old rows (scripts/inquiry-left-out.mjs), one player at a time.
+  // month: "2026-09" = only the month is known, as in the old "month only" lines. It never touches a case that is known or
+  // waits, nor a player with an old row, so the same request twice adds nothing.
+  async leftOut({ players, mode }) {
+    const counts = (await this.storage.get("counts")) || {};
+    if (!counts.TC?.at || !counts.ZYRA?.at) throw refused(NO_COPY);
+    if (!(await this.on())) throw refused("The counting of inquiries is not ON.");
+    return this.inLine(async () => {
+      if (!this.done) throw refused("The old lines are not all in the database yet.");
+      const answers = [];
+      for (const { player: { username, brand }, cases } of players) {
+        const player = playerOf(username, brand), list = [];
+        const all = !player || !(await this.hub.find(player)) ? "skip" : this.all(`SELECT 1 AS yes FROM inquiries INDEXED BY inquiries_player WHERE player = ? AND id < ${FIRST_NEW} LIMIT 1`, player.key).length ? "old" : "";
+        for (const item of cases) {
+          const at = item.month ? Date.parse(`${item.month}-01T00:00:00+08:00`) : Number(item.createdAt) || 0;
+          let verdict = this.all("SELECT 1 AS yes FROM cases WHERE case_id = ?", item.caseId).length ? "known" : all;
+          if (!verdict && ["waiting", "held"].some((name) => this.all(`SELECT 1 AS yes FROM ${name} WHERE case_id = ?`, item.caseId).length)) verdict = "waits";
+          if (!verdict && !inquiriesOf(item.inquiry).length) verdict = "none";
+          if (!verdict && !(at > 0 && at < COUNTED_UNTIL)) verdict = "late";
+          const report = { caseId: item.caseId, createdAt: at, table: item.table, player, before: item.inquiry, after: item.inquiry, at: item.modifiedAt || at, monthOnly: !!item.month };
+          if (!verdict) verdict = item.month ? "missing" : this.compare(player, [{ ...report, inquiry: item.inquiry }])[0].verdict;
+          if (verdict === "missing" && mode === "add") { this.link(report, []); this.follow(report); await this.newNames(report); verdict = "added"; }
+          list.push(verdict);
+        }
+        answers.push(list);
+      }
+      if (mode === "add") await this.later();
+      return { answers };
     });
   }
   // The cases of the Customer Approaching table, a few players at a time. mode "check" writes nothing; "add" counts what is not

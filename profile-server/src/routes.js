@@ -113,6 +113,12 @@ const routes = {
     if (!["check", "add"].includes(mode) || !Array.isArray(players) || players.length > 50) throw bad("At most 50 players at a time.");
     return asked(hubOf(env).inquiries("cases", { mode, players: players.map(({ player, cases }) => ({ player, cases: cases.map((item) => ({ ...item, caseId: caseIdOf(item.caseId) })) })) }));
   },
+  // For scripts/inquiry-left-out.mjs. An older version does not know this name, so the script then stops before it writes.
+  inquiryleftout: (env, { players, mode }) => {
+    if (!["check", "add"].includes(mode) || !Array.isArray(players) || players.length > 50) throw bad("At most 50 players at a time.");
+    if (players.reduce((sum, { cases }) => sum + cases.length, 0) > 500) throw bad("At most 500 cases at a time.");
+    return asked(hubOf(env).inquiries("leftOut", { mode, players: players.map(({ player, cases }) => ({ player, cases: cases.map((item) => { if (item.month && !/^2026-(0[6-9]|1[0-2])$/.test(item.month)) throw bad("A month is wrong."); return { ...item, caseId: caseIdOf(item.caseId) }; }) })) }));
+  },
   inquirystatus: (env) => asked(hubOf(env).inquiries("status")),
   inquirygolive: (env, { by, via }) => asked(hubOf(env).inquiriesGoLive(person({ by, via }))),
   inquiryadded: (env, { epoch }) => hubOf(env).inquiriesAdded({ epoch }),
