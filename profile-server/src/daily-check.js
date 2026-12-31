@@ -69,7 +69,7 @@ export class DailyCheck {
     try {
       const got = await this.check({ since: this.now() - LOOK_BACK_MS, add: true });
       await this.list(got);
-      await this.storage.put({ checkAt: nextCheck(this.now()), checkTries: 0, checkLast: { at: this.now(), added: got.missing.cases, players: got.missing.players, low: got.low.length, lost: got.lost.length, empty: got.empty.length, newest: got.newest, noNew: got.noNew, ...(got.dates && !got.dates.error ? { dates: { differ: got.dates.differ.length, hand: got.dates.hand, gone: got.dates.gone, waiting: got.dates.waiting } } : {}) } });
+      await this.storage.put({ checkAt: nextCheck(this.now()), checkTries: 0, checkLast: { at: this.now(), added: got.missing.cases, players: got.missing.players, low: got.low.length, lost: got.lost.length, empty: got.empty.length, newest: got.newest, noNew: got.noNew, ...(got.dates && !got.dates.error ? { dates: { differ: got.dates.differ.length, hand: got.dates.hand, gone: got.dates.gone, undone: got.dates.undone, waiting: got.dates.waiting } } : {}) } });
       await this.hub.clear("daily:failed");
     } catch (error) {
       const reason = String(error?.message || error).slice(0, 160);

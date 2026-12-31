@@ -64,10 +64,13 @@ export const dateText = ({ recordId, columns }) => `The date of the last claim i
 //   differ  -> [{ recordId, brand, columns: [{ column, cell, last }] }]
 //   hand    -> dates of cases where Claim Secret was ticked without the Claim button: right, but not in the claim database
 //   gone    -> dates of a claim that is not in the claim database any more: right, the app remembers the claim itself
+//   undone  -> dates that are right without the claims that their row in Customer Approaching does not have: no tick at Claim
+//              Secret, or a tick for another bonus. The claim log keeps a claim open when another agent undid it.
 //   waiting -> players whose dates are still on their way (what cannot be written is on the problem list by itself)
 export async function checkDates({ hub, claims, caseOf, rowNow = (id) => id, now }) {
-  const last = new Map(), known = new Set(), fresh = new Set();
-  const put = (player, bonus, at) => { const mine = last.get(player) || new Map(); if (at > (mine.get(bonus) || 0)) mine.set(bonus, at); last.set(player, mine); };
+  const last = new Map(), inRow = new Map(), known = new Set(), fresh = new Set(); // inRow: the same without the claims their row does not have
+  const newer = (all, player, bonus, at) => { const mine = all.get(player) || new Map(); if (at > (mine.get(bonus) || 0)) mine.set(bonus, at); all.set(player, mine); };
+  const put = (player, bonus, at, has = true) => { newer(last, player, bonus, at); if (has) newer(inRow, player, bonus, at); };
   for (let after = "", more = true; more;) {
     const page = await claims("claimdates", { after }), rows = page.rows.map((row) => ({ ...row, caseId: rowNow(row.caseId) })), players = new Map();
     for (const ids of parts(rows.map((row) => row.caseId), 90)) for (const one of hub.all(`SELECT case_id, player FROM case_players WHERE case_id IN (${ids.map(() => "?").join(", ")})`, ...ids)) players.set(one.case_id, one.player);
@@ -76,7 +79,7 @@ export async function checkDates({ hub, claims, caseOf, rowNow = (id) => id, now
       const row = caseOf(caseId), player = players.get(caseId) || playerOf(row?.username, row?.brand)?.key;
       if (!player) continue; // the check of the totals lists it
       if (changedAt > now - SETTLES_MS) fresh.add(player); // still on its way to the profile
-      for (const { inquiry, at } of open) for (const bonus of bonusesIn([inquiry])) put(player, bonus, at);
+      for (const { inquiry, at } of open) for (const bonus of bonusesIn([inquiry])) put(player, bonus, at, !row || (row.claimSecret === true && bonusesIn(row.inquiry).includes(bonus)));
     }
     after = page.next; more = !!after;
   }
@@ -89,7 +92,7 @@ export async function checkDates({ hub, claims, caseOf, rowNow = (id) => id, now
     }
     after = page.next; more = !!after;
   }
-  const found = { differ: [], hand: 0, gone: 0, waiting: 0, profiles: 0 }, doubtful = [];
+  const found = { differ: [], hand: 0, gone: 0, undone: 0, waiting: 0, profiles: 0 }, doubtful = [];
   for (let after = "", more = true; more;) {
     const rows = hub.all("SELECT record_id, player, brand, username, gone_at, fields FROM rows WHERE record_id > ? ORDER BY record_id LIMIT 500", after);
     for (const { record_id: recordId, player: key, brand, username, gone_at: gone, fields: kept } of rows) {
@@ -102,23 +105,24 @@ export async function checkDates({ hub, claims, caseOf, rowNow = (id) => id, now
   }
   // Only for these players: what their ledger knows, and the row as it is in Lark now (the copy can be an hour old).
   for (const group of parts(doubtful, 25)) for (const one of await Promise.all(group.map(async (item) => ({ ...item, answer: await hub.datesOf(playerOf(item.username, item.brand)) })))) {
-    const { answer, mine } = one;
+    const { answer, mine } = one, rows = inRow.get(one.key);
     if (answer.off || answer.pending) { found.waiting += 1; continue; }
     const right = ({ bonus, cell }) => {
+      if (sameTime(cell, rows?.get(bonus) || 0)) return "undone"; // differs only because of such a claim
       const ours = answer.dates[bonus];
       if (!ours || !sameTime(ours.at, cell)) return "";
       return ours.by === "hand" ? "hand" : !known.has(ours.caseId) ? "gone" : "";
     };
     let columns = differing(one.fields, mine);
-    const count = { hand: 0, gone: 0 };
+    const count = { hand: 0, gone: 0, undone: 0 };
     const listed = () => columns.filter((column) => { const why = right(column); if (why) count[why] += 1; return !why; });
     let open = listed();
     if (open.length && found.differ.length < 60) {
       const player = playerOf(one.username, one.brand), live = await hub.lark.get(player, one.recordId).catch((error) => { if (Number(error?.code) === 1254043) return null; throw error; });
       if (!live) continue;
-      columns = differing(live, mine); Object.assign(count, { hand: 0, gone: 0 }); open = listed();
+      columns = differing(live, mine); Object.assign(count, { hand: 0, gone: 0, undone: 0 }); open = listed();
     }
-    found.hand += count.hand; found.gone += count.gone;
+    found.hand += count.hand; found.gone += count.gone; found.undone += count.undone;
     if (open.length) found.differ.push({ recordId: one.recordId, brand: one.brand, columns: open.map(({ column, cell, last: at }) => ({ column, cell, last: at })) });
   }
   return found;

@@ -64,7 +64,7 @@
   }
   function dailyText(daily) {
     if (!daily) return "";
-    const last = daily.last ? ` Last: ${dateTime(daily.last.at)}, ${daily.last.added} missing case(s) added, ${daily.last.low} player(s) with a Total Claim that is too low${daily.last.empty === undefined ? "" : `, ${daily.last.empty} claim(s) with an empty row, ${daily.last.lost} without a row`}${daily.last.dates ? `. Dates of the last claims: ${daily.last.dates.differ} player(s) with another date than the claim database, ${daily.last.dates.hand} date(s) ticked by hand (OK)${daily.last.dates.waiting ? `, ${daily.last.dates.waiting} still being written` : ""}` : ""}.` : "";
+    const last = daily.last ? ` Last: ${dateTime(daily.last.at)}, ${daily.last.added} missing case(s) added, ${daily.last.low} player(s) with a Total Claim that is too low${daily.last.empty === undefined ? "" : `, ${daily.last.empty} claim(s) with an empty row, ${daily.last.lost} without a row`}${daily.last.dates ? `. Dates of the last claims: ${daily.last.dates.differ} player(s) with another date than the claim database, ${daily.last.dates.hand} date(s) ticked by hand (OK)${daily.last.dates.undone ? `, ${daily.last.dates.undone} date(s) without a claim that is open in the claim log but not in its row (OK)` : ""}${daily.last.dates.waiting ? `, ${daily.last.dates.waiting} still being written` : ""}` : ""}.` : "";
     return `<p class="bonus-admin-help">Daily check: ${daily.on ? `ON, next ${dateTime(daily.next)}` : "OFF"}.${last}</p>`;
   }
   function draw() {

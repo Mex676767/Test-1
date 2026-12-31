@@ -415,7 +415,7 @@ const day = async (w) => { await w.pass(await start2(w) + 5 * MIN); return (awai
 const listed = async (w) => (await problems(w)).filter((item) => item.code === "dates");
 test("the daily check: all right; by hand is not listed; a date that differs is, once for each row", async (t) => {
   const { w, id, two } = await filledWorld(t); await script(w, "dry"); await script(w, "save"); await w.pass(5 * MIN);
-  assert.deepEqual([await day(w), await listed(w)], [{ differ: 0, hand: 1, gone: 0, waiting: 0 }, []]);
+  assert.deepEqual([await day(w), await listed(w)], [{ differ: 0, hand: 1, gone: 0, undone: 0, waiting: 0 }, []]);
   w.profile(id)["Last 7D"] = AT - 9 * DAY; delete w.profile(two, T.TC)["Last 14D"]; await w.pass(2 * HOUR);
   assert.equal((await day(w)).differ, 1); const [item] = await listed(w); assert.deepEqual([item.id, item.kind, item.brand], [`dates:${id}`, "check", "RM"]);
   assert.match(item.reason, /Last 7D: profile 21\/12\/2026 10:00, claim database 30\/12\/2026 07:00/); assert.ok(!item.reason.includes("player1"));
@@ -427,6 +427,18 @@ test("the daily check: all right; by hand is not listed; a date that differs is,
 test("the daily check: before --save, or with the setting off, no dates are compared", async (t) => {
   const { w } = await filledWorld(t); assert.deepEqual([await day(w), await listed(w)], [undefined, []]);
 });
+test("the daily check: a claim that another agent undid is counted in one number, not listed; a real difference still is", async (t) => {
+  const { w, id } = await filledWorld(t), open = (over, inquiry, at) => { const c = w.openCase(over); w.claimLine(c, 18, { program: "riskPlayer", inquiry, at }); return c; };
+  open({ Inquiry: ["19D"] }, "19D", AT - HOUR); open({ Inquiry: ["Birthday"], "Claim Secret": true }, "24D", AT - 2 * HOUR); // no tick; a tick for another bonus
+  await script(w, "dry"); await script(w, "save"); await w.pass(5 * MIN); assert.deepEqual([dates(w, id)["Last 19D"], dates(w, id)["Last 24D"]], [undefined, undefined]);
+  let last = await day(w); assert.deepEqual([last.differ, last.undone, (await listed(w)).length], [0, 2, 0]);
+  // Neither what the row says nor what the claim log says: listed. The date of the claim log itself is right too.
+  w.profile(id)["Last 24D"] = AT - 9 * DAY; w.profile(id)["Last 19D"] = AT - HOUR; await w.pass(2 * HOUR); last = await day(w); assert.deepEqual([last.differ, last.undone], [1, 0]);
+  assert.match((await listed(w))[0].reason, /Last 24D: profile/); assert.ok(!/Last 19D/.test((await listed(w))[0].reason));
+  // An older claim that its row does have is what the date must be.
+  delete w.profile(id)["Last 24D"]; delete w.profile(id)["Last 19D"]; open({ Inquiry: ["19D"], "Claim Secret": true }, "19D", AT - 5 * HOUR); await w.pass(2 * HOUR);
+  last = await day(w); assert.deepEqual([last.differ, last.undone], [1, 1]); assert.match((await listed(w))[0].reason, /Last 19D: profile empty/);
+});
 test("the daily check: a claim on another site is in the database but not in the profile: listed, and --save repairs it", async (t) => {
   const { w, id } = await filledWorld(t); await script(w, "dry"); await script(w, "save"); await w.pass(5 * MIN);
   const c = w.openCase({ Inquiry: ["24D"], "Claim Secret": true }); w.claimLine(c, 18, { program: "riskPlayer", inquiry: "24D", at: AT - HOUR }); assert.equal((await day(w)).differ, 1); assert.match((await listed(w))[0].reason, /Last 24D: profile empty/);
@@ -434,7 +446,7 @@ test("the daily check: a claim on another site is in the database but not in the
 });
 test("the daily check: a claim of a moment ago is still on its way and is not listed", async (t) => {
   const { w } = await filledWorld(t); await script(w, "dry"); await script(w, "save"); await w.pass(5 * MIN);
-  w.claimLine(w.openCase(), 18, { program: "riskPlayer", inquiry: "24D", at: Date.now() + await start2(w) }); assert.equal((await day(w)).differ, 0); assert.equal((await day(w)).differ, 1);
+  w.claimLine(w.openCase({ Inquiry: ["24D"], "Claim Secret": true }), 18, { program: "riskPlayer", inquiry: "24D", at: Date.now() + await start2(w) }); assert.equal((await day(w)).differ, 0); assert.equal((await day(w)).differ, 1);
 });
 test("the rows of Customer Approaching are deleted: the daily check still knows whose claims they were, and lists nothing", async (t) => {
   const { w, id } = await filledWorld(t); await script(w, "dry"); await script(w, "save"); await w.pass(5 * MIN);

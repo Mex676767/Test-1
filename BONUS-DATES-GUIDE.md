@@ -91,6 +91,8 @@ Type YES. **You should see:** "Checked again: every date is in the profile rows.
 - **Only now** change the "Claimed" columns: claimed = the December table says so (as today) **or** the date in the Player Profile says so.
 - **Never let "Claimed" read only the Player Profile.** Claims of the second site, and cases ticked by hand there, do not reach the profile by themselves. Only the December table has them at once.
 
+The line "Dates of the last claims" also counts dates "without a claim that is open in the claim log but not in its row". These are OK: another agent undid the claim. They are not listed one by one.
+
 ## Going back
 1. First take the Player Profile out of the "Claimed" columns, so they read only the December table again. With the setting OFF the dates are not written any more.
 2. Set `PROFILE_BONUS_DATES` to `"off"` and deploy the profile Worker. The columns and dates can stay.
