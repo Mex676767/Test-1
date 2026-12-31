@@ -315,6 +315,19 @@ test("the script: a day-only claim of December gets the time of its case, only w
   const again = await script(w, "dry"); assert.deepEqual([again.only, again.stop], [{ all: 5, december: 4, cased: 2 }, true]); assert.match(w.said.join("\n"), /Not known: 2[\s\S]*STOP: 2 old claims from 01\/12\/2026/);
   const writes = dateWrites(w).length; await assert.rejects(script(w, "save"), /only a day/); assert.equal(dateWrites(w).length, writes);
 });
+test("the script: a claim that another agent undid stays open in the claim log: shown when the row is not ticked", async (t) => {
+  const { w, id } = await filledWorld(t), line = (caseId, at, over = {}) => { w.claimLine(caseId, 18, { program: "riskPlayer", inquiry: "19D", at, ...over }); return caseId; };
+  // Amy claims, Bob undoes it as the widget does: the row is empty again, Amy's line stays open.
+  const back = (caseId, agentName) => w.claimBook.saveUndo({ agentName, accountKey: "lc1", brand: "RM", caRecordId: caseId, chatId: "CHAT1", threadId: `TH-${caseId}`, eventTime: AT - HOUR, remove: true });
+  await back(line(w.openCase(), AT - 5 * HOUR), "Bob"); await back(line(w.openCase(), AT - 5 * HOUR), "Amy"); // her own undo closes it
+  line(w.openCase({ Inquiry: ["19D"], "Claim Secret": true }), AT - 9 * HOUR); // ticked: nothing to show
+  line(w.openCase({ Inquiry: ["Moon Bonus"] }), AT - 6 * HOUR, { inquiry: "Moon Bonus" }); // gets no date
+  w.row(COPY, { Username: "player1", Brand: "RM", "Claim Secret": false }, { id: line("recGone00011", AT - 7 * HOUR) }); w.row(COPY, { Username: "player1", Brand: "RM", "Claim Secret": true }, { id: line("recGone00012", AT - 8 * HOUR) });
+  line("recGone00013", AT - 9 * HOUR); w.claimLine("recGone00013", -18, { program: "undo:riskPlayer", inquiry: "19D", at: AT - 8 * HOUR }); // undone, and without a row
+  const dry = await script(w, "dry"), said = w.said.join("\n"); assert.deepEqual([dry.unticked, dry.undoneGone, dry.left.noRow], [{ december: 1, backup: 1 }, 1, 2]);
+  assert.match(said, /LOOK: claims that are open in the claim log, but the row has no tick at Claim Secret: 1 in the December table, 1 in a backup\n[\s\S]*every claim undone that are not in the December table any more: 1\n/);
+  assert.ok(id && dry.counts.get("ZYRA|19D").exact === 4, "still counted: the owner decides");
+});
 test("the script: says why a ticked case without a line in the claim log is or is not ticked by hand", async (t) => {
   const { w } = await filledWorld(t), tick = (inquiry, day, over = {}) => w.openCase({ Inquiry: [inquiry], "Claim Secret": true, ...over }, { createdAt: ms(`2026-12-${day}T10:00:00`) });
   w.oldClaim(40, { case_id: tick("19D", "03"), inquiry: "19D", at: ms("2026-12-03T10:00:00"), source: "December" }); w.oldClaim(40, { case_id: tick("19D", "06"), inquiry: "19D", at: ms("2026-12-06T10:00:00"), source: "December" });

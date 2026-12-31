@@ -54,6 +54,7 @@ node "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\bonus-date
 It takes a few minutes, writes nothing, and shows numbers only. At the top it says if the 18 columns are right in both tables, and names each one that is missing or not of the type Date. **Send me the whole output.** Look at the lines
 - "from 01/12/2026 or later": these claims have only a day. They get the time of their case when it is on the same day. When "Not known" is not 0, the script says STOP, and we decide first.
 - "not in the December table any more": for these cases the username and brand come from the two December backup tables. "Still without a player" should be about 2.
+- "open in the claim log, but the row has no tick": when an agent undoes a claim that **another** agent made on the same case, the claim log keeps it open. Such a claim would get a date, and the bonus would look claimed. When this is not 0, we look at it together before `--save`.
 - "Grace Period activations that are not in the December table any more": from five backups of that table, about 656. The line below it says how many of them are something else in a newer backup: claimed since then, or undone. They are counted. When "not claimed" is not 0, we look at that number together first.
 
 **Known and left out:** 299 removed December rows were ticked by hand and are not in the claim database (178 Reload - Ang Pao, 121 Redeem Code, none with an amount, nearly all from 01/12 to 04/12/2026). They get no date. Counted in Lark on 31/12/2026.
