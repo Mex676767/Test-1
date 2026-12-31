@@ -201,9 +201,11 @@ async function lookupHandler(event, hardEnd) {
     const search = (table, conditions, base, opts = {}) => searchRecords(table, conditions, base, { ...opts, timeoutMs: budget.searchMs });
     // Oldest eligible row. Owner decision, 29 Dec 2026: the status decides. Neither a row's age nor a passed expiry date hides
     // it (no notBefore or requireUnexpired here); only an inspection date still in the future does.
+    // Owner decision, 31 Dec 2026, every bonus: a player can have several Pass rows, so one that has not expired goes before an
+    // older expired one (preferUnexpired). An expired row is still shown when there is no other.
     // Read all columns on these player-scoped searches: expiry column names vary by bonus table (the cards show the date).
     const findRow = (table, name, brandName, isClaimable, base, opts = {}) =>
-      findOldestClaimableRow(table, name, brandName, isClaimable, base, { ...opts, fieldNames: undefined, timeoutMs: budget.searchMs });
+      findOldestClaimableRow(table, name, brandName, isClaimable, base, { preferUnexpired: true, ...opts, fieldNames: undefined, timeoutMs: budget.searchMs });
     const guard = (promise, ms, label) => {
       let timer;
       const timeout = new Promise((_, reject) => {

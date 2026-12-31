@@ -20,8 +20,8 @@ const sources = {
 };
 const aliases = ['Expired', 'Expried', 'Date Expired', 'Expiry Date', 'Expiration Date'];
 
-const oldestExpiry = { 'no-expiry': () => null, 'all-expired': now => now - 1, 'unreadable-expiry': () => 'not-a-date' };
-for (const scenario of ['oldest-active', 'all-expired', 'no-expiry', 'unreadable-expiry', 'status-rejected', 'only-future']) {
+const oldestExpiry = { 'no-expiry': () => null, 'all-expired': now => now - 1, 'oldest-expired': now => now - 1, 'unreadable-expiry': () => 'not-a-date' };
+for (const scenario of ['oldest-active', 'oldest-expired', 'all-expired', 'no-expiry', 'unreadable-expiry', 'status-rejected', 'only-future']) {
   test(`every bonus source: ${scenario}, including projection, pagination and read-only behavior`, async t => {
     const now = Date.parse('2026-12-11T12:00:00+08:00');
     const originalNow = Date.now, originalFetch = globalThis.fetch;
@@ -69,9 +69,14 @@ for (const scenario of ['oldest-active', 'all-expired', 'no-expiry', 'unreadable
     assert.equal(result.statusCode, 200, result.body);
     const body = JSON.parse(result.body);
     assert.deepEqual(body.lookupWarnings, []);
+    if (scenario === 'oldest-expired') {
+      assert.deepEqual([body.row.graceExpiryMs, body.row.riskExpiryMs], [now + 86400000, now + 86400000], 'the date on the card is the chosen row\'s own');
+    }
     for (const key of Object.keys(sources)) {
       // The status decides: neither a row's age nor its expiry date hides it. Only a future inspection date does.
-      const expected = scenario === 'only-future' ? null : scenario === 'status-rejected' ? 'newer' : 'oldest';
+      // Among several, one that is known not to have expired goes first; an unreadable expiry date does not count as that.
+      const expected = scenario === 'only-future' ? null
+        : ['status-rejected', 'oldest-expired', 'unreadable-expiry'].includes(scenario) ? 'newer' : 'oldest';
       assert.equal(reads.get(key), 2, `${key}: all pages read`);
       if (['specialReload', 'telegram28', 'redeemCode', 'christmas'].includes(key)) {
         assert.equal(body.row[key]?.recordId ?? null, expected && `${key}-${expected}`, key);
