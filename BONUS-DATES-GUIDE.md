@@ -1,6 +1,6 @@
 # Go-live guide: the last claim date of each bonus
 
-The Player Profile gets the date and time of a player's last claim of each bonus, and of the last Grace Period activation. Then the "Claimed" columns of the bonus tables can read the Player Profile instead of the monthly table.
+The Player Profile gets the date and time of a player's last claim of each bonus, and of the last Grace Period activation. Then the "Claimed" columns of the bonus tables can read the December table **or** the Player Profile, and nothing has to be renewed every month: the December table stays the only one, with the same ID.
 
 Run the commands in PowerShell, one at a time, at a quiet time. They work in the old Windows PowerShell (5.1). No branch has to be switched: every command has the full folder in it.
 
@@ -70,12 +70,15 @@ node "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\bonus-date
 ```
 Type YES. **You should see:** "Checked again: every date is in the profile rows." It can be stopped and run again.
 
+**Claims of the second site:** `--save` also adds the claims that were made there up to now. Claims made there later come in only when you run `--save` again. It does **not** take back a claim that was undone there after it was added: the date stays, so the bonus looks claimed, not free. The daily check lists such a player. Correct that date by hand in Lark (empty, or the date of the claim before it), and look at it again after a later `--save`, which can write the old date back.
+
 ## 8. Check, then change your "Claimed" columns
 - Look at one or two players in Lark, and at the Player Profile section of the admin page: Problems, and after the next daily check the line "Dates of the last claims".
-- **Only now** let the "Claimed" columns read the Player Profile. Before `--save` the old dates are not there and a claimed bonus would look free.
+- **Only now** change the "Claimed" columns: claimed = the December table says so (as today) **or** the date in the Player Profile says so.
+- **Never let "Claimed" read only the Player Profile.** Claims of the second site, and cases ticked by hand there, do not reach the profile by themselves. Only the December table has them at once.
 
 ## Going back
-1. First let the "Claimed" columns read the monthly table again. With the setting OFF the dates are not written any more.
+1. First take the Player Profile out of the "Claimed" columns, so they read only the December table again. With the setting OFF the dates are not written any more.
 2. Set `PROFILE_BONUS_DATES` to `"off"` and deploy the profile Worker. The columns and dates can stay.
 3. After switching ON again, run step 7 again: it adds what was missed.
 
