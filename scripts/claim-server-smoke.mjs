@@ -51,6 +51,8 @@ try {
   const old = { case_id: "recSmokeOld1", chat: "", thread: "", account: "", agent: "Smoke", brand: "RM", program: "", inquiry: "LTV", amount: null, at: 0, atl: "", username: "0123", source: "July", note: "no amount" };
   const early = await post("oldsave", { rows: [old] }), none = await post("oldlist"), tab = await post("oldsetup");
   await check(early.status === 400 && /not copied/.test(early.error) && none.ok && none.rows.length === 0 && tab.ok && tab.sheet !== "ok", `old claims: ${JSON.stringify([early, none, tab])}`);
+  const back = await post("oldremove", { source: "June" }), other = await post("oldremove", { source: "July" });
+  await check(tab.early?.join() === "April,May,June" && back.ok && other.status === 400, `only April, May and June can be taken out: ${JSON.stringify([tab, back, other])}`);
   const inside = await post("playerclaims", { username: "0123", cases: [] });
   await check(!inside.ok && !inside.old, `the claims of a player are not offered on the internet: ${JSON.stringify(inside)}`);
   await finish(0, "claim server smoke ok: secret, one line for one claim, an undo, and lines that wait for Lark in the real runtime");

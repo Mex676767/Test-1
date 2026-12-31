@@ -1,10 +1,12 @@
-// The old claims: July to December 2026, from the monthly tables, before the Bonus Claim Log. History only. They have their own
+// The old claims: April to December 2026, from the monthly tables, before the Bonus Claim Log. History only. They have their own
 // SQL table and their own tab in the Lark Sheet; undos, QA export, Player Profile and the claim log's check never see them.
 // scripts/old-claims.mjs reads the monthly tables and sends the rows here. A row that is already here is never changed.
 import { ClaimBook, bad, cell, differences, isEmpty, lineOfCells, cellsOf, cents, marks, parts, TAB_CELLS } from "./book.js";
 import { COLUMNS, OLD_COLUMNS, READ_ROWS } from "./lark-claims.js";
 
 export const OLD_TAB = "Old Claims 1"; // the owner's own tab, like Claim Log 1
+// Added later, and only for Total Claim: April and May have one total for each player, without a bonus and a day.
+export const EARLY = ["April", "May", "June"];
 const MORE = ["username", "source", "note"];
 const TEXTS = ["chat", "thread", "account", "agent", "brand", "program", "inquiry", "atl", ...MORE];
 const FIELDS = ["case_id", "chat", "thread", "account", "agent", "brand", "program", "inquiry", "amount", "at", "atl", ...MORE];
@@ -34,7 +36,7 @@ export class ClaimBookWithOld extends ClaimBook {
   oldRows(ids) { return new Map(parts(ids, 90).flatMap((some) => this.all(`SELECT * FROM old_claims WHERE case_id IN (${marks(some)})`, ...some)).map((row) => [row.case_id, row])); }
 
   async oldsetup() {
-    try { await this.inTurn(async () => this.lookAtOldTab(await this.oldTab())); return { sheet: "ok" }; } catch (error) { return { sheet: String(error?.message || error).slice(0, 200) }; }
+    try { await this.inTurn(async () => this.lookAtOldTab(await this.oldTab())); return { early: EARLY, sheet: "ok" }; } catch (error) { return { early: EARLY, sheet: String(error?.message || error).slice(0, 200) }; }
   }
   // Takes up to 250 rows. A case that has a line in the claim log is not taken.
   async oldsave({ rows }) {
@@ -49,6 +51,12 @@ export class ClaimBookWithOld extends ClaimBook {
       added += 1;
     }
     return { added, known: known.size, logged: ids.filter((id) => logged.has(id) && !known.has(id)) };
+  }
+  // The way back for April, May and June (old-claims.mjs --april-june --remove). No other month can be taken out.
+  async oldremove({ source }) {
+    if (!EARLY.includes(source)) throw bad("Only April, May or June can be taken out.");
+    this.sql.exec("DELETE FROM old_claims WHERE source = ?", source);
+    return {};
   }
   async oldlist({ after }) {
     const rows = this.all("SELECT case_id, source, amount, at FROM old_claims WHERE case_id > ? ORDER BY case_id LIMIT ?", String(after || ""), LIST_ROWS);
@@ -92,11 +100,12 @@ export class ClaimBookWithOld extends ClaimBook {
     }
     return { next: ids.length === 200 ? ids.at(-1) : "", rows: ids.map((id) => ({ caseId: id, changedAt: changed.get(id) || 0, open: (cases[id]?.open || []).map(({ inquiry, at }) => ({ inquiry, at })) })) };
   }
-  // One page of the old claims. A case with a line or an undo in the claim log counts with what the log says.
+  // One page of the old claims, without April to June: the dates of the last claims begin in July. A case with a line or an undo
+  // in the claim log counts with what the log says.
   async olddates({ after }) {
     const rows = this.all("SELECT case_id, username, brand, inquiry, at, source FROM old_claims WHERE case_id > ? ORDER BY case_id LIMIT ?", String(after || ""), LIST_ROWS), logged = new Set();
     for (const some of parts(rows.map((row) => row.case_id), 90)) for (const table of ["lines", "undos"]) for (const row of this.all(`SELECT DISTINCT case_id FROM ${table} WHERE case_id IN (${marks(some)})`, ...some)) logged.add(row.case_id);
-    return { next: rows.length === LIST_ROWS ? rows.at(-1).case_id : "", rows: rows.filter((row) => !logged.has(row.case_id)).map(({ case_id: caseId, ...row }) => ({ caseId, ...row })) };
+    return { next: rows.length === LIST_ROWS ? rows.at(-1).case_id : "", rows: rows.filter((row) => !logged.has(row.case_id) && !EARLY.includes(row.source)).map(({ case_id: caseId, ...row }) => ({ caseId, ...row })) };
   }
 
   // ---- the sheet ----
