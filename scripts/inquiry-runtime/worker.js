@@ -63,6 +63,14 @@ export class Check extends DurableObject {
         SELECT 'recOld' || i, 'C', 'O' || i, '', 'A', CASE WHEN i % ${PLAYERS} < ${PLAYERS / 2} THEN 'JOM' ELSE 'RM' END, '', 'TOP P&L', 10, 1, '', 'Check' || substr('00000' || (i % ${PLAYERS}), -5), 'July', '' FROM n`);
     },
     totals: async () => { this.world.lark.find = async (player) => ({ row: { recordId: `rec${Number(player.username.slice(5))}`, fields: { "Total Claim": -5 } } }); const { low } = await this.hub.daily.check({ since: 0, add: false }); return { low: low.length, first: low.find((one) => one.recordId === "rec7") }; },
+    // The dates of the last claims: every case of the claim log, every old claim, and the copy of the profile rows.
+    dates: async () => {
+      let after = "", cases = 0, old = 0, pages = 0;
+      do { const page = await this.book.claimdates({ after }); cases += page.rows.length; after = page.next; pages += 1; } while (after);
+      do { const page = await this.book.olddates({ after }); old += page.rows.length; after = page.next; pages += 1; } while (after);
+      return { cases, old, pages };
+    },
+    known: async () => { for (let i = 0; i < 25; i++) this.hub.knowCases({ key: "RM|check00001" }, Array.from({ length: 100 }, (_, j) => `recKnown${i}x${j}`)); return this.hub.all("SELECT COUNT(*) AS n FROM case_players")[0].n; },
     daily: async () => { const { missing, low, lost, profiles } = await this.hub.daily.check({ since: 0, add: true }); return { missing, low: low.length, lost: lost.length, profiles }; },
     report: async (query) => { const { total, players, groups, leftOut } = await this.hub.reportOf(query); return { total, players, groups, leftOut }; },
     detail: async ({ query, group }) => (await this.hub.detail(query, { group })).count,

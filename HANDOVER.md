@@ -270,6 +270,17 @@ The same Worker counts every player inquiry. **The main copy is the hub's own SQ
 - No new case for 24 hours (`noNew`): the admin page says that `DAILY_CHECK_TABLES` may miss a new month's table.
 - When it fails it tries again every 10 minutes, 6 times, then the next day. By hand: `scripts/inquiry-catchup.mjs` (dry run; `--add`). Go live and switch off: `DAILY-CHECK-GUIDE.md`.
 
+## 17. The date of the last claim of each bonus
+
+Go-live and the way back, with every command: `BONUS-DATES-GUIDE.md`. Setting `PROFILE_BONUS_DATES` in `profile-server/wrangler.jsonc`; anything but "on" is off: no request, column or stored value more than before.
+
+- **Where it comes from:** the site tells the Worker twice, in requests that can never hold up a claim: `claimdate` (from `/claim-log`: claim, undo, Grace activated or undone, with the time of the click) and `casedate` (from a saved case: the bonuses on it while Claim Secret is ticked). When the Worker does not answer they wait in KV like the claims (`profile-out:...:claimdate`, `:casedate`).
+- **What is written:** `profile-server/src/bonus-dates.js` keeps the claims of every case (`bd:<record id>`) and takes the newest open one of each bonus. A claim of the log counts before a tick by hand on the same case, so it is one claim. Undo = the one before it, or an empty cell. A newer date in the cell that is not from the app stays.
+- **Player without a profile row:** the dates wait; nothing is added for them. They are written when the row is there.
+- **Problem list:** `date:<player>` = Lark refused a date (usually a missing column; its name is in the line) or did not answer 5 times. It is tried every hour; Retry tries now.
+- **Daily check:** after `--save` it compares every date with the last open claim of the claim database (`date-check.js`), lists each row that differs (`dates:<record id>`) and never changes one. "Ticked by hand" is counted, not listed. A difference is usually a claim on a site that does not tell this Worker: `bonus-dates.mjs --save` repairs it.
+- **Deleted rows of Customer Approaching:** whose claim it was is kept in the hub (`case_players`), so the totals and the dates still work. What does need the rows: the lookup (previous cases, a free bonus today, Birthday once a year), editing a case, the needs-attention list, QA export, `profile-topup.mjs` and `bonus-dates.mjs`.
+
 ## 10b. Claims and inquiries Lark did not take
 
 A save is always for the row and the player it was made for, and it never makes a row (updates by record ID only). `UNSAVED-CLAIMS-GUIDE.md` has the go-live steps.

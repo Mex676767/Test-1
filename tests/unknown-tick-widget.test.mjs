@@ -79,6 +79,17 @@ test('a claim tells the server the agent, the thread and chat ids, and the bonus
   assert.deepEqual(w.posts[1].body, { caseChatId: 'CHAT1', accountKey: 'lc1', eventTime: w.posts[1].body.eventTime, agentName: '96 Alice', threadId: 'THREAD1', chatId: 'CHAT1', remove: true });
 });
 
+test('Grace Period activated is sent with its exact time and without a claim; undoing the activation says so', () => {
+  const w = claimWidget({ state: { CHAT1: { chatUrl: 'https://my.livechatinc.com/chats/CHAT1/THREAD1', caRecordId: 'recCase0001' }, NEW: { chatUrl: '' } } });
+  w.report('CHAT1', null, { activated: true }); w.report('CHAT1', null, { activation: true }); w.report('NEW', null, { activated: true });
+  assert.equal(w.posts.length, 2, 'no case row yet: nothing to keep a date for');
+  const [on, off] = w.posts.map(({ body }) => body);
+  assert.deepEqual([on.activated, 'remove' in on, 'claim' in on, on.caRecordId, on.eventTime > 0], [true, false, false, 'recCase0001', true]);
+  assert.deepEqual([off.remove, off.activation, 'activated' in off], [true, true, false]);
+  assert.match(app, /s\.status = "Activated";\s*\n\s*reportClaim\(chatId, null, \{ activated: true \}\);/);
+  assert.match(app, /const wasClaimed = !!s\.claimedPrograms\.gracePeriod;\s*\n\s*s\.gracePeriodActivated = true;\s*\n\s*reportClaim\(chatId, null, \{ activated: true \}\)/);
+});
+
 test('claims are never sent from the admin preview, without an agent name, or for a chat the widget does not know', () => {
   const chat = { C: { chatUrl: '' } };
   const a = claimWidget({ previewMode: true, state: chat });
@@ -94,7 +105,7 @@ test('claims are never sent from the admin preview, without an agent name, or fo
 test('every way a bonus is claimed or unclaimed reports it: the normal claim, the Grace Period claim and the unclaim', () => {
   assert.match(app, /reportClaim\(chatId, \{ program: "gracePeriod", label: "Grace Period", source: display, inquiry: "Grace Period", amount, \.\.\.\(atlApprovedBy \? \{ atlApprovedBy \} : \{\}\) \}\);/);
   assert.match(app, /s\.status = "Given";\s*\n\s*reportClaim\(chatId, \{\s*\n\s*program: programKey, label: claimedSource\?\.label \|\| programKey,/);
-  assert.match(app, /s\.unclaimInFlight = false;\s*\n\s*reportClaim\(chatId, null\);/);
+  assert.match(app, /s\.unclaimInFlight = false;\s*\n\s*reportClaim\(chatId, null, wasGraceActivationOnly \? \{ activation: true \} : \{\}\);/);
   // The amount is worked out once, before the ATL step (above RM300), and that same amount is reported.
   assert.match(app, /const claimAmount = riskClaim\?\.valid \? riskClaim\.formattedClaim : programHasAmount\(programKey\) \? extractAmountNumber\(claimedSource\?\.display\) : ""/);
   assert.match(app, /amount: claimAmount, /);

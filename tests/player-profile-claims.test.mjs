@@ -94,7 +94,7 @@ test("the profile server cannot be reached: the claim is saved and the change is
   const w = await world(t); w.inPnl(); const id = w.player(); const c = w.openCase();
   w.serverDown = true;
   assert.equal((await w.save(c)).ok, true); await w.settle();
-  assert.equal([...w.kv.map.keys()].filter((k) => k.startsWith("profile-out:") && !k.endsWith(":inquiry")).length, 1);
+  assert.equal([...w.kv.map.keys()].filter((k) => k.startsWith("profile-out:") && !/:(inquiry|casedate)$/.test(k)).length, 1); // the date is a report of its own: the Worker says it is off
   w.serverDown = false;
   const { sendOutbox } = await import("../functions/_lib/profile-server.js");
   await sendOutbox(w.env, { force: true }); await sendOutbox(w.env, { force: true }); await w.settle();

@@ -48,6 +48,12 @@ export function profileLark(env) {
       return { next, rows: items.map((item) => ({ caseId: item.record_id, createdAt: Number(item.created_time) || 0, modifiedAt: Number(item.last_modified_time) || 0,
         username: toDisplay(item.fields?.Username).trim(), brand: toDisplay(item.fields?.Brand).trim(), inquiry: item.fields?.Inquiry ?? [], amount: item.fields?.["Released amount"] ?? null, claimSecret: item.fields?.["Claim Secret"] === true })) };
     }),
+    // For scripts/bonus-dates.mjs: the cases with the status "Activated". `column`: where a table of an older month has the time.
+    activated: (table, pageToken, column) => call(async () => {
+      const { items, next } = await searchPage(table, [], { pageSize: 500, pageToken, automaticFields: true, fieldNames: ["Username", "Brand", "Inquiry", "Status", ...(column ? [column] : [])] });
+      return { next, read: items.length, rows: items.filter((item) => toDisplay(item.fields?.Status).trim().toLowerCase() === "activated").map((item) => ({ caseId: item.record_id, createdAt: Number(item.created_time) || 0,
+        username: toDisplay(item.fields?.Username).trim(), brand: toDisplay(item.fields?.Brand).trim(), inquiry: [].concat(item.fields?.Inquiry ?? []).map((name) => toDisplay(name).trim()), ...(column ? { made: toDisplay(item.fields?.[column]).trim() } : {}) })) };
+    }),
     claimLog: (pageToken) => call(async () => {
       if (!env.LARK_TABLE_BONUS_CLAIM_LOG) throw new Error("LARK_TABLE_BONUS_CLAIM_LOG is not set in the profile Worker.");
       const { items, next } = await searchPage(env.LARK_TABLE_BONUS_CLAIM_LOG, [], { pageSize: 500, pageToken, fieldNames: ["CA Record ID", "Claim Time", "Program", "Amount", "Brand"] });

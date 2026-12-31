@@ -68,12 +68,17 @@ const hasAmount = (value) => { try { return !!centsIn(value); } catch (_) { retu
 //           Never an old claim: those have their username in the claim database
 //   empty -> claims of the log, of every player, whose row is there but has no amount or no tick at Claim Secret
 //   noRow -> the lines of the log with an amount, undos too, whose row is not there: the same count the owner makes by hand
-export function compareTotals({ profiles, lines, old, caseOf, waiting = new Set(), now }) {
+// playerOfCase: case -> the player it was claimed for, for a row that is not there any more; nothing when that was never kept.
+export function compareTotals({ profiles, lines, old, caseOf, playerOfCase = () => "", waiting = new Set(), now }) {
   const { open, known } = openClaims(lines, { now }), mine = new Map(profiles.map(({ player }) => [player, []])), lost = [], empty = new Map();
   for (const claim of open) {
     if (waiting.has(claim.caseId)) continue;
     const row = caseOf(claim.caseId);
-    if (!row || !word(row.username)) { lost.push(claim); continue; }
+    if (!row || !word(row.username)) {
+      const player = playerOfCase(claim.caseId);
+      if (player) mine.get(player)?.push(claim); else lost.push(claim);
+      continue;
+    }
     const noAmount = !hasAmount(row.amount), noSecret = row.claimSecret !== true;
     if (noAmount || noSecret) {
       const one = empty.get(claim.caseId) || { caseId: claim.caseId, brand: row.brand || claim.brand, cents: 0, bonuses: [], noAmount, noSecret };
@@ -90,6 +95,6 @@ export function compareTotals({ profiles, lines, old, caseOf, waiting = new Set(
     if (-profile.cents >= cents) continue;
     low.push({ ...profile, found: cents, claims: claims.length, noThread: claims.filter((claim) => !word(claim.thread)).map((claim) => claim.caseId), unticked: claims.filter((claim) => claim.unticked).map((claim) => claim.caseId) });
   }
-  const without = lines.filter((line) => line.cents && !caseOf(line.caseId)), sum = (sign) => without.reduce((all, { cents }) => all + Math.max(0, sign * cents), 0);
+  const without = lines.filter((line) => line.cents && !caseOf(line.caseId) && !playerOfCase(line.caseId)), sum = (sign) => without.reduce((all, { cents }) => all + Math.max(0, sign * cents), 0);
   return { low: low.sort((a, b) => (b.found + b.cents) - (a.found + a.cents)), lost, empty: [...empty.values()], noRow: { lines: without.length, claimed: sum(1), undone: sum(-1) } };
 }

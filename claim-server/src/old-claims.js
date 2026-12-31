@@ -56,7 +56,7 @@ export class ClaimBookWithOld extends ClaimBook {
   }
 
   // ---- for the daily check of the profile Worker (profile-server/src/daily-check.js) ----
-  // Only read, and only through the Durable Object binding: routes.js does not offer these two on the internet.
+  // Only read, and only through the Durable Object binding: routes.js does not offer these four on the internet.
   // One page of the claim log, undos too.
   async claimlines({ after }) {
     const rows = this.all("SELECT seq, case_id, thread, brand, program, inquiry, amount, at FROM lines WHERE seq > ? ORDER BY seq LIMIT ?", Number(after) || 0, LIST_ROWS);
@@ -67,6 +67,23 @@ export class ClaimBookWithOld extends ClaimBook {
     if (!Array.isArray(usernames) || usernames.length > 90) throw bad("At most 90 usernames at a time.");
     if (!usernames.length) return { rows: [] };
     return { rows: this.all(`SELECT case_id, username, brand, thread, inquiry, amount FROM old_claims WHERE amount > 0 AND LOWER(username) IN (${marks(usernames)})`, ...usernames).map(({ case_id: caseId, amount, ...row }) => ({ ...row, caseId, cents: cents(amount) })) };
+  }
+
+  // For the date of the last claim of each bonus (profile-server/src/date-check.js). 200 cases of the claim log at a time:
+  // the open claims of each, and when it last changed.
+  async claimdates({ after }) {
+    const ids = this.all("SELECT DISTINCT case_id FROM lines WHERE case_id > ? ORDER BY case_id LIMIT 200", String(after || "")).map((row) => row.case_id), changed = new Map();
+    const { cases } = await this.caseclaims({ cases: ids });
+    for (const some of parts(ids, 90)) {
+      for (const { case_id: id, at } of [...this.all(`SELECT case_id, MAX(MAX(at, created)) AS at FROM lines WHERE case_id IN (${marks(some)}) GROUP BY case_id`, ...some), ...this.all(`SELECT case_id, MAX(at) AS at FROM undos WHERE case_id IN (${marks(some)}) GROUP BY case_id`, ...some)]) changed.set(id, Math.max(changed.get(id) || 0, at));
+    }
+    return { next: ids.length === 200 ? ids.at(-1) : "", rows: ids.map((id) => ({ caseId: id, changedAt: changed.get(id) || 0, open: (cases[id]?.open || []).map(({ inquiry, at }) => ({ inquiry, at })) })) };
+  }
+  // One page of the old claims. A case with a line or an undo in the claim log counts with what the log says.
+  async olddates({ after }) {
+    const rows = this.all("SELECT case_id, username, brand, inquiry, at, source FROM old_claims WHERE case_id > ? ORDER BY case_id LIMIT ?", String(after || ""), LIST_ROWS), logged = new Set();
+    for (const some of parts(rows.map((row) => row.case_id), 90)) for (const table of ["lines", "undos"]) for (const row of this.all(`SELECT DISTINCT case_id FROM ${table} WHERE case_id IN (${marks(some)})`, ...some)) logged.add(row.case_id);
+    return { next: rows.length === LIST_ROWS ? rows.at(-1).case_id : "", rows: rows.filter((row) => !logged.has(row.case_id)).map(({ case_id: caseId, ...row }) => ({ caseId, ...row })) };
   }
 
   // ---- the sheet ----

@@ -12,6 +12,7 @@
 //   catchUp               -> { from, to }: the write switch was OFF in this time, and no top-up was run since
 //   inquiryCatchUp        -> the same for the switch "Save inquiries"; inquiriesReady -> the lines of the old rows are known
 //   checkAt, checkAsk, checkTries, checkLast, checkResult, seen:low:<record id>, seen:lost -> the daily check (daily-check.js)
+//   datesFilled, seen:dates:<record id> -> the dates of the bonuses (date-check.js): the script's --save ran to its end
 //   old                   -> the old rows of the inquiry sheet and how far they are (old-inquiries.js)
 // SQL table rows: the backup copy of the two Lark tables, also what the admin page's player table shows. Lark is the main copy.
 //   link:<BRAND|username> -> { tg, lc: { url, at, saved } }; linkq:<...> -> a link that waits for the next batch
@@ -50,6 +51,8 @@ const SCHEMA = [
     words TEXT NOT NULL, tier TEXT NOT NULL, vip TEXT NOT NULL, former TEXT NOT NULL, current INTEGER, total INTEGER, balance INTEGER, claims INTEGER,
     created_at INTEGER NOT NULL, gone_at INTEGER NOT NULL, fields TEXT NOT NULL)`,
   "CREATE INDEX IF NOT EXISTS rows_player ON rows (player)",
+  // Whose case a claim was made on, kept for good: the rows of Customer Approaching may be deleted one day (bonus-dates.js).
+  "CREATE TABLE IF NOT EXISTS case_players (case_id TEXT PRIMARY KEY, player TEXT NOT NULL) WITHOUT ROWID",
 ];
 const text = (value) => toDisplay(value).trim();
 const amount = (value) => { try { return centsIn(value); } catch (_) { return null; } };
@@ -80,9 +83,9 @@ function metered(storage, sql, meter) {
 }
 
 export class ProfileHub {
-  constructor({ storage, sql = storage.sql, lark, inquiries = {}, daily = {}, wake = async () => {}, now = () => Date.now(), background }) {
+  constructor({ storage, sql = storage.sql, lark, inquiries = {}, daily = {}, wake = async () => {}, datesOf = async () => ({ off: true }), now = () => Date.now(), background }) {
     this.meter = { read: 0, written: 0 }; this.metered = { read: 0, written: 0 };
-    Object.assign(this, metered(storage, sql, this.meter), { lark, wake, now });
+    Object.assign(this, metered(storage, sql, this.meter), { lark, wake, datesOf, now });
     this.line = Promise.resolve();
     this.savedByApp = new Map(); // record id -> when the app itself last changed the row
     for (const statement of SCHEMA) this.sql.exec(statement);
@@ -202,6 +205,9 @@ export class ProfileHub {
     this.sql.exec("UPDATE rows SET gone_at = ? WHERE player = ? AND record_id <> ? AND gone_at = 0", this.now(), player.key, recordId);
     await this.clear(`two:${player.key}`);
   }
+  knowCases(player, ids) { for (const id of ids) this.sql.exec("INSERT INTO case_players (case_id, player) VALUES (?, ?) ON CONFLICT (case_id) DO UPDATE SET player = excluded.player WHERE player <> excluded.player", id, player.key); }
+  // The end of the script's --save: from now on the daily check compares the dates.
+  async datesFilled({ players }) { await this.storage.put("datesFilled", { at: this.now(), players }); return {}; }
   async find(player) {
     const rows = this.all("SELECT record_id, created_at, fields FROM rows WHERE player = ? AND gone_at = 0", player.key).map((row) => ({ ...row, fields: JSON.parse(row.fields) }));
     const { row, several } = pickRow(rows, player);

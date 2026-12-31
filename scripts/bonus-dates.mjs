@@ -1,0 +1,213 @@
+// Fills in the date of the last claim of each bonus ("Last 7D", "Grace Activated") in the two Player Profile tables, for the
+// claims from before the app wrote these dates by itself. Run it yourself.
+//
+//   node scripts/bonus-dates.mjs          dry run: how many claims there are for each bonus and table, and how many cells would be
+//                                         written. Writes nothing.
+//   node scripts/bonus-dates.mjs --save   after a dry run of the last 60 minutes and a typed YES: writes the dates.
+//   node scripts/bonus-dates.mjs --save --day-only-ok   the same, also when old claims of December have a day but no time
+//
+// Where the dates come from:
+//   claims              the claim database: the open claims of the claim log (exact time) and the old claims (July to December). A
+//                       claim that was undone is left out. An old claim with only a day gets 00:00, one without a date is left out.
+//   ticked by hand      cases of the December table with a bonus and a tick at Claim Secret, but no open claim in the claim
+//                       database: the time of the case.
+//   Grace Activated     cases with the status "Activated": the time of the case. Not from September and October, where the tables
+//                       only know when they were copied.
+// The profile Worker writes, for each player in the player's own line: a claim or an undo that is made during the run stays right,
+// and a newer date is never replaced by an older one. So it can be stopped and run again.
+//
+// Needs PROFILE_SERVER_URL and PROFILE_SECRET only. It prints bonuses, tables and numbers, never a player.
+import { pathToFileURL } from "node:url";
+import { DATED, dateColumn, bonusesIn, GRACE_ACTIVATED, playerOf } from "../functions/_lib/player-profile.js";
+import { dayOnly, namesOf } from "../profile-server/src/date-check.js";
+import { goLiveCheck } from "./go-live-check.mjs";
+import { createdOn, LEFT_OUT_MONTHS } from "./inquiry-left-out.mjs";
+
+export const DECEMBER = Date.parse("2026-12-01T00:00:00+08:00");
+const MONTHS = LEFT_OUT_MONTHS.filter(({ time }) => time).map(({ name, table, time }) => ({ name, table, column: time === "lark" ? "" : time }));
+const TABLES = { TC: "Player Profile - TC", ZYRA: "Player Profile - ZYRA" };
+const PLAYERS = 50, CASES = 500;
+const n = (value) => Number(value || 0).toLocaleString("en-US");
+const times = (count, one, more = `${one}s`) => `${n(count)} ${count === 1 ? one : more}`;
+
+export async function bonusDates({ url, secret, mode = "dry", dayOnlyOk = false, months = MONTHS, fetcher = fetch, pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = console.log, dryRuns, question, now }) {
+  let address;
+  try { address = new URL(String(url || "").trim()); } catch (_) { throw new Error("PROFILE_SERVER_URL is empty or not a web address. Set it again in this window."); }
+  if (address.protocol !== "https:" && !(address.protocol === "http:" && ["127.0.0.1", "localhost"].includes(address.hostname))) throw new Error("PROFILE_SERVER_URL must start with https://");
+  const base = String(url).trim().replace(/\/+$/, ""), key = String(secret || "").trim();
+  if (key.length < 32) throw new Error("PROFILE_SECRET is empty or too short. Set it again in this window.");
+  const caseTable = months.at(-1).table; // the table in use
+  const lastCheck = goLiveCheck({ part: "bonus-dates", url: base, tables: months.map(({ table }) => table), dryRuns, question, now, log }), dryRun = mode === "save" ? lastCheck.dryRun() : null;
+
+  const ask = async (what, body = {}) => {
+    for (let attempt = 0; ; attempt++) {
+      let response, data;
+      try {
+        response = await fetcher(`${base}/${what}`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` }, body: JSON.stringify(body), signal: AbortSignal.timeout(120_000) });
+        data = await response.json();
+      } catch (error) { data = { error: `no answer (${error.message})` }; }
+      if (response?.ok && data?.ok) return data;
+      if (response?.status === 401) throw new Error("The Worker does not know this PROFILE_SECRET. Set it again in this window.");
+      if (response?.status === 404) throw new Error("The profile Worker is still the old version. Deploy it first.");
+      if (response?.status === 400 || attempt >= 3) throw new Error(data?.error || `${what}: HTTP ${response?.status}`);
+      await pause(2_000 * (attempt + 1)); // everything can safely be asked again
+    }
+  };
+  const pages = async (what, body, mark) => {
+    const rows = [];
+    let read = 0;
+    for (let next = "", more = true; more;) { const page = await ask(what, { ...body, [mark]: next }); rows.push(...page.rows); read += page.read ?? page.rows.length; next = page.next; more = !!next; if (more) await pause(250); }
+    return { rows, read };
+  };
+
+  // ---- reading ----
+  const on = (await ask("switches")).dates === true;
+  if (mode === "save" && !on) throw new Error("PROFILE_BONUS_DATES is not \"on\" in the profile Worker. Nothing was written.");
+  log("Reading. This takes a few minutes...");
+  const { rows: claims } = await pages("datesource", { what: "claims" }, "after"), { rows: old } = await pages("datesource", { what: "old" }, "after");
+  log(`Read ${times(claims.length, "case")} of the claim log and ${times(old.length, "old claim")}.`);
+  const { rows: caseRows } = await pages("scan", { what: "cases", table: caseTable }, "pageToken"), cases = new Map(caseRows.map((row) => [row.caseId, row]));
+  log(`Read ${times(cases.size, "case")} of Customer Approaching.`);
+  const activated = [];
+  for (const { name, table, column } of months) {
+    const { rows, read } = await pages("scan", { what: "activated", table, column }, "pageToken"), start = Date.parse(`${{ July: "2026-07", August: "2026-08", November: "2026-11", December: "2026-12" }[name]}-01T00:00:00+08:00`);
+    for (const row of rows) {
+      const at = column ? createdOn(row.made) : row.createdAt;
+      // Not near the month of its table: not the time of the case.
+      activated.push({ ...row, at: at > 0 && (!column || (at >= start - 31 * 86_400_000 && at < start + 62 * 86_400_000)) ? at : 0 });
+    }
+    log(`Read ${times(read, "case")} of ${name}: ${n(rows.length)} with the status Activated.`);
+  }
+
+  // ---- whose claims these are ----
+  const players = new Map(), counts = new Map(), noColumn = new Map(), only = { all: 0, december: 0, cased: 0 }, left = { noPlayer: 0, brand: 0 };
+  const count = (group, bonus, what) => { const id = `${group}|${bonus}`, one = counts.get(id) || { exact: 0, day: 0, none: 0, hand: 0 }; one[what] += 1; counts.set(id, one); };
+  const entry = (player, caseId) => {
+    if (!players.has(player.key)) players.set(player.key, { player, cases: new Map() });
+    const mine = players.get(player.key).cases;
+    if (!mine.has(caseId)) mine.set(caseId, { caseId, log: {} });
+    return mine.get(caseId);
+  };
+  const other = (names) => { for (const name of names) if (!DATED.includes(name)) noColumn.set(name, (noColumn.get(name) || 0) + 1); };
+  const open = new Map(); // case -> the bonuses the claim database has as claimed
+  for (const { caseId, open: list } of claims) {
+    const row = cases.get(caseId), player = playerOf(row?.username, row?.brand);
+    open.set(caseId, new Set(list.flatMap(({ inquiry }) => bonusesIn([inquiry]))));
+    if (!list.length) continue;
+    if (!player) { if (row?.username) left.brand += 1; else left.noPlayer += 1; continue; }
+    for (const { inquiry, at } of list) {
+      const [bonus] = bonusesIn([inquiry]);
+      if (!bonus) { other([inquiry || "(no inquiry)"]); continue; }
+      const mine = entry(player, caseId);
+      mine.log[bonus] = Math.max(mine.log[bonus] || 0, at);
+      count(player.group, bonus, "exact");
+    }
+  }
+  for (const { caseId, username, brand, inquiry, at } of old) {
+    const player = playerOf(username, brand), names = namesOf(inquiry), bonuses = bonusesIn(names);
+    open.set(caseId, new Set([...(open.get(caseId) || []), ...bonuses]));
+    if (!player) { if (username) left.brand += 1; else left.noPlayer += 1; continue; }
+    other(bonuses.length ? [] : names.length ? names : ["(no inquiry)"]);
+    if (bonuses.length && dayOnly(at)) { only.all += 1; if (at >= DECEMBER) { only.december += 1; if (cases.get(caseId)?.createdAt) only.cased += 1; } }
+    for (const bonus of bonuses) {
+      count(player.group, bonus, !at ? "none" : dayOnly(at) ? "day" : "exact");
+      if (at) entry(player, caseId).log[bonus] = at;
+    }
+  }
+  for (const row of cases.values()) {
+    if (!row.claimSecret) continue;
+    const player = playerOf(row.username, row.brand), byHand = bonusesIn(row.inquiry).filter((bonus) => !open.get(row.caseId)?.has(bonus));
+    if (!player || !row.createdAt) continue;
+    for (const bonus of byHand) { const mine = entry(player, row.caseId); (mine.hand ||= {})[bonus] = row.createdAt; count(player.group, bonus, "hand"); }
+  }
+  let notGrace = 0;
+  for (const { caseId, username, brand, inquiry, at } of activated) {
+    const player = playerOf(username, brand);
+    if (!player) continue;
+    if (!inquiry.includes("Grace Period")) { notGrace += 1; continue; }
+    count(player.group, GRACE_ACTIVATED, at ? "exact" : "none");
+    if (at) entry(player, caseId).act = at;
+  }
+
+  // ---- what the profile Worker would do, or does ----
+  const groups = [];
+  for (const { player, cases: mine } of players.values()) {
+    const one = { player: { username: player.username, brand: player.brand }, cases: [...mine.values()].filter((item) => Object.keys(item.log).length || item.hand || item.act) }, last = groups.at(-1);
+    if (!one.cases.length) continue;
+    if (last && last.length < PLAYERS && last.reduce((sum, { cases: list }) => sum + list.length, 0) + one.cases.length <= CASES) last.push(one); else groups.push([one]);
+  }
+  const all = groups.reduce((sum, group) => sum + group.length, 0);
+  const send = async (how, step = () => {}) => {
+    const got = { cells: new Map(), all: 0, noRow: 0, several: 0, newer: 0, alone: 0 };
+    let done = 0;
+    for (const group of groups) {
+      const { answers } = await ask("datefill", { players: group, mode: how });
+      answers.forEach((answer, i) => {
+        const table = playerOf(group[i].player.username, group[i].player.brand).group;
+        got.newer += answer.left;
+        if (answer.several) got.several += 1; else if (!answer.row) got.noRow += 1;
+        else for (const column of answer.columns) { got.cells.set(`${table}|${column}`, (got.cells.get(`${table}|${column}`) || 0) + 1); got.all += 1; }
+        if (answer.written === false) got.alone += 1;
+      });
+      step(done += group.length);
+      await pause(how === "save" ? 500 : 100);
+    }
+    return got;
+  };
+  const would = on ? await send("check") : null;
+
+  // ---- the numbers ----
+  for (const group of ["TC", "ZYRA"]) {
+    log(`\n${TABLES[group]}`);
+    log(`  ${"".padEnd(28)} exact time   day only   no date   ticked by hand${would ? "   cells to write" : ""}`);
+    for (const bonus of [...DATED, GRACE_ACTIVATED]) {
+      const one = counts.get(`${group}|${bonus}`) || { exact: 0, day: 0, none: 0, hand: 0 };
+      log(`  ${bonus.padEnd(28)} ${n(one.exact).padStart(10)} ${n(one.day).padStart(10)} ${n(one.none).padStart(9)} ${n(one.hand).padStart(16)}${would ? ` ${n(would.cells.get(`${group}|${dateColumn(bonus)}`)).padStart(16)}` : ""}`);
+    }
+  }
+  const sum = (what) => [...counts.values()].reduce((total, one) => total + one[what], 0);
+  log(`\nTicked by hand (Claim Secret, but no open claim in the claim database), with the time of the case: ${n(sum("hand"))}`);
+  log(`Without any date, left out: ${n(sum("none"))}`);
+  log(`Old claims with only a day, no time: ${n(only.all)}. They get 00:00.`);
+  log(`  of these from 01/12/2026 or later: ${n(only.december)}${only.december ? ` (for ${n(only.cased)} of them the December table knows the time of the case)` : ""}`);
+  if (noColumn.size) log(`Claims of something without a date column, left out: ${[...noColumn].sort((a, b) => b[1] - a[1]).map(([name, amount]) => `${name} ${n(amount)}`).join(", ")}`);
+  if (left.noPlayer) log(`LOOK: ${times(left.noPlayer, "claim")} in the claim database without a player (no row in Customer Approaching, or no username), left out.`);
+  if (left.brand) log(`Claims of a brand without a profile table, left out: ${n(left.brand)}`);
+  if (notGrace) log(`Cases with the status Activated but not the inquiry Grace Period, left out: ${n(notGrace)}`);
+  log("Grace Activated of September and October: left out, these tables do not know the time of a case.");
+  if (would) {
+    log(`\nPlayers with a date: ${n(all)}. ${n(would.noRow)} of them have no Player Profile row: the app keeps their dates and writes them when the row is there.`);
+    if (would.several) log(`LOOK: ${times(would.several, "player")} with 2 or more rows: nothing is written for them.`);
+    if (would.newer) log(`Cells that already have a newer date, which stays: ${n(would.newer)}`);
+    log(`Cells to write: ${n(would.all)}`);
+  } else log(`\nPlayers with a date: ${n(all)}. PROFILE_BONUS_DATES is off, so the cells to write are not counted yet.`);
+  const stop = only.december > 0 && !dayOnlyOk;
+  if (stop) log(`\nSTOP: ${times(only.december, "old claim")} from 01/12/2026 or later with only a day. 00:00 can be earlier than the batch of that day. --save does not start: send these numbers to Claude first.`);
+
+  const numbers = [`Old claims with only a day: ${n(only.all)}, from 01/12/2026: ${n(only.december)}`, `Ticked by hand: ${n(sum("hand"))}`, `Players: ${n(all)}`, `Cells to write: ${would ? n(would.all) : "not counted, the setting is off"}`];
+  const answer = { on, counts, only, hand: sum("hand"), none: sum("none"), players: all, would, noColumn, left, stop };
+  if (mode === "dry") {
+    if (on) lastCheck.remember(numbers);
+    log(`\nDRY RUN: nothing was written.${on ? "" : " Before --save: set PROFILE_BONUS_DATES to \"on\", deploy the profile Worker, and do the dry run again."}`);
+    return answer;
+  }
+  if (stop) throw new Error("Old claims of December have only a day. Nothing was written.");
+  await lastCheck.confirm(dryRun, numbers, `This writes ${times(would.all, "date")} into the two Player Profile tables. No other column changes, and no row is added or deleted.`);
+  let told = 0;
+  const saved = await send("save", (done) => { if (done - told >= 500 || done === all) { told = done; log(`  ${n(done)} of ${n(all)} players`); } });
+  // A row that could not be written with the others is written by the app itself, and so is a claim made in between.
+  if (saved.alone) { log(`${times(saved.alone, "player")} could not be written together with the others. The app writes them one by one now...`); await pause(3 * 60_000); }
+  const after = await send("check");
+  await ask("datesfilled", { players: all });
+  log(`\nWritten: ${times(saved.all, "date")}.`);
+  log(after.all ? `LOOK: ${times(after.all, "cell")} still to write. The app goes on by itself; see Problems on the admin page. You can also run --save again.` : "Checked again: every date is in the profile rows.");
+  log("The daily check compares the dates from now on.");
+  return { ...answer, saved, after };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const options = process.argv.slice(2), known = ["--dry-run", "--save", "--day-only-ok"];
+  if (options.some((option) => !known.includes(option)) || (options.includes("--dry-run") && options.includes("--save"))) { console.error("Use no option (dry run), --save, or --save --day-only-ok."); process.exit(1); }
+  bonusDates({ url: process.env.PROFILE_SERVER_URL, secret: process.env.PROFILE_SECRET, mode: options.includes("--save") ? "save" : "dry", dayOnlyOk: options.includes("--day-only-ok") })
+    .catch((error) => { console.error(`STOPPED: ${error.message}`); process.exitCode = 1; });
+}

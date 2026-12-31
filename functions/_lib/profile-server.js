@@ -2,7 +2,8 @@
 // profile tables, and it keeps the two switches. Not set up (PROFILE_SERVER_URL, PROFILE_SECRET) = off: everything as before.
 // It also counts the inquiries (its switch "Save inquiries").
 //   KV profile-out:<time>:<record id>[:inquiry] -> a saved claim or inquiry the Worker could not be told about; sent again later
-import { claimOf, playerOf, pickRow, PF } from "./player-profile.js";
+//      (:claimdate, :casedate -> for the date of the last claim of each bonus)
+import { bonusesIn, claimOf, playerOf, pickRow, PF } from "./player-profile.js";
 import { CA, parseChatLink } from "./ca-row.js";
 import { isTrainingRecord } from "./training.js";
 import { toDisplay, TABLE_CUSTOMER_APPROACHING } from "./lark.js";
@@ -34,8 +35,9 @@ export async function askProfileServer(env, what, body = {}, timeout = 5_000) {
 }
 
 // A switch that cannot be read is OFF. `answered`: the Worker said so itself; `wasOn`: its last answer was that writing is ON.
+// `datesToo`: send or keep reports for the dates; no answer = as in the last answer, and yes when there was none yet.
 // No answer is remembered as well, so a Worker that is down holds up one request in 15 seconds, not each of them.
-const NOTHING = { at: 0, address: "", read: false, write: false, inquiries: false, answered: false, wasOn: false };
+const NOTHING = { at: 0, address: "", read: false, write: false, inquiries: false, datesToo: true, answered: false, wasOn: false };
 let known = NOTHING;
 export function forgetSwitches() { known = NOTHING; outboxAt = 0; }
 export async function profileSwitches(env, timeout = 2_000) {
@@ -43,7 +45,7 @@ export async function profileSwitches(env, timeout = 2_000) {
   if (known.address === address(env) && Date.now() - known.at < SWITCHES_TTL_MS) return known;
   const answer = await askProfileServer(env, "switches", {}, timeout);
   const answered = !!answer && !answer.refused, write = answered && answer.write === true;
-  known = { at: Date.now(), address: address(env), read: answered && answer.read === true, write, inquiries: answered && answer.inquiries === true, answered, wasOn: answered ? write : known.address === address(env) && known.wasOn };
+  known = { at: Date.now(), address: address(env), read: answered && answer.read === true, write, inquiries: answered && answer.inquiries === true, datesToo: answered ? answer.dates === true : known.address !== address(env) || known.datesToo, answered, wasOn: answered ? write : known.address === address(env) && known.wasOn };
   return known;
 }
 
@@ -59,15 +61,15 @@ export function claimWatch(event, recordId, body, row, createdAt = 0) {
   const was = { username, brand: toDisplay(row?.[CA.brand]).trim() || String(body.brand || "").trim() };
   // Asked now, beside the rest of the save. Not live yet: nothing is prepared and nothing is sent; --top-up adds those claims.
   const switches = profileSwitches(env);
-  let held = null, unreadable = false, from = 0, live = false;
+  let held = null, unreadable = false, from = 0, live = false, dated = false;
   try { held = claimIn(row); } catch (_) { unreadable = true; }
   const wanted = (fields) => ({ player: { username, brand: CA.brand in fields ? fields[CA.brand] : was.brand }, after: claimIn(fields) });
   return {
     // A new claim: the starting total of a player without a profile row is read now, before the claim is in the table.
     async before(fields) {
       try {
-        const { write, inquiries, answered, wasOn } = await switches;
-        live = write || inquiries || !answered;
+        const { write, inquiries, datesToo, answered, wasOn } = await switches;
+        live = write || inquiries || !answered; dated = datesToo;
         const { player, after } = wanted(fields);
         const known = playerOf(player.username, player.brand);
         const moved = known?.key !== playerOf(was.username, was.brand)?.key;
@@ -86,6 +88,9 @@ export function claimWatch(event, recordId, body, row, createdAt = 0) {
           if (after || held) console.log("Profile skipped: no profile table for this brand");
           return;
         }
+        // The bonuses on the case while Claim Secret is ticked, for their dates. A report of its own: it never holds up a claim.
+        const ticked = (cells) => (cells?.[CA.claimSecret] === true ? bonusesIn(cells[CA.inquiry]) : []), now = ticked(fields), before = ticked(row);
+        if (dated && (now.length || before.length)) event.waitUntil?.(deliver(env, { player, was, caseId: recordId, now, before, createdAt, at: until }, "casedate"));
         // An amount that could not be read counts as "there was a claim": the Worker then never adds the full amount.
         const report = { player, was, caseId: recordId, table: TABLE_CUSTOMER_APPROACHING, before: held || (unreadable ? { cents: 0, counter: "" } : null), after, at: from, from, until };
         event.waitUntil?.(deliver(env, report));
@@ -93,12 +98,23 @@ export function claimWatch(event, recordId, body, row, createdAt = 0) {
     },
   };
 }
+// A claim, an undo or a Grace Period activation, as the agent pressed it (claim-log.js): the exact time for the date columns.
+// kind: "claim", "undo", "activate" or "deactivate". It runs beside the agent's request and can never fail it.
+export function claimDate(event, body, kind) {
+  const { env } = event, player = playerOf(body.username, body.brand), at = Number(body.eventTime), caseId = String(body.caRecordId || "");
+  const inquiry = kind === "claim" ? bonusesIn([body.claim?.inquiry]) : [];
+  if (!profileServerOn(env) || !player || !caseId || !Number.isSafeInteger(at) || isTrainingRecord(caseId) || (kind === "claim" && !inquiry.length)) return;
+  event.waitUntil?.((async () => {
+    if ((await profileSwitches(env)).datesToo) await deliver(env, { player: { username: player.username, brand: player.brand }, caseId, kind, ...(inquiry.length ? { inquiry } : {}), at }, "claimdate");
+  })().catch((error) => console.warn("Claim date not sent", String(error?.message || error).slice(0, 120))));
+}
+const isDate = (what) => what === "claimdate" || what === "casedate";
 const namesIn = (value) => [].concat(value ?? []).map((name) => toDisplay(name).trim()).filter(Boolean);
 async function deliver(env, report, what = "claim") {
   const answer = await askProfileServer(env, what, report, 10_000) || await askProfileServer(env, what, report, 10_000);
   if (answer) { await sendOutbox(env); return; }
   try { await env.UNKNOWN_TICKS.put(`${OUTBOX}${report.at}:${report.caseId}${what === "claim" ? "" : `:${what}`}`, JSON.stringify(what === "claim" ? report : { ...report, what }), { expirationTtl: OUTBOX_SECONDS }); outboxAt = 0; }
-  catch (error) { console.error(what === "claim" ? "Profile change lost: run the top-up" : "Inquiry lost: run the inquiry script with --add", JSON.stringify({ case: report.caseId, error: String(error?.message || error).slice(0, 80) })); }
+  catch (error) { console.error(what === "claim" ? "Profile change lost: run the top-up" : isDate(what) ? "Date of a claim lost: run scripts/bonus-dates.mjs with --save" : "Inquiry lost: run the inquiry script with --add", JSON.stringify({ case: report.caseId, error: String(error?.message || error).slice(0, 80) })); }
 }
 
 // ---- changes the Worker could not be told about ----
@@ -112,7 +128,8 @@ export async function sendOutbox(env, { force = false } = {}) {
   try {
     for (const { name } of (await env.UNKNOWN_TICKS.list({ prefix: OUTBOX, limit: 20 })).keys) {
       const report = JSON.parse((await env.UNKNOWN_TICKS.get(name)) || "null");
-      if (report && !(await askProfileServer(env, report.what || "claim", report))) return;
+      // A date never holds up the claims behind it.
+      if (report && !(await askProfileServer(env, report.what || "claim", report))) { if (isDate(report.what)) continue; return; }
       await env.UNKNOWN_TICKS.delete(name);
     }
   } catch (error) { console.warn("Profile outbox not sent", String(error?.message || error).slice(0, 120)); }

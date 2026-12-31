@@ -16,8 +16,18 @@ export const PF = {
 // A counter column has the same name as its Inquiry option.
 export const COUNTERS = ["TOP P&L", "TOP LTV", "Grace Period", "7D", "14D", "19D", "24D", "30D", "Birthday", "Telegram RM28", "Reload - Ang Pao", "Redeem Code", "Christmas Promotion"];
 export const NEVER_COUNTS = "12hour VIP Deposit Booster";
+// The date and time of the last claim of a bonus is in the column "Last <bonus>" (profile-server/src/bonus-dates.js). More
+// bonuses than there are counters: these four count as they always did, they only have a date.
+export const DATED = [...COUNTERS, "1D", "3D", NEVER_COUNTS, "VS96 Feedback bonus"];
+export const GRACE_ACTIVATED = "Grace Activated";
+export const dateColumn = (bonus) => (bonus === GRACE_ACTIVATED ? GRACE_ACTIVATED : `Last ${bonus}`);
+export const DATE_COLUMNS = [...DATED, GRACE_ACTIVATED].map(dateColumn);
+export const bonusesIn = (inquiry) => normalizeInquiries([].concat(inquiry ?? []).map((item) => toDisplay(item).trim()).filter(Boolean)).filter((name) => DATED.includes(name));
+// A date cell in milliseconds, 0 when it is empty or no date. Lark may keep a time without its seconds.
+export const timeIn = (value) => { try { return Math.max(0, numberIn(value) || 0); } catch (_) { return 0; } };
+export const sameTime = (a, b) => (!a || !b ? !a && !b : Math.abs(a - b) < 60_000);
 // Lark or the Google script fills in every other column (Tier, Current SW, VIP Status, Former VVIP).
-const WRITABLE = new Set([PF.name, PF.total, PF.balance, PF.count, PF.tgLink, PF.lcLink, PF.lastClaim, ...COUNTERS]);
+const WRITABLE = new Set([PF.name, PF.total, PF.balance, PF.count, PF.tgLink, PF.lcLink, PF.lastClaim, ...COUNTERS, ...DATE_COLUMNS]);
 const NEW_ROW_ONLY = new Set([PF.username, PF.brand]);
 export function checkWritable(fields, { newRow = false } = {}) {
   for (const name of Object.keys(fields)) {

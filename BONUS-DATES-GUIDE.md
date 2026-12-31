@@ -1,0 +1,85 @@
+# Go-live guide: the last claim date of each bonus
+
+The Player Profile gets the date and time of a player's last claim of each bonus, and of the last Grace Period activation. Then the "Claimed" columns of the bonus tables can read the Player Profile instead of the monthly table.
+
+Run the commands in PowerShell, one at a time, at a quiet time. They work in the old Windows PowerShell (5.1). No branch has to be switched: every command has the full folder in it.
+
+**The order:** 18 columns, claim Worker, profile Worker (setting OFF), first dry run, merge, setting ON, dry run, `--save`, and only then your "Claimed" columns.
+
+## 0. Write down the old versions
+You need them only to go back. Take the newest version ID of each list:
+```powershell
+npx.cmd wrangler deployments list --name rtn-claim-log
+```
+```powershell
+npx.cmd wrangler deployments list --name rtn-player-profile
+```
+
+## 1. Make the 18 columns
+In **Player Profile - TC** and in **Player Profile - ZYRA**, the same names, type Date, format with time:
+
+| | | |
+|---|---|---|
+| Last TOP P&L | Last TOP LTV | Last Grace Period |
+| Last 7D | Last 14D | Last 19D |
+| Last 24D | Last 30D | Last 1D |
+| Last 3D | Last Birthday | Last Telegram RM28 |
+| Last Reload - Ang Pao | Last Redeem Code | Last Christmas Promotion |
+| Last 12hour VIP Deposit Booster | Last VS96 Feedback bonus | Grace Activated |
+
+Leave them empty. A column with another name or type stops only that one date: it goes on the problem list, and the claim is saved.
+
+## 2. Deploy the claim Worker
+```powershell
+npx.cmd wrangler deploy --cwd "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\bonus-dates\claim-server"
+```
+
+## 3. Deploy the Player Profile Worker, setting OFF
+```powershell
+npx.cmd wrangler deploy --cwd "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\bonus-dates\profile-server"
+```
+**You should see:** `PROFILE_BONUS_DATES: "off"` in the list. Nothing is written yet.
+
+## 4. First dry run
+Use one window for steps 4 and 7. The secret stays hidden while you paste it:
+```powershell
+$env:PROFILE_SERVER_URL = "https://rtn-player-profile.mextest67.workers.dev"
+```
+```powershell
+$env:PROFILE_SECRET = (New-Object System.Net.NetworkCredential("", (Read-Host "PROFILE_SECRET" -AsSecureString))).Password
+```
+```powershell
+node "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\bonus-dates\scripts\bonus-dates.mjs"
+```
+It takes a few minutes, writes nothing, and shows numbers only. **Send me the whole output.** Look at the line "from 01/12/2026 or later": if it is not 0, the script says STOP, and we decide first.
+
+## 5. Merge
+Only after your OK. Agents see "New version available" and refresh once. Only the exact time of a Grace activation needs that refresh; claims and undos do not.
+
+## 6. Setting ON
+I change `PROFILE_BONUS_DATES` to `"on"` in the code and merge that too, so a later deploy does not switch it off again. Then you deploy the profile Worker with the command of step 3.
+**You should see:** `PROFILE_BONUS_DATES: "on"`. From now on every claim writes its date.
+
+## 7. Dry run again, then save
+```powershell
+node "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\bonus-dates\scripts\bonus-dates.mjs"
+```
+This time it also counts the cells to write. When the numbers are right, within 60 minutes:
+```powershell
+node "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\bonus-dates\scripts\bonus-dates.mjs" --save
+```
+Type YES. **You should see:** "Checked again: every date is in the profile rows." It can be stopped and run again.
+
+## 8. Check, then change your "Claimed" columns
+- Look at one or two players in Lark, and at the Player Profile section of the admin page: Problems, and after the next daily check the line "Dates of the last claims".
+- **Only now** let the "Claimed" columns read the Player Profile. Before `--save` the old dates are not there and a claimed bonus would look free.
+
+## Going back
+1. First let the "Claimed" columns read the monthly table again. With the setting OFF the dates are not written any more.
+2. Set `PROFILE_BONUS_DATES` to `"off"` and deploy the profile Worker. The columns and dates can stay.
+3. After switching ON again, run step 7 again: it adds what was missed.
+
+## Good to know
+- Ticked by hand (Claim Secret, but no Claim button): the time of the save. It takes up to a minute or two, because the app first waits for a line of the claim log.
+- A claim made with the button is taken back only with Undo. Removing the tick by hand does not take it back, as in the claim database.
+- Do not delete old rows of Customer Approaching before step 7 is done.

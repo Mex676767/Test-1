@@ -8,6 +8,7 @@ import { ProfileHub } from "./hub.js";
 import { profileLark } from "./lark-profile.js";
 import { inquirySheet, inquiryTable } from "./lark-inquiry.js";
 import { dailyOf } from "./daily-check.js";
+import { datesOn } from "./date-check.js";
 import { handleRequest, hubOf, ledgerOf } from "./routes.js";
 
 export class ProfilePlayer extends DurableObject {
@@ -16,7 +17,8 @@ export class ProfilePlayer extends DurableObject {
     const hub = hubOf(env);
     this.ledger = new PlayerLedger({
       storage: ctx.storage, lark: profileLark(env), background: (promise) => ctx.waitUntil(promise.catch((error) => console.error("ledger", error?.message))),
-      hub: { switches: () => hub.switches(), find: (player) => hub.find(player), keepRow: (player, row) => hub.keepRow(player, row), report: (item) => hub.report(item).catch(() => false), clear: (id) => hub.clear(id), only: (player, id) => hub.only(player, id) },
+      bonusDates: datesOn(env),
+      hub: { switches: () => hub.switches(), find: (player) => hub.find(player), keepRow: (player, row) => hub.keepRow(player, row), report: (item) => hub.report(item).catch(() => false), clear: (id) => hub.clear(id), only: (player, id) => hub.only(player, id), knowCases: (player, ids) => hub.knowCases(player, ids) },
     });
   }
   async ask(what, input) { return this.ledger[what](input); }
@@ -27,7 +29,7 @@ export class ProfileHubObject extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.hub = new ProfileHub({
-      storage: ctx.storage, lark: profileLark(env), inquiries: { table: inquiryTable(env), sheet: inquirySheet(env) }, daily: dailyOf(env), wake: (player) => ledgerOf(env, player).ask("run"),
+      storage: ctx.storage, lark: profileLark(env), inquiries: { table: inquiryTable(env), sheet: inquirySheet(env) }, daily: dailyOf(env), wake: (player) => ledgerOf(env, player).ask("run"), datesOf: (player) => ledgerOf(env, player).ask("dateLook", { player, what: "look", wake: true }),
       background: (promise) => ctx.waitUntil(promise.catch((error) => console.error("inquiries", error?.message))),
     });
   }
@@ -41,6 +43,8 @@ export class ProfileHubObject extends DurableObject {
   clear(id) { return this.hub.clear(id); }
   find(player) { return this.hub.find(player); }
   only(player, recordId) { return this.hub.only(player, recordId); }
+  knowCases(player, ids) { return this.hub.knowCases(player, ids); }
+  datesFilled(input) { return this.hub.datesFilled(input); }
   keepRow(player, row, how) { return this.hub.keepRow(player, row, how); }
   players(query) { return this.hub.players(query); }
   player(id) { return this.hub.player(id); }

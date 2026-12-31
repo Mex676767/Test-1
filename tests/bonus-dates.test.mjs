@@ -1,0 +1,340 @@
+// The date and time of the last claim of each bonus in the Player Profile (PROFILE_BONUS_DATES): the real site and the real
+// Workers' code on a fake Lark; made-up data only.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { AT, SECRET, T, world } from "./profile-world.mjs";
+import { handler as claimLog } from "../functions/claim-log.js";
+import { sendOutbox } from "../functions/_lib/profile-server.js";
+import { checkWritable, DATE_COLUMNS, DATED } from "../functions/_lib/player-profile.js";
+import { bonusDates } from "../scripts/bonus-dates.mjs";
+import { nextCheck } from "../profile-server/src/daily-check.js";
+
+const SEC = 1_000, MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
+const ms = (text) => Date.parse(`${text}+08:00`);
+const start = (t, over = {}) => world(t, { dates: true, read: true, ...over });
+// What the widget sends at a click: a claim, an undo, or Grace Period activated.
+const send = async (w, caseId, body, at = Date.now(), who = {}) => {
+  const answer = await claimLog(w.event({ agentName: "Amy", username: "player1", brand: "RM", caRecordId: caseId, accountKey: "lc1", chatId: "CHAT1", threadId: "TH1", eventTime: at, ...who, ...body }));
+  assert.equal(answer.statusCode, 200, answer.body); await w.settle(); return at;
+};
+const NAMES = { "TOP LTV": "ltvTest", "Grace Period": "gracePeriod", "12hour VIP Deposit Booster": "vipBooster", "VS96 Feedback bonus": "vs96Feedback" };
+const click = (w, caseId, inquiry, at, who) => send(w, caseId, { claim: { program: NAMES[inquiry] || "riskPlayer", inquiry, amount: "18" } }, at, who);
+const undo = (w, caseId, more = {}, at) => send(w, caseId, { remove: true, ...more }, at);
+const activate = (w, caseId, at) => send(w, caseId, { activated: true }, at);
+// Click and save, like the widget does.
+const claim = async (w, caseId, inquiry, at) => { const time = await click(w, caseId, inquiry, at); assert.equal((await w.save(caseId, { inquiry: [inquiry] })).ok, true); await w.settle(); return time; };
+const dates = (w, id, table) => Object.fromEntries(Object.entries(w.profile(id, table)).filter(([name]) => DATE_COLUMNS.includes(name)));
+const dateWrites = (w) => w.writes().filter((call) => JSON.stringify(call.body).match(/"(Last (?!Claim Date)|Grace Activated)/));
+const problems = async (w) => (await w.hub.overview()).problems;
+const ledger = (w, key = "RM|player1") => w.ledgerFor(key);
+
+test("the 18 columns, exactly as they are named in Lark, and P&L columns stay closed", () => {
+  assert.deepEqual(DATE_COLUMNS, ["Last TOP P&L", "Last TOP LTV", "Last Grace Period", "Last 7D", "Last 14D", "Last 19D", "Last 24D", "Last 30D", "Last Birthday", "Last Telegram RM28", "Last Reload - Ang Pao", "Last Redeem Code",
+    "Last Christmas Promotion", "Last 1D", "Last 3D", "Last 12hour VIP Deposit Booster", "Last VS96 Feedback bonus", "Grace Activated"]);
+  for (const name of ["Tier", "Current SW", "VIP Status", "Former VVIP"]) assert.throws(() => checkWritable({ [name]: 1 }));
+});
+
+test("a claim: the exact time in its column, in a write of its own, one call to Lark", async (t) => {
+  const w = await start(t); w.inPnl(); const id = w.player(), c = w.openCase();
+  const at = await claim(w, c, "Grace Period", Date.now() - 1_234); await w.pass(MIN);
+  assert.deepEqual(dates(w, id), { "Last Grace Period": at });
+  assert.deepEqual([w.profile(id)["Total Claim"], w.profile(id)["Grace Period"], w.profile(id)["Total Bonuses Claimed"], w.profile(id)["Last Claim Date"]], [-518, 5, 11, ms("2026-12-30T00:00:00")]);
+  assert.deepEqual([w.writes().length, dateWrites(w).length, Object.keys(dateWrites(w)[0].body.fields)], [2, 1, ["Last Grace Period"]]);
+  await w.pass(3 * HOUR); assert.equal(dateWrites(w).length, 1);
+});
+test("undo with an earlier claim goes back to it, also when its row in Customer Approaching is deleted; without one the cell is empty", async (t) => {
+  const w = await start(t); w.inPnl(); const id = w.player(), a = w.openCase(), b = w.openCase();
+  const first = await claim(w, a, "TOP LTV"); await w.pass(2 * HOUR); const second = await claim(w, b, "TOP LTV"); await w.pass(MIN);
+  assert.equal(dates(w, id)["Last TOP LTV"], second);
+  w.tables[T.ca].delete(a);
+  await w.undo(b); await undo(w, b); await w.pass(MIN); assert.equal(dates(w, id)["Last TOP LTV"], first);
+  // Undone twice, and an old report again: nothing changes.
+  await undo(w, b, {}, second + 1); await click(w, b, "TOP LTV", second); await w.pass(MIN); assert.equal(dates(w, id)["Last TOP LTV"], first);
+  await undo(w, a); await w.pass(MIN); assert.deepEqual(dates(w, id), {});
+});
+test("undo 200 days later still finds the claim before it", async (t) => {
+  const w = await start(t); w.inPnl(); const id = w.player(), a = w.openCase(), b = w.openCase();
+  const first = await claim(w, a, "TOP LTV"); await w.pass(200 * DAY); await claim(w, b, "TOP LTV"); await w.pass(MIN); await undo(w, b); await w.pass(MIN);
+  assert.equal(dates(w, id)["Last TOP LTV"], first);
+});
+test("undo on a row that was deleted: the claim is taken back in the profile, money and date", async (t) => {
+  const w = await start(t); w.inPnl(); const id = w.player(), c = w.openCase(); await claim(w, c, "TOP LTV"); await w.pass(MIN);
+  w.tables[T.ca].delete(c); const answer = await w.save(c, { unclaim: true, username: "player1", brand: "RM" }); assert.deepEqual([answer.ok, answer.gone], [true, true]);
+  await undo(w, c); await w.pass(MIN);
+  assert.deepEqual([w.profile(id)["Total Claim"], w.profile(id)["TOP LTV"], dates(w, id)], [-500, 1, {}]);
+});
+test("two bonuses on one case: both columns; an undo takes both back", async (t) => {
+  const w = await start(t); w.inPnl(); const id = w.player(), c = w.openCase();
+  const one = await claim(w, c, "TOP LTV"); await w.pass(MIN); const two = await claim(w, c, "7D"); await w.pass(2 * MIN);
+  assert.deepEqual(dates(w, id), { "Last TOP LTV": one, "Last 7D": two });
+  await w.undo(c); await undo(w, c); await w.pass(2 * MIN); assert.deepEqual(dates(w, id), {});
+});
+test("an older claim that arrives late never replaces a newer date", async (t) => {
+  const w = await start(t); w.inPnl(); const id = w.player(), a = w.openCase(), b = w.openCase();
+  const newer = await click(w, a, "7D"); await w.pass(MIN); await click(w, b, "7D", newer - 5 * HOUR); await w.pass(MIN);
+  assert.deepEqual([dates(w, id)["Last 7D"], dateWrites(w).length], [newer, 1]);
+  await undo(w, a); await w.pass(MIN); assert.equal(dates(w, id)["Last 7D"], newer - 5 * HOUR);
+});
+test("a newer date somebody typed in stays; an undo does not empty it either", async (t) => {
+  const w = await start(t); w.inPnl(); const typed = Date.now() + 2 * DAY, id = w.player({ fields: { "Last 7D": typed } }), c = w.openCase();
+  await w.hub.keepRow({ key: "RM|player1", brand: "RM", group: "ZYRA", username: "player1" }, { recordId: id, fields: w.profile(id) });
+  await claim(w, c, "7D"); await w.pass(MIN); assert.equal(dates(w, id)["Last 7D"], typed);
+  await undo(w, c); await w.pass(MIN); assert.equal(dates(w, id)["Last 7D"], typed);
+});
+test("Booster and VS96: only the date is new, what they count stays as it is", async (t) => {
+  const run = async (on) => { const w = await start(t, { dates: on }); w.inPnl(); const id = w.player(), b = w.openCase(), v = w.openCase(), at = await claim(w, b, "12hour VIP Deposit Booster"); await click(w, v, "VS96 Feedback bonus"); await w.save(v, { inquiry: ["VS96 Feedback bonus"], releasedAmount: "RM10", vs96FeedbackQuery1: "a", vs96FeedbackQuery2: "b" }); await w.settle(); await w.pass(2 * MIN); const { "Last 12hour VIP Deposit Booster": booster, "Last VS96 Feedback bonus": vs, ...rest } = w.profile(id); return { rest, booster, vs, at }; };
+  const off = await run(false), on = await run(true);
+  assert.deepEqual(on.rest, off.rest); assert.deepEqual([on.booster, on.vs > 0, off.booster, off.vs], [on.at, true, undefined, undefined]);
+});
+test("1D and 3D have a date and still no counter", async (t) => {
+  const w = await start(t); w.inPnl(); const id = w.player(), c = w.openCase(), at = await claim(w, c, "3D"); await w.pass(MIN);
+  assert.deepEqual([dates(w, id), w.profile(id)["Total Bonuses Claimed"], w.profile(id)["Total Claim"], "3D" in w.profile(id)], [{ "Last 3D": at }, 10, -518, false]);
+});
+
+test("Grace Period: activated, claimed, the claim undone (the activation stays), then the activation undone", async (t) => {
+  const w = await start(t); w.inPnl(); const id = w.player(), a = w.openCase(), b = w.openCase();
+  const old = await activate(w, a); await w.pass(5 * HOUR);
+  const act = await activate(w, b); await w.pass(HOUR); assert.deepEqual(dates(w, id), { "Grace Activated": act });
+  const at = await claim(w, b, "Grace Period"); await w.pass(MIN); assert.deepEqual(dates(w, id), { "Grace Activated": act, "Last Grace Period": at });
+  await w.undo(b); await undo(w, b); await w.pass(MIN); assert.deepEqual(dates(w, id), { "Grace Activated": act });
+  await undo(w, b, { activation: true }); await w.pass(MIN); assert.deepEqual(dates(w, id), { "Grace Activated": old });
+  await undo(w, a, { activation: true }); await w.pass(MIN); assert.deepEqual(dates(w, id), {});
+  const again = await activate(w, a); await w.pass(MIN); assert.deepEqual(dates(w, id), { "Grace Activated": again });
+});
+test("an activation writes no line in the claim log and no bonus", async (t) => {
+  const w = await start(t); w.inPnl(); const id = w.player(), c = w.openCase(); await activate(w, c); await w.pass(MIN);
+  assert.equal(w.calls.filter((call) => call.table === T.log).length, 0); assert.equal([...w.kv.map.keys()].filter((key) => key.startsWith("claim:")).length, 0);
+  assert.deepEqual([w.profile(id)["Total Claim"], w.profile(id)["Grace Period"]], [-500, 4]);
+});
+
+// ---- ticked by hand ----
+test("ticked by hand: the time of the save; a later change keeps it; the log line that comes later is the same claim", async (t) => {
+  const w = await start(t); w.inPnl(); const id = w.player(), c = w.openCase({}, { createdAt: AT - 5 * HOUR });
+  await w.save(c, { inquiry: ["14D"] }); await w.settle(); const saved = Date.now(); await w.pass(2 * MIN);
+  const first = dates(w, id)["Last 14D"]; assert.ok(Math.abs(first - saved) < 5 * SEC);
+  await w.pass(3 * HOUR); await w.save(c, { inquiry: ["14D"], releasedAmount: "RM28" }); await w.settle(); await w.pass(2 * MIN); assert.equal(dates(w, id)["Last 14D"], first);
+  const line = first - 10 * MIN; await click(w, c, "14D", line); await w.pass(2 * MIN); assert.equal(dates(w, id)["Last 14D"], line, "one claim, with the exact time");
+  await w.undo(c); await undo(w, c); await w.pass(2 * MIN); assert.deepEqual(dates(w, id), {});
+});
+test("ticked by hand: the tick, or the inquiry, is removed: back to the claim before it", async (t) => {
+  const w = await start(t); w.inPnl(); const id = w.player(), a = w.openCase(), b = w.openCase(), before = await claim(w, a, "14D"); await w.pass(HOUR);
+  await w.save(b, { inquiry: ["14D"] }); await w.settle(); await w.pass(2 * MIN); assert.ok(dates(w, id)["Last 14D"] > before);
+  await w.save(b, { inquiry: ["14D"], claimSecret: false }); await w.settle(); await w.pass(2 * MIN); assert.equal(dates(w, id)["Last 14D"], before);
+  await w.save(b, { inquiry: ["14D"] }); await w.settle(); await w.pass(2 * MIN); assert.ok(dates(w, id)["Last 14D"] > before);
+  await w.save(b, { inquiry: ["KYC"] }); await w.settle(); await w.pass(2 * MIN); assert.equal(dates(w, id)["Last 14D"], before);
+});
+test("a claim with the button is not taken back by a change to the case", async (t) => {
+  const w = await start(t); w.inPnl(); const id = w.player(), c = w.openCase(), at = await claim(w, c, "TOP LTV"); await w.pass(2 * MIN);
+  await w.save(c, { inquiry: ["TOP LTV"], claimSecret: false }); await w.settle(); await w.pass(2 * MIN); assert.equal(dates(w, id)["Last TOP LTV"], at);
+});
+test("a case that was ticked before this was ON and is changed now gets the time of the case, not of the change", async (t) => {
+  const made = ms("2026-12-20T15:00:00"), w = await start(t); w.inPnl(); const id = w.player(), c = w.openCase({ Inquiry: ["14D"], "Claim Secret": true, "Released amount": 18 }, { createdAt: made });
+  await w.save(c, { inquiry: ["14D"], releasedAmount: "RM28" }); await w.settle(); await w.pass(2 * MIN); assert.equal(dates(w, id)["Last 14D"], made);
+});
+test("the site's store sends an older save again after the undo: nothing comes back", async (t) => {
+  const w = await start(t); w.inPnl(); const id = w.player(), c = w.openCase(); await w.save(c, { inquiry: ["14D"] }); await w.settle();
+  const report = w.sent.find((one) => one.what === "casedate").body, player = { username: "player1", brand: "RM", group: "ZYRA", key: "RM|player1" };
+  await undo(w, c); await ledger(w).date({ player, what: "saved", caseId: c, now: report.now, was: report.before, at: report.at }); await w.settle(); await w.pass(2 * MIN); assert.deepEqual(dates(w, id), {});
+});
+test("another brand is chosen on the case: the date goes along with it", async (t) => {
+  const w = await start(t); w.inPnl(); w.inPnl({ Brand: "VS" }); const id = w.player(), other = w.player({ fields: { Brand: "VS" } }), c = w.openCase({}, { createdAt: AT - 5 * HOUR }), at = await claim(w, c, "7D"); await w.pass(2 * MIN);
+  await w.save(c, { inquiry: ["7D"], brand: "VS" }); await w.settle(); await w.pass(3 * MIN);
+  assert.deepEqual([dates(w, id), dates(w, other)], [{}, { "Last 7D": at }]);
+  await undo(w, c, {}, undefined); await send(w, c, { remove: true }, Date.now() + 1, { brand: "VS" }); await w.pass(3 * MIN); assert.deepEqual(dates(w, other), {});
+});
+
+// ---- Lark says no ----
+const missing = (w, column) => { w.onLark = (call) => (call.kind === "update" && column in call.body.fields ? new Response(JSON.stringify({ code: 1254045, msg: "FieldNameNotFound" }), { headers: { "content-type": "application/json" } }) : null); };
+test("a column is missing: the claim is saved, the other dates too; it is listed with its name and written when the column is there", async (t) => {
+  const w = await start(t); w.inPnl(); const id = w.player(), c = w.openCase(); missing(w, "Last 7D");
+  const a = await activate(w, c), at = await claim(w, c, "7D"); await w.pass(MIN);
+  assert.deepEqual([w.profile(id)["Total Claim"], w.profile(id)["7D"], dates(w, id)], [-518, 1, { "Grace Activated": a }]);
+  const [item, ...more] = await problems(w); assert.equal(more.length, 0); assert.match(item.reason, /^Not written: Last 7D\. .*"Player Profile - ZYRA"/); assert.ok(!item.reason.includes("player1"));
+  assert.equal((await w.hub.overview()).unwritten, 0, "not a claim that is missing in the profile");
+  const now = await w.api("resolve", { id: item.id, how: "retry" }); assert.match(now.message, /could not be written/);
+  w.onLark = null; await w.api("resolve", { id: item.id, how: "retry" }); assert.deepEqual([dates(w, id)["Last 7D"], await problems(w)], [at, []]);
+});
+test("Lark does not answer: tried again, listed after 5 tries, and off the list when it is written", async (t) => {
+  const w = await start(t); w.inPnl(); const id = w.player(), c = w.openCase(); let down = true;
+  w.onLark = (call) => { if (down && call.kind === "update" && "Last 7D" in call.body.fields) throw new Error("timed out"); };
+  const at = await claim(w, c, "7D"); await w.pass(5 * MIN); assert.deepEqual([w.profile(id)["Total Claim"], dates(w, id), await problems(w)], [-518, {}, []]);
+  await w.pass(HOUR); assert.equal((await problems(w))[0].code, "dates"); down = false; await w.pass(2 * HOUR); assert.deepEqual([dates(w, id)["Last 7D"], await problems(w)], [at, []]);
+});
+test("Lark took the date but its answer was lost, then an undo: the cell is emptied", async (t) => {
+  const w = await start(t); w.inPnl(); const id = w.player(), c = w.openCase(); let lost = 0;
+  w.onLark = (call, run) => { if (call.kind === "update" && "Last 7D" in call.body.fields && !lost++) { run(); throw new Error("timed out"); } };
+  await claim(w, c, "7D"); await w.pass(6 * SEC); assert.equal(lost, 1); await w.hub.keepRow({ key: "RM|player1", brand: "RM", group: "ZYRA", username: "player1" }, { recordId: id, fields: w.profile(id) });
+  await undo(w, c); await w.pass(5 * MIN); assert.deepEqual(dates(w, id), {});
+});
+test("a claim during the write of an earlier one is written next", async (t) => {
+  const w = await start(t); w.inPnl(); const id = w.player(), a = w.openCase(), b = w.openCase(); let next = 0;
+  await click(w, a, "7D"); const player = { username: "player1", brand: "RM", group: "ZYRA", key: "RM|player1" };
+  w.onLark = async (call) => { if (call.kind === "update" && !next) { next = Date.now() + 2 * MIN; await ledger(w).date({ player, what: "event", caseId: b, kind: "claim", inquiry: ["7D"], at: next }); } };
+  await w.pass(MIN); assert.equal(dates(w, id)["Last 7D"], next);
+});
+
+test("a new player without a profile row: the claim adds the row, then the date is written", async (t) => {
+  const w = await start(t); w.inPnl(); const c = w.openCase(), at = await claim(w, c, "7D"); await w.pass(MIN);
+  const [row, ...more] = w.profiles(); assert.equal(more.length, 0); assert.deepEqual([row["Last 7D"], row["Total Claim"], row["7D"]], [at, -18, 1]);
+});
+test("a Booster of a player without a profile row adds no row; its date is written when the row comes", async (t) => {
+  const w = await start(t); w.inPnl(); const c = w.openCase(), at = await claim(w, c, "12hour VIP Deposit Booster"); await w.pass(2 * HOUR); assert.equal(w.profiles().length, 0);
+  const searches = w.calls.filter((call) => call.table === T.ZYRA && call.kind === "search" && call.body.filter?.conditions?.length).length; assert.ok(searches <= 2, `${searches} searches`);
+  const count = () => w.calls.filter((call) => call.table === T.ZYRA && call.kind === "search" && JSON.stringify(call.body.filter || "").includes("player1")).length, before = count(); await w.pass(4 * DAY); assert.equal(count(), before, "Lark is not asked again every day");
+  assert.deepEqual(await problems(w), []); const id = w.player(); await w.pass(26 * HOUR); assert.deepEqual(dates(w, id), { "Last 12hour VIP Deposit Booster": at });
+});
+
+test("setting off: not one more call, column, stored value or request than before", async (t) => {
+  const w = await start(t, { dates: false }); w.inPnl(); const id = w.player(), c = w.openCase();
+  await activate(w, c); await claim(w, c, "7D"); await w.undo(c); await undo(w, c); await w.pass(HOUR);
+  assert.deepEqual([dates(w, id), dateWrites(w).length, w.hub.all("SELECT * FROM case_players").length], [{}, 0, 0]);
+  assert.deepEqual([...w.objects.get("RM|player1").storage.map.keys()].filter((key) => /^(bd:|dates)/.test(key)), []);
+  assert.deepEqual(w.sent.filter(({ what }) => /date/.test(what)), []); assert.ok(!("dates" in await w.api("switches")));
+});
+test("setting off and the profile server away: nothing is kept for the dates once the Worker has said it is off", async (t) => {
+  const w = await start(t, { dates: false }); w.inPnl(); w.player(); const a = w.openCase(), b = w.openCase(); await claim(w, a, "7D"); await w.pass(MIN);
+  w.serverDown = true; await claim(w, b, "7D"); assert.deepEqual([...w.kv.map.keys()].filter((key) => /profile-out:.*date$/.test(key)), []);
+});
+test("the profile server is away: the claim is saved, the dates wait on the site and never hold up what is behind them", async (t) => {
+  const w = await start(t); w.inPnl(); const id = w.player(), c = w.openCase(); w.serverDown = true; const at = await claim(w, c, "7D");
+  const waiting = () => [...w.kv.map.keys()].filter((key) => key.startsWith("profile-out:")).length; assert.equal(waiting(), 4); // claim, inquiry and two dates
+  w.serverDown = false; const { fetch } = globalThis; globalThis.fetch = async (url, options) => (/\/(claimdate|casedate)$/.test(String(url)) ? new Response("{}", { status: 502 }) : fetch(url, options));
+  await sendOutbox(w.env, { force: true }); await w.settle(); assert.deepEqual([w.profile(id)["Total Claim"], waiting()], [-518, 2]);
+  globalThis.fetch = fetch; await sendOutbox(w.env, { force: true }); await w.settle(); await w.pass(2 * MIN); assert.deepEqual([dates(w, id), waiting()], [{ "Last 7D": at }, 0]);
+});
+
+// ---- the script ----
+const memory = () => { const kept = {}; return { read: (part) => kept[part] || null, write: (part, value) => { kept[part] = structuredClone(value); } }; };
+const JULY = "tblJuly00001";
+const script = async (w, mode, over = {}) => { w.said = []; w.dryRuns ||= memory(); return bonusDates({ url: "https://profile.test", secret: SECRET, mode, months: [{ name: "July", table: JULY, column: "Created on" }, { name: "December", table: T.ca, column: "" }], pause: (time) => w.pass(time), log: (line) => w.said.push(String(line)), dryRuns: w.dryRuns, question: async () => "YES", ...over }); };
+const filledWorld = async (t) => {
+  const w = await start(t, { inquiries: true }); w.tables[JULY] = new Map();
+  const id = w.player(), two = w.player({ fields: { Username: "player2", Brand: "JOM" }, table: T.TC });
+  w.logged = w.openCase({ Inquiry: ["7D"], "Claim Secret": true, "Released amount": 18 }); w.claimLine(w.logged, 18, { program: "riskPlayer", inquiry: "7D", at: AT - 3 * HOUR });
+  w.undone = w.openCase({}); w.claimLine(w.undone, 18, { at: AT - 2 * HOUR }); w.claimLine(w.undone, -18, { program: "undo:ltvTest", at: AT - HOUR });
+  w.booster = w.openCase({ Inquiry: ["12hour VIP Deposit Booster"], "Claim Secret": true }); w.claimLine(w.booster, 0, { program: "vipBooster", inquiry: "12hour VIP Deposit Booster", at: AT - 4 * HOUR });
+  w.hand = w.openCase({ Username: "player2", Brand: "JOM", Inquiry: ["14D"], "Claim Secret": true }, { createdAt: ms("2026-12-10T11:22:00") });
+  w.oldClaim(50, { inquiry: "TOP LTV", at: ms("2026-08-05T00:00:00") }); w.oldClaim(50, { inquiry: "TOP LTV", at: ms("2026-07-05T10:00:00") }); w.oldClaim(50, { inquiry: "7D", at: ms("2026-07-05T10:00:00") }); w.oldClaim(20, { inquiry: "30D", at: 0 }); w.oldClaim(20, { inquiry: "Moon Bonus" });
+  w.row(JULY, { Username: "player1", Brand: "RM", Inquiry: ["Grace Period"], Status: "Activated", "Created on": "2026/07/09 14:05" }); w.openCase({ Username: "player2", Brand: "JOM", Inquiry: ["Grace Period"], Status: "Activated" }, { createdAt: ms("2026-12-11T09:00:00") });
+  await w.pass(HOUR); // the copy of the tables
+  return { w, id, two };
+};
+const RIGHT = { "Last 7D": AT - 3 * HOUR, "Last TOP LTV": ms("2026-08-05T00:00:00"), "Last 12hour VIP Deposit Booster": AT - 4 * HOUR, "Grace Activated": ms("2026-07-09T14:05:00") };
+test("the script: the dry run counts and writes nothing; --save writes both tables together; a second run finds nothing", async (t) => {
+  const { w, id, two } = await filledWorld(t), dry = await script(w, "dry");
+  const of = (key) => dry.counts.get(key);
+  assert.deepEqual([of("ZYRA|7D"), of("ZYRA|TOP LTV"), of("ZYRA|30D"), of("TC|14D"), of("ZYRA|Grace Activated"), of("TC|Grace Activated")], [{ exact: 2, day: 0, none: 0, hand: 0 }, { exact: 1, day: 1, none: 0, hand: 0 }, { exact: 0, day: 0, none: 1, hand: 0 }, { exact: 0, day: 0, none: 0, hand: 1 }, { exact: 1, day: 0, none: 0, hand: 0 }, { exact: 1, day: 0, none: 0, hand: 0 }]);
+  assert.deepEqual([dry.would.all, dry.only.all, dry.only.december, dry.stop, dateWrites(w).length, [...dry.noColumn]], [6, 1, 0, false, 0, [["Moon Bonus", 1]]]);
+  assert.ok(!/player1|player2|rec0/.test(w.said.join("\n")), "no player and no record ID");
+  const got = await script(w, "save"); await w.pass(5 * MIN);
+  assert.deepEqual([dates(w, id), dates(w, two, T.TC)], [RIGHT, { "Last 14D": ms("2026-12-10T11:22:00"), "Grace Activated": ms("2026-12-11T09:00:00") }]);
+  assert.deepEqual([got.saved.all, got.after.all, w.writes().filter((call) => call.kind === "batch").length, w.writes().filter((call) => call.kind === "update").length], [6, 0, 2, 0]);
+  assert.equal(w.profile(id)["Total Claim"], -500);
+  const again = await script(w, "dry"); assert.equal(again.would.all, 0);
+});
+test("the script: undo afterwards goes back to an old claim; an old claim never replaces a newer date", async (t) => {
+  const { w, id } = await filledWorld(t), c = w.openCase(), at = await claim(w, c, "TOP LTV"); await w.pass(MIN);
+  await script(w, "dry"); await script(w, "save"); await w.pass(5 * MIN); assert.equal(dates(w, id)["Last TOP LTV"], at);
+  await undo(w, c); await w.pass(MIN); assert.equal(dates(w, id)["Last TOP LTV"], RIGHT["Last TOP LTV"]);
+  await undo(w, w.logged); await w.pass(MIN); assert.equal(dates(w, id)["Last 7D"], ms("2026-07-05T10:00:00"));
+});
+test("the script: a claim and an undo made while it writes stay right", async (t) => {
+  const { w, id } = await filledWorld(t), c = w.openCase(), player = { username: "player1", brand: "RM", group: "ZYRA", key: "RM|player1" }; let at = 0;
+  await script(w, "dry");
+  w.onLark = async (call) => { if (call.kind === "batch" && call.table === T.ZYRA && !at) { at = Date.now(); await ledger(w).date({ player, what: "event", caseId: c, kind: "claim", inquiry: ["TOP LTV"], at }); await ledger(w).date({ player, what: "event", caseId: w.logged, kind: "undo", at }); } };
+  await script(w, "save"); await w.pass(5 * MIN); assert.deepEqual(dates(w, id), { ...RIGHT, "Last TOP LTV": at, "Last 7D": ms("2026-07-05T10:00:00") });
+});
+test("the script: a case that was unticked, or an activation that was undone, after it read the tables, does not come back", async (t) => {
+  const { w, two } = await filledWorld(t), player = { username: "player2", brand: "JOM" }, c = w.openCase({ Username: "player2", Brand: "JOM" });
+  await w.save(w.hand, { username: "player2", brand: "JOM", inquiry: ["14D"], claimSecret: false }); await w.settle();
+  await send(w, c, { activated: true }, Date.now(), player); await send(w, c, { remove: true, activation: true }, Date.now() + 1, player); await w.pass(2 * MIN);
+  const cases = [{ caseId: w.hand, log: {}, hand: { "14D": AT - DAY } }, { caseId: c, log: {}, act: AT - DAY }];
+  const { answers } = await w.api("datefill", { mode: "save", players: [{ player, cases }] }); await w.pass(5 * MIN); assert.deepEqual([answers[0].columns, dates(w, two, T.TC)], [[], {}]);
+});
+test("the script: an activation the app saw itself keeps its exact time", async (t) => {
+  const { w, id } = await filledWorld(t), c = w.openCase({ Inquiry: ["Grace Period"], Status: "Activated" }, { createdAt: AT - 2 * HOUR }), at = await activate(w, c); await w.pass(MIN);
+  await script(w, "dry"); await script(w, "save"); await w.pass(5 * MIN); assert.equal(dates(w, id)["Grace Activated"], at);
+});
+test("while the Player Profile itself is not written, no date is either", async (t) => {
+  const w = await start(t, { write: false }); const id = w.player(), player = { username: "player1", brand: "RM", group: "ZYRA", key: "RM|player1" };
+  assert.deepEqual(await ledger(w).date({ player, what: "event", caseId: "recCase00001", kind: "claim", inquiry: ["7D"], at: AT }), { off: true }); await w.pass(HOUR); assert.deepEqual(dates(w, id), {});
+});
+test("the script: the player's own write waits while the rows are written together", async (t) => {
+  const { w, id } = await filledWorld(t), c = w.openCase(), player = { username: "player1", brand: "RM", group: "ZYRA", key: "RM|player1" }; await script(w, "dry"); let at = 0, between = -1;
+  w.onLark = async (call) => { if (call.kind === "batch" && call.table === T.ZYRA && !at) { at = Date.now(); await ledger(w).date({ player, what: "event", caseId: c, kind: "claim", inquiry: ["19D"], at }); w.offset += 10 * SEC; await ledger(w).run(); between = w.writes().filter((one) => one.kind === "update").length; } };
+  await script(w, "save"); await w.pass(5 * MIN); assert.deepEqual([between, dates(w, id)["Last 19D"]], [0, at]);
+});
+test("the script: an old claim that was undone in the app later is left out", async (t) => {
+  const { w } = await filledWorld(t); w.oldClaim(50, { case_id: "recOldGone1", inquiry: "19D", at: AT - 60 * DAY }); w.claimLine("recOldGone1", -50, { program: "undo:19d", at: AT - DAY });
+  const dry = await script(w, "dry"); assert.equal(dry.counts.get("ZYRA|19D"), undefined);
+});
+test("the script: rows that cannot be written together are written by the app, one by one", async (t) => {
+  const { w, id, two } = await filledWorld(t); await script(w, "dry");
+  w.onLark = (call) => (call.kind === "batch" ? new Response(JSON.stringify({ code: 1254043, msg: "RecordIdNotFound" }), { headers: { "content-type": "application/json" } }) : null);
+  const got = await script(w, "save"); assert.deepEqual([got.saved.alone, got.after.all, dates(w, id), "Last 14D" in dates(w, two, T.TC)], [2, 0, RIGHT, true]);
+});
+test("the script: old claims of December with only a day stop --save", async (t) => {
+  const { w, id } = await filledWorld(t); w.oldClaim(40, { inquiry: "19D", at: ms("2026-12-02T00:00:00") });
+  const dry = await script(w, "dry"); assert.deepEqual([dry.only.december, dry.stop], [1, true]); assert.match(w.said.join("\n"), /STOP: 1 old claim from 01\/12\/2026/);
+  await assert.rejects(script(w, "save"), /only a day/); assert.deepEqual([dates(w, id), dateWrites(w).length], [{}, 0]);
+  await script(w, "save", { dayOnlyOk: true }); await w.pass(5 * MIN); assert.equal(dates(w, id)["Last 19D"], ms("2026-12-02T00:00:00"));
+});
+test("the script: no dry run, no YES, or the setting off: nothing is written", async (t) => {
+  const { w } = await filledWorld(t); await assert.rejects(script(w, "save"), /no dry run/);
+  await script(w, "dry"); await assert.rejects(script(w, "save", { question: async () => "no" }), /Not confirmed/);
+  w.datesOn(false); const dry = await script(w, "dry"); assert.deepEqual([dry.would, dry.counts.get("ZYRA|7D").exact], [null, 2]); await assert.rejects(script(w, "save"), /not "on"/); assert.equal(dateWrites(w).length, 0);
+});
+test("the script: a player without a profile row is kept, and written when the row is there", async (t) => {
+  const { w } = await filledWorld(t); w.oldClaim(50, { username: "later1", inquiry: "7D", at: AT - 30 * DAY }); await script(w, "dry"); const got = await script(w, "save"); assert.equal(got.saved.noRow, 1);
+  const id = w.player({ fields: { Username: "later1" } }), f = await start2(w); await w.pass(f + 10 * MIN); assert.equal(dates(w, id)["Last 7D"], AT - 30 * DAY);
+});
+const start2 = async (w) => { w.dailyOn = true; w.restart(); await w.hub.plan(); return nextCheck(Date.now()) - Date.now(); };
+
+// ---- the daily check ----
+const day = async (w) => { await w.pass(await start2(w) + 5 * MIN); return (await w.hub.overview()).daily.last.dates; };
+const listed = async (w) => (await problems(w)).filter((item) => item.code === "dates");
+test("the daily check: all right; by hand is not listed; a date that differs is, once for each row", async (t) => {
+  const { w, id, two } = await filledWorld(t); await script(w, "dry"); await script(w, "save"); await w.pass(5 * MIN);
+  assert.deepEqual([await day(w), await listed(w)], [{ differ: 0, hand: 1, gone: 0, waiting: 0 }, []]);
+  w.profile(id)["Last 7D"] = AT - 9 * DAY; delete w.profile(two, T.TC)["Last 14D"]; await w.pass(2 * HOUR);
+  assert.equal((await day(w)).differ, 1); const [item] = await listed(w); assert.deepEqual([item.id, item.kind, item.brand], [`dates:${id}`, "check", "RM"]);
+  assert.match(item.reason, /Last 7D: profile 21\/12\/2026 10:00, claim database 30\/12\/2026 07:00/); assert.ok(!item.reason.includes("player1"));
+  assert.equal(w.profile(id)["Last 7D"], AT - 9 * DAY, "never corrected");
+  await w.api("resolve", { id: item.id, how: "accept" }); assert.deepEqual(await listed(w), []); await day(w); assert.deepEqual(await listed(w), [], "taken off by the admin");
+  w.profile(id)["Last 7D"] = AT - 8 * DAY; await w.pass(2 * HOUR); await day(w); assert.equal((await listed(w)).length, 1, "another date: listed again");
+  w.profile(id)["Last 7D"] = RIGHT["Last 7D"]; await w.pass(2 * HOUR); await day(w); assert.deepEqual(await listed(w), []);
+});
+test("the daily check: before --save, or with the setting off, no dates are compared", async (t) => {
+  const { w } = await filledWorld(t); assert.deepEqual([await day(w), await listed(w)], [undefined, []]);
+});
+test("the daily check: a claim on another site is in the database but not in the profile: listed, and --save repairs it", async (t) => {
+  const { w, id } = await filledWorld(t); await script(w, "dry"); await script(w, "save"); await w.pass(5 * MIN);
+  const c = w.openCase(); w.claimLine(c, 18, { program: "riskPlayer", inquiry: "24D", at: AT - HOUR }); assert.equal((await day(w)).differ, 1); assert.match((await listed(w))[0].reason, /Last 24D: profile empty/);
+  await script(w, "dry"); await script(w, "save"); await w.pass(5 * MIN); assert.equal(dates(w, id)["Last 24D"], AT - HOUR); assert.equal((await day(w)).differ, 0);
+});
+test("the daily check: a claim of a moment ago is still on its way and is not listed", async (t) => {
+  const { w } = await filledWorld(t); await script(w, "dry"); await script(w, "save"); await w.pass(5 * MIN);
+  w.claimLine(w.openCase(), 18, { program: "riskPlayer", inquiry: "24D", at: Date.now() + await start2(w) }); assert.equal((await day(w)).differ, 0); assert.equal((await day(w)).differ, 1);
+});
+test("the rows of Customer Approaching are deleted: the daily check still knows whose claims they were, and lists nothing", async (t) => {
+  const { w, id } = await filledWorld(t); await script(w, "dry"); await script(w, "save"); await w.pass(5 * MIN);
+  const c = w.openCase(), at = await claim(w, c, "30D"); w.claimLine(c, 18, { program: "riskPlayer", inquiry: "30D", at }); await w.pass(HOUR);
+  w.tables[T.ca].clear(); const last = await day(w); assert.deepEqual([last.differ, (await w.hub.overview()).daily.last.lost, await problems(w)], [0, 0, []]);
+  w.profile(id)["Last 30D"] = 1; await w.pass(2 * HOUR); assert.equal((await day(w)).differ, 1, "and it still sees a wrong date");
+  // A claim nobody ever told the app about is still listed when its row is not there.
+  w.claimLine("recNobody01", 30); await day(w); assert.ok((await problems(w)).some((item) => item.id === "lost:claims"));
+});
+test("a claim that is gone from the claim database too is not listed: the app remembers it", async (t) => {
+  const { w, id } = await filledWorld(t); await script(w, "dry"); await script(w, "save"); await w.pass(5 * MIN);
+  const c = w.openCase(), at = await claim(w, c, "19D"); await w.pass(MIN); assert.deepEqual([(await day(w)).gone, await listed(w), dates(w, id)["Last 19D"]], [1, [], at]);
+});
+test("the claim log Worker is still the old version: said once, and the other parts of the check go on", async (t) => {
+  const { w } = await filledWorld(t); await script(w, "dry"); await script(w, "save"); w.claimBook.claimdates = undefined;
+  await day(w); const [item] = (await problems(w)).filter(({ id }) => id === "daily:dates"); assert.match(item.reason, /Deploy it first/); assert.ok((await w.hub.overview()).daily.last.added >= 0);
+  delete w.claimBook.claimdates; await day(w); assert.ok(!(await problems(w)).some(({ id }) => id === "daily:dates"));
+});
+test("\"OK, seen\" works for a claim on an empty row (it went to the wrong place before)", async (t) => {
+  const w = await start(t, { inquiries: true }); w.player(); const c = w.openCase(); w.claimLine(c, 18); await day(w);
+  const [item] = (await problems(w)).filter((one) => one.code === "empty"); assert.equal(item.id, `empty:${c}`); await w.api("resolve", { id: item.id, how: "accept" }); assert.ok(!(await problems(w)).some((one) => one.code === "empty")); await day(w); assert.ok(!(await problems(w)).some((one) => one.code === "empty"));
+});
+test("every bonus with a counter has a date", () => { assert.equal(new Set(DATED).size, 17); });
