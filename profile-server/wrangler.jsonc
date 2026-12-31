@@ -27,7 +27,7 @@
 		"LARK_SHEET_INQUIRY_TAB": "0pqEcv",
 		// The date and time of the last claim of each bonus in the profile rows ("Last 7D", "Grace Activated"): "on" or "off".
 		// Not before the 18 date columns are in both profile tables. "off" = nothing is written, kept or compared.
-		"PROFILE_BONUS_DATES": "off",
+		"PROFILE_BONUS_DATES": "on",
 		// The daily check at 17:00 Malaysia time (missing inquiries, and Total Claim lower than the claims): "on" or "off".
 		"DAILY_CHECK": "on",
 		// The Customer Approaching tables it reads: the one in use first, then the older ones, with a comma between them.
