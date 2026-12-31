@@ -18,11 +18,15 @@
 //   Grace Activated     cases with the status "Activated": the time of the case. Not from September and October, where the tables
 //                       only know when they were copied. Rows that are no longer in the December table: from five backups of it,
 //                       each record ID once, with the time in "Created on". A row that is in the December table counts there only.
+//                       "Activated" in an older backup counts also when a newer one has the row with another status; the number of
+//                       these is shown. A case that was activated and then claimed has another status now, so it is not in here.
 // First it looks if the 18 date columns are in both tables, with the exact names and the type Date. If not, --save stops.
 // The profile Worker writes, for each player in the player's own line: a claim or an undo that is made during the run stays right,
 // and a newer date is never replaced by an older one. So it can be stopped and run again.
 //
-// Needs PROFILE_SERVER_URL and PROFILE_SECRET only. It prints bonuses, tables and numbers, never a player.
+// Needs PROFILE_SERVER_URL and PROFILE_SECRET only. It prints bonuses, tables and numbers, never a player. With BONUS_DATES_OUT (a file)
+// the same lines go there too.
+import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { DATED, DATE_COLUMNS, dateColumn, bonusesIn, GRACE_ACTIVATED, playerOf } from "../functions/_lib/player-profile.js";
 import { dayOnly, namesOf } from "../profile-server/src/date-check.js";
@@ -36,6 +40,7 @@ const BACKUPS = [{ name: "December - Customer approaching backup", table: "tblgf
 // For the Grace Period activations of removed rows, the newest first (owner, 31/12/2026). "Created on" has the time of the case;
 // the created time of such a row is only when the copy was made.
 const GRACE_BACKUPS = [{ name: "Backup 28Dec 11PM", table: "tblEOpvf0sBu6tWu" }, { name: "Copy", table: "tblgN0xcmqFMPGXA" }, { name: "Backup -26Dec", table: "tblkJn8WvsOzS8YI" }, { name: "Back up 2", table: "tblLagst7OQ34e25" }, { name: "backup", table: "tblgf4fwa5s8bwju" }];
+const LOG_SINCE = Date.parse("2026-12-05T00:00:00+08:00"); // the days the owner counted: ticks without a line in the claim log
 const dayOf = (at) => Math.floor((at + 8 * 3_600_000) / 86_400_000); // in Malaysia
 const TABLES = { TC: "Player Profile - TC", ZYRA: "Player Profile - ZYRA" };
 const PLAYERS = 50, CASES = 500;
@@ -86,7 +91,7 @@ export async function bonusDates({ url, secret, mode = "dry", dayOnlyOk = false,
   const { rows: caseRows } = await pages("scan", { what: "cases", table: caseTable }, "pageToken"), cases = new Map(caseRows.map((row) => [row.caseId, row]));
   log(`Read ${times(cases.size, "case")} of Customer Approaching.`);
   // Only whose case it was. Nothing else of a backup row is used, and it is never a case of its own.
-  const owners = [], backupOf = async ({ name, table }, body) => {
+  const owners = [], rowsOf = new Map(), backupOf = async ({ name, table }, body) => {
     let got;
     try { got = await pages("scan", { ...body, table }, "pageToken"); }
     catch (error) { throw new Error(`The backup table "${name}" (${table}) could not be read: ${error.message} Nothing was written.`); }
@@ -95,6 +100,7 @@ export async function bonusDates({ url, secret, mode = "dry", dayOnlyOk = false,
   };
   for (const { name, table } of backups) {
     const { rows } = await backupOf({ name, table }, { what: "cases" });
+    rowsOf.set(table, rows);
     owners.push({ name, found: 0, rows: new Map(rows.filter(({ username }) => username).map(({ caseId, username, brand }) => [caseId, { username, brand }])) });
     log(`Read ${times(rows.length, "row")} of "${name}".`);
   }
@@ -113,11 +119,20 @@ export async function bonusDates({ url, secret, mode = "dry", dayOnlyOk = false,
   const seen = new Set(activated.map(({ caseId }) => caseId)), graceFound = [];
   for (const { name, table } of graceBackups) {
     const { rows, read } = await backupOf({ name, table }, { what: "activated", column: "Created on" }), fresh = rows.filter((row) => isGrace(row) && !cases.has(row.caseId) && !seen.has(row.caseId));
-    for (const row of fresh) { seen.add(row.caseId); activated.push(timed(row, "December", "Created on")); }
-    graceFound.push({ name, found: fresh.length });
+    for (const row of fresh) { seen.add(row.caseId); activated.push({ ...timed(row, "December", "Created on"), backup: true }); }
+    graceFound.push({ name, table, found: fresh.length, ids: fresh.map(({ caseId }) => caseId) });
     log(`Read ${times(read, "row")} of "${name}" for the Grace Period activations.`);
   }
   const graceAll = graceFound.reduce((sum, { found }) => sum + found, 0);
+  // The scan above gives only the activated rows. Found in an older backup, and a newer one has the same row as something else: claimed
+  // since then, or undone. Counted, but shown.
+  const changed = { all: 0, claimed: 0 }, looked = new Set();
+  for (const [i, { name, table }] of graceFound.entries()) { // the newest first: that one says if it was claimed
+    const older = new Set(graceFound.slice(i + 1).flatMap(({ ids }) => ids).filter((id) => !looked.has(id)));
+    if (!older.size) break;
+    const rows = rowsOf.get(table) || (await backupOf({ name, table }, { what: "cases" })).rows;
+    for (const { caseId, claimSecret } of rows) if (older.has(caseId)) { looked.add(caseId); changed.all += 1; if (claimSecret) changed.claimed += 1; }
+  }
 
   // ---- whose claims these are ----
   const players = new Map(), counts = new Map(), noColumn = new Map(), only = { all: 0, december: 0, cased: 0 }, left = { noPlayer: 0, noRow: 0, brand: 0 };
@@ -129,6 +144,7 @@ export async function bonusDates({ url, secret, mode = "dry", dayOnlyOk = false,
     return mine.get(caseId);
   };
   const other = (names) => { for (const name of names) if (!DATED.includes(name)) noColumn.set(name, (noColumn.get(name) || 0) + 1); };
+  const logged = new Set(claims.filter(({ open: list }) => list.length).map(({ caseId }) => caseId)), oldCases = new Set(old.map(({ caseId }) => caseId));
   const open = new Map(); // case -> the bonuses the claim database has as claimed
   for (const { caseId, open: list } of claims) {
     open.set(caseId, new Set(list.flatMap(({ inquiry }) => bonusesIn([inquiry]))));
@@ -160,17 +176,25 @@ export async function bonusDates({ url, secret, mode = "dry", dayOnlyOk = false,
       else if (at) entry(player, caseId).log[bonus] = at;
     }
   }
+  // Every ticked case without an open claim in the claim log, and why it does or does not count as ticked by hand.
+  const ticked = { old: [0, 0], hand: [0, 0], none: [0, 0], unknown: [0, 0] };
   for (const row of cases.values()) {
     if (!row.claimSecret) continue;
     const player = playerOf(row.username, row.brand), byHand = bonusesIn(row.inquiry).filter((bonus) => !open.get(row.caseId)?.has(bonus));
+    if (!logged.has(row.caseId)) {
+      const why = byHand.length ? (player && row.createdAt ? "hand" : "unknown") : oldCases.has(row.caseId) ? "old" : "none";
+      ticked[why][0] += 1; if (row.createdAt >= LOG_SINCE) ticked[why][1] += 1;
+    }
     if (!player || !row.createdAt) continue;
     for (const bonus of byHand) { const mine = entry(player, row.caseId); (mine.hand ||= {})[bonus] = row.createdAt; count(player.group, bonus, "hand"); }
   }
   let notGrace = 0;
-  for (const { caseId, username, brand, inquiry, at } of activated) {
+  const grace = { tables: 0, backups: 0, noPlayer: 0, noPlayerBackups: 0 };
+  for (const { caseId, username, brand, inquiry, at, backup } of activated) {
     const player = playerOf(username, brand);
-    if (!player) continue;
     if (!isGrace({ inquiry })) { notGrace += 1; continue; }
+    if (!player) { grace[backup ? "noPlayerBackups" : "noPlayer"] += 1; continue; }
+    grace[backup ? "backups" : "tables"] += 1;
     count(player.group, GRACE_ACTIVATED, at ? "exact" : "none");
     if (at) entry(player, caseId).act = at;
   }
@@ -213,6 +237,9 @@ export async function bonusDates({ url, secret, mode = "dry", dayOnlyOk = false,
   }
   const sum = (what) => [...counts.values()].reduce((total, one) => total + one[what], 0);
   log(`\nTicked by hand (Claim Secret, but no open claim in the claim database), with the time of the case: ${n(sum("hand"))}`);
+  const why = ([all, since]) => `${n(all)} (${n(since)})`, total = Object.values(ticked).reduce(([a, b], [all, since]) => [a + all, b + since], [0, 0]);
+  log(`Ticked cases of the December table without an open claim in the claim log: ${why(total)}. In brackets: from 05/12/2026`);
+  log(`  in the old claims: ${why(ticked.old)}, ticked by hand: ${why(ticked.hand)}, no bonus with a date column: ${why(ticked.none)}, no player or time: ${why(ticked.unknown)}`);
   log(`Without any date, left out: ${n(sum("none"))}`);
   log(`Old claims with only a day, no time: ${n(only.all)}. They get 00:00${only.cased ? `, but not the ${n(only.cased)} below that get the time of their case` : ""}.`);
   log(`  of these from 01/12/2026 or later: ${n(only.december)}. With the time of their case, on the same day: ${n(only.cased)}. Not known: ${n(only.december - only.cased)}`);
@@ -224,6 +251,8 @@ export async function bonusDates({ url, secret, mode = "dry", dayOnlyOk = false,
   if (notGrace) log(`Cases with the status Activated but not the inquiry Grace Period, left out: ${n(notGrace)}`);
   log(`Grace Period activations that are not in the December table any more: ${n(graceAll)}. Found in`);
   for (const { name, found } of graceFound) log(`  "${name}": ${n(found)}`);
+  log(`  A newer backup has the row, but not as activated any more: ${n(changed.all)} (claimed: ${n(changed.claimed)}, not claimed: ${n(changed.all - changed.claimed)}). They are counted`);
+  log(`Grace Period activations with a player: ${n(grace.tables)} from the tables + ${n(grace.backups)} from the backups = ${n(grace.tables + grace.backups)}. Without a player, or of a brand without a profile table, left out: ${n(grace.noPlayer)} + ${n(grace.noPlayerBackups)}`);
   log("Grace Activated of September and October: left out, these tables do not know the time of a case.");
   if (would) {
     log(`\nPlayers with a date: ${n(all)}. ${n(would.noRow)} of them have no Player Profile row: the app keeps their dates and writes them when the row is there.`);
@@ -237,7 +266,7 @@ export async function bonusDates({ url, secret, mode = "dry", dayOnlyOk = false,
   if (wrong.length) log(`\nSTOP: ${times(wrong.length, "date column")} missing or wrong, see the top. --save does not start.`);
 
   const numbers = [`Old claims with only a day: ${n(only.all)}, from 01/12/2026: ${n(only.december)}, with the time of their case: ${n(only.cased)}`, `Username from a backup: ${owners.map(({ found }) => n(found)).join(" and ")}, still without a player: ${n(left.noPlayer)}`, `Grace Period activations from the backups: ${n(graceAll)}`, `Ticked by hand: ${n(sum("hand"))}`, `Players: ${n(all)}`, `Cells to write: ${would ? n(would.all) : "not counted, the setting is off"}`];
-  const answer = { on, wrong, counts, only, hand: sum("hand"), none: sum("none"), players: all, would, noColumn, left, backups: owners.map(({ found }) => found), graceBackups: graceFound.map(({ found }) => found), stop };
+  const answer = { on, wrong, counts, only, hand: sum("hand"), none: sum("none"), players: all, would, noColumn, left, backups: owners.map(({ found }) => found), graceBackups: graceFound.map(({ found }) => found), changed, grace, ticked, stop };
   if (mode === "dry") {
     if (on) lastCheck.remember(numbers);
     log(`\nDRY RUN: nothing was written.${on ? "" : " Before --save: set PROFILE_BONUS_DATES to \"on\", deploy the profile Worker, and do the dry run again."}`);
@@ -260,6 +289,7 @@ export async function bonusDates({ url, secret, mode = "dry", dayOnlyOk = false,
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const options = process.argv.slice(2), known = ["--dry-run", "--save", "--day-only-ok"];
   if (options.some((option) => !known.includes(option)) || (options.includes("--dry-run") && options.includes("--save"))) { console.error("Use no option (dry run), --save, or --save --day-only-ok."); process.exit(1); }
-  bonusDates({ url: process.env.PROFILE_SERVER_URL, secret: process.env.PROFILE_SECRET, mode: options.includes("--save") ? "save" : "dry", dayOnlyOk: options.includes("--day-only-ok") })
-    .catch((error) => { console.error(`STOPPED: ${error.message}`); process.exitCode = 1; });
+  const out = process.env.BONUS_DATES_OUT, keep = (line) => { if (out) try { appendFileSync(out, `${line}\n`); } catch (_) { /* the window shows it */ } };
+  bonusDates({ log: (line) => { console.log(line); keep(line); }, url: process.env.PROFILE_SERVER_URL, secret: process.env.PROFILE_SECRET, mode: options.includes("--save") ? "save" : "dry", dayOnlyOk: options.includes("--day-only-ok") })
+    .catch((error) => { console.error(`STOPPED: ${error.message}`); keep(`STOPPED: ${error.message}`); process.exitCode = 1; });
 }

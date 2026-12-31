@@ -54,14 +54,14 @@ node "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\bonus-date
 It takes a few minutes, writes nothing, and shows numbers only. At the top it says if the 18 columns are right in both tables, and names each one that is missing or not of the type Date. **Send me the whole output.** Look at the lines
 - "from 01/12/2026 or later": these claims have only a day. They get the time of their case when it is on the same day. When "Not known" is not 0, the script says STOP, and we decide first.
 - "not in the December table any more": for these cases the username and brand come from the two December backup tables. "Still without a player" should be about 2.
-- "Grace Period activations that are not in the December table any more": from five backups of that table, about 656.
+- "Grace Period activations that are not in the December table any more": from five backups of that table, about 656. The line below it says how many of them are something else in a newer backup: claimed since then, or undone. They are counted. When "not claimed" is not 0, we look at that number together first.
 
 **Known and left out:** 299 removed December rows were ticked by hand and are not in the claim database (178 Reload - Ang Pao, 121 Redeem Code, none with an amount, nearly all from 01/12 to 04/12/2026). They get no date. Counted in Lark on 31/12/2026.
 
 Do not delete a December backup table before step 7 is done: the script reads five of them every time.
 
 ## 5. Merge
-Only after your OK. Agents see "New version available" and refresh once. Only the exact time of a Grace activation needs that refresh; claims and undos do not.
+Only after your OK. Agents see "New version available" and refresh once. Claims and undos of claims write their date without that refresh. **Grace Activated needs it:** as long as an agent has not refreshed, an activation of that agent gets no date, and undoing an activation does not take its date away. The daily check does not compare Grace Activated, so it does not show this. That is why step 7 has one more dry run a day later.
 
 ## 6. Setting ON
 I change `PROFILE_BONUS_DATES` to `"on"` in the code and merge that too, so a later deploy does not switch it off again. Then you deploy the profile Worker with the command of step 3.
@@ -76,6 +76,8 @@ This time it also counts the cells to write. When the numbers are right, within 
 node "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\bonus-dates\scripts\bonus-dates.mjs" --save
 ```
 Type YES. **You should see:** "Checked again: every date is in the profile rows." It can be stopped and run again.
+
+**One day later, one more dry run**, when all agents have refreshed. The cells to write for "Grace Activated" are activations of agents who had not refreshed yet. When there are some, run `--save` again.
 
 **Claims of the second site:** `--save` also adds the claims that were made there up to now. Claims made there later come in only when you run `--save` again. It does **not** take back a claim that was undone there after it was added: the date stays, so the bonus looks claimed, not free. The daily check lists such a player. Correct that date by hand in Lark (empty, or the date of the claim before it), and look at it again after a later `--save`, which can write the old date back.
 
@@ -93,3 +95,4 @@ Type YES. **You should see:** "Checked again: every date is in the profile rows.
 - Ticked by hand (Claim Secret, but no Claim button): the time of the save. It takes up to a minute or two, because the app first waits for a line of the claim log.
 - A claim made with the button is taken back only with Undo. Removing the tick by hand does not take it back, as in the claim database.
 - Do not delete old rows of Customer Approaching before step 7 is done.
+- **Grace Activated of old cases:** the tables only know the status of today. A case that was activated and then claimed says "Given", so it gets "Last Grace Period" but no "Grace Activated". From the go-live on, the app keeps both dates.
