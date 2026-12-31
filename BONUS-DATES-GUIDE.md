@@ -52,14 +52,15 @@ $env:PROFILE_SECRET = (New-Object System.Net.NetworkCredential("", (Read-Host "P
 node "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\bonus-dates\scripts\bonus-dates.mjs"
 ```
 It takes a few minutes, writes nothing, and shows numbers only. At the top it says if the 18 columns are right in both tables, and names each one that is missing or not of the type Date. **Send me the whole output.** Look at the lines
-- "from 01/12/2026 or later": these claims have only a day. They get the time of their case when it is on the same day. When "Not known" is not 0, the script says STOP, and we decide first.
+- "from 01/12/2026 or later": these claims have only a day. The day is the day of the shift, and a shift ends at 08:00 the next morning. So they get the time of their case when that is from 00:00 of the day to 07:59 of the next day. When "Not known" is not 0, the script says STOP, and we decide first.
   For each one that is not known, the script shows the bonus, how many days the case is before or after the claim, and if the player has a claim of the same bonus on a later day.
 - "not in the December table any more": for these cases the username and brand come from the two December backup tables. "Still without a player" should be about 2.
-- "open in the claim log, but the row has no tick": when an agent undoes a claim that **another** agent made on the same case, the claim log keeps it open. When its row is in the December table, the script leaves it out, so "Claimed" stays what that table says. When the row is only in a backup, it gets a date, because the copy can be older than the claim.
+- "open in the claim log, but the row has no tick": when an agent undoes a claim that **another** agent made on the same case, the claim log keeps it open. When its row is in the December table, the script leaves it out, so "Claimed" stays what that table says. When the row is only in the backups, the newest backup with that row says it: without the claim it is left out too. Only a claim that is newer than that backup gets a date.
+  "The daily check would list" should be 0. When it is not, tell me the number before `--save`.
 - "open in the claim log, but the row is ticked for another bonus": the same, when another bonus was claimed on the case after that.
 - "Grace Period activations that are not in the December table any more": from five backups of that table, about 656. The line below it says how many of them are something else in a newer backup: claimed since then, or undone. They are counted.
 
-**No `--save` before you have decided** when one of these is not 0: "in a backup" of the two lines above, and "not claimed" of the Grace Period activations. The script counts these and does not stop by itself. The three numbers are shown again before you type YES.
+**No `--save` before you have decided** when one of these is not 0: "claimed after that copy was made", "the daily check would list", and "not claimed" of the Grace Period activations. The script does not stop by itself for these.
 
 **Known and left out:** 299 removed December rows were ticked by hand and are not in the claim database (178 Reload - Ang Pao, 121 Redeem Code, none with an amount, nearly all from 01/12 to 04/12/2026). They get no date. Counted in Lark on 31/12/2026.
 

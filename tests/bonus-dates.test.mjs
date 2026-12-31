@@ -247,8 +247,8 @@ test("the script: the 18 columns are looked at in both tables first, also with t
   w.columns[T.ZYRA] = all; const tc = w.columns[T.TC]; w.columns[T.TC] = tc.slice(0, -1); await assert.rejects(script(w, "save"), /Not all date columns/);
   w.columns[T.TC] = tc; await script(w, "save"); assert.ok(dateWrites(w).length > 0);
 });
-test("the script: a claim whose case is gone from the December table gets its player, and only that, from the two backups", async (t) => {
-  const { w, id, two } = await filledWorld(t), before = (await script(w, "dry")).counts, other = { Username: "player2", Brand: "JOM", Inquiry: ["Birthday"], "Claim Secret": true, "Released amount": 500, Status: "Activated" };
+test("the script: a claim whose case is gone from the December table gets its player from the two backups, and no claim of its own", async (t) => {
+  const { w, id, two } = await filledWorld(t), before = (await script(w, "dry")).counts, other = { Username: "player2", Brand: "JOM", Inquiry: ["Birthday", "19D", "30D"], "Claim Secret": true, "Released amount": 500, Status: "Activated" };
   const gone = (caseId, at, inquiry = "19D") => { w.claimLine(caseId, 18, { program: "riskPlayer", inquiry, at }); return caseId; };
   // In both backups with another player: the first one counts. Only in the second one. Without a username in the first. In none.
   w.row(BACKUP, { ...other, Username: "player1", Brand: "RM" }, { id: gone("recGone00001", AT - 9 * DAY), createdAt: AT - 20 * DAY }); w.row(COPY, other, { id: "recGone00001" });
@@ -304,19 +304,38 @@ test("the script: a backup table that cannot be read, or is empty, stops it", as
   }
   w.onLark = null; const rows = w.tables[COPY]; w.tables[COPY] = new Map(); await assert.rejects(script(w, "dry"), /"The copy" .* is empty/); w.tables[COPY] = rows; w.tables[OLDER].clear(); await assert.rejects(script(w, "dry"), /"Older" .* is empty/); assert.equal(dateWrites(w).length, 0);
 });
-test("the script: a day-only claim of December gets the time of its case, only when that is on the same day", async (t) => {
+test("the script: a day-only claim of December gets the time of its case, only when that is in the same shift", async (t) => {
   const { w, id } = await filledWorld(t), old = (at, made, inquiry) => { const c = w.openCase({ Inquiry: [inquiry], "Claim Secret": true, "Released amount": 40 }, { createdAt: ms(made) }); w.oldClaim(40, { case_id: c, inquiry, at: ms(at), source: "December" }); return c; };
   old("2026-12-02T00:00:00", "2026-12-02T00:05:00", "19D"); old("2026-12-03T00:00:00", "2026-12-03T23:59:00", "Birthday");
-  const dry = await script(w, "dry"); assert.deepEqual([dry.only, dry.stop, dry.hand], [{ all: 3, december: 2, cased: 2 }, false, 1]); assert.match(w.said.join("\n"), /from 01\/12\/2026 or later: 2\. With the time of their case, on the same day: 2\. Not known: 0/);
+  const dry = await script(w, "dry"); assert.deepEqual([dry.only, dry.stop, dry.hand], [{ all: 3, december: 2, cased: 2 }, false, 1]); assert.match(w.said.join("\n"), /from 01\/12\/2026 or later: 2\. With the time of their case, in the same shift: 2\. Not known: 0/);
   await script(w, "save"); await w.pass(5 * MIN); const right = { ...RIGHT, "Last 19D": ms("2026-12-02T00:05:00"), "Last Birthday": ms("2026-12-03T23:59:00") }; assert.deepEqual(dates(w, id), right);
   assert.equal((await script(w, "dry")).would.all, 0); const last = await day(w); assert.deepEqual([last.differ, last.hand, (await listed(w)).length], [0, 3, 0], "not listed every day because the claim database has 00:00");
-  // The case of the day before, or of the day after: not guessed.
-  old("2026-12-05T00:00:00", "2026-12-04T23:59:00", "24D"); old("2026-12-05T00:00:00", "2026-12-06T00:00:00", "30D");
+  // The case of a moment before the day, or of the next day at 08:00, when the next shift starts: not guessed.
+  old("2026-12-05T00:00:00", "2026-12-04T23:59:00", "24D"); old("2026-12-05T00:00:00", "2026-12-06T08:00:00", "30D");
   const again = await script(w, "dry"); assert.deepEqual([again.only, again.stop], [{ all: 5, december: 4, cased: 2 }, true]); assert.match(w.said.join("\n"), /Not known: 2\n    24D: the case is 1 day before the claim, no claim of the same bonus on a later day\n    30D: the case is 1 day after the claim, no claim [\s\S]*STOP: 2 old claims from 01\/12\/2026/);
   // The case is gone, and there is a claim of the same bonus: on the same day it can still be the last one, on a later day it cannot.
   w.oldClaim(40, { case_id: "recGone00031", username: "player1", brand: "RM", inquiry: "24D", at: ms("2026-12-04T00:00:00"), source: "December" }); w.claimLine(w.openCase({ Inquiry: ["30D"], "Claim Secret": true }), 18, { program: "riskPlayer", inquiry: "30D", at: ms("2026-12-05T18:00:00") });
   assert.deepEqual((await script(w, "dry")).unknownDays.map(({ bonus, days, later }) => [bonus, days, later]).sort(), [["24D", null, true], ["24D", -1, false], ["30D", 1, false]]); assert.match(w.said.join("\n"), /24D: the case is not in the December table, the player has a claim of the same bonus on a later day/);
   const writes = dateWrites(w).length; await assert.rejects(script(w, "save"), /only a day/); assert.equal(dateWrites(w).length, writes);
+});
+test("the script: a claim in the night has the day of the shift: it gets the time of its case, up to 07:59 of the next day", async (t) => {
+  const { w, id } = await filledWorld(t), old = (at, made, inquiry) => w.oldClaim(40, { case_id: w.openCase({ Inquiry: [inquiry], "Claim Secret": true, "Released amount": 40 }, { createdAt: ms(made) }), inquiry, at: ms(at), source: "December" });
+  old("2026-12-02T00:00:00", "2026-12-03T07:59:59", "19D"); old("2026-12-03T00:00:00", "2026-12-03T00:00:00", "Birthday"); old("2026-11-30T00:00:00", "2026-12-01T03:00:00", "24D"); // the last shift of November too
+  const dry = await script(w, "dry"); assert.deepEqual([dry.only, dry.stop, dry.unknownDays], [{ all: 4, december: 3, cased: 3 }, false, []]);
+  await script(w, "save"); await w.pass(5 * MIN); assert.deepEqual(dates(w, id), { ...RIGHT, "Last 19D": ms("2026-12-03T07:59:59"), "Last Birthday": ms("2026-12-03T00:00:00"), "Last 24D": ms("2026-12-01T03:00:00") });
+  assert.deepEqual([(await day(w)).differ, (await listed(w)).length], [0, 0]);
+});
+test("the script: a claim that was left out because of a backup is listed by the daily check only when the script says so", async (t) => {
+  for (const newer of [false, true]) {
+    const { w, id } = await filledWorld(t), line = (caseId, inquiry, at, program) => w.claimLine(caseId, 18, { program, inquiry, at });
+    // Two bonuses open on one case, and the row has one. And a case where the row has nothing: the app never hears of that one.
+    w.row(COPY, { Username: "player1", Brand: "RM", Inquiry: ["24D"], "Claim Secret": true }, { id: "recGone00021" }); line("recGone00021", "24D", AT - 9 * HOUR, "riskPlayer"); line("recGone00021", "30D", AT - 9 * HOUR, "other");
+    w.row(COPY, { Username: "player1", Brand: "RM", Inquiry: [], "Claim Secret": false }, { id: "recGone00022" }); line("recGone00022", "19D", AT - 9 * HOUR, "riskPlayer");
+    if (newer) line(w.openCase({ Inquiry: ["30D"], "Claim Secret": true }), "30D", AT - 8 * HOUR, "riskPlayer");
+    const { newest } = await script(w, "dry"); assert.deepEqual(newest, { ticked: 0, later: 0, not: 2, listed: newer ? 0 : 1 }); assert.match(w.said.join("\n"), newer ? /would list: 0\n/ : /would list: 1\n/);
+    await script(w, "save"); await w.pass(5 * MIN); assert.deepEqual([dates(w, id)["Last 24D"], dates(w, id)["Last 30D"], dates(w, id)["Last 19D"]], [AT - 9 * HOUR, newer ? AT - 8 * HOUR : undefined, undefined]);
+    assert.equal((await day(w)).differ, newer ? 0 : 1);
+  }
 });
 test("the script: a claim that another agent undid stays open in the claim log: shown when the row is not ticked", async (t) => {
   const { w, id } = await filledWorld(t), line = (caseId, at, over = {}) => { w.claimLine(caseId, 18, { program: "riskPlayer", inquiry: "19D", at, ...over }); return caseId; };
@@ -331,18 +350,20 @@ test("the script: a claim that another agent undid stays open in the claim log: 
   line(w.openCase({ Inquiry: ["Moon Bonus"] }), AT - 6 * HOUR, { inquiry: "Moon Bonus" }); // gets no date
   w.row(COPY, { Username: "player1", Brand: "RM", "Claim Secret": false }, { id: line("recGone00011", AT - 7 * HOUR) }); w.row(COPY, { Username: "player1", Brand: "RM", Inquiry: ["19D"], "Claim Secret": true }, { id: line("recGone00012", AT - 8 * HOUR) });
   line("recGone00013", AT - 9 * HOUR); w.claimLine("recGone00013", -18, { program: "undo:riskPlayer", inquiry: "19D", at: AT - 8 * HOUR }); // undone, and without a row
-  // What the newest backup says about the two that are only in a backup: one is ticked there, the other claim is later than that copy.
+  // What the newest backup says about the two that are only in a backup: one is ticked there, the other claim is as new as the newest row of that copy.
   w.row(NEWEST, { Username: "player1", Brand: "RM", Inquiry: ["19D"], "Claim Secret": true }, { id: "recGone00014" }); w.row(OLDER, { Username: "player1", Brand: "RM", Inquiry: ["19D"] }, { id: "recGone00014" });
-  w.row(OLDER, { Username: "player1", Brand: "RM", Inquiry: ["19D"] }, { id: "recGone00011", createdAt: AT - 8 * HOUR });
-  const dry = await script(w, "dry"), said = w.said.join("\n"); assert.deepEqual(dry.newest, { ticked: 1, later: 1, not: 0, nowhere: 0 }); assert.match(said, /ticked for this bonus 1, not ticked but the claim is later than the copy 1, not ticked and the claim is earlier 0, not found 0\n/);
-  w.tables[OLDER].get("recGone00011").created_time = AT - 6 * HOUR; w.tables[NEWEST].get("recGone00014").fields.Inquiry = ["24D"]; assert.deepEqual((await script(w, "dry")).newest, { ticked: 0, later: 0, not: 2, nowhere: 0 });
-  w.tables[OLDER].delete("recGone00011"); assert.deepEqual((await script(w, "dry")).newest, { ticked: 0, later: 0, not: 1, nowhere: 1 });
+  w.row(OLDER, { Username: "player1", Brand: "RM", Inquiry: ["19D"] }, { id: "recGone00011", createdAt: AT - 9 * HOUR });
+  const olderIs = (at) => { for (const row of w.tables[OLDER].values()) if (row.record_id !== "recGone00011") row.created_time = at; }; olderIs(AT - 7 * HOUR);
+  const dry = await script(w, "dry"), said = w.said.join("\n"); assert.deepEqual(dry.newest, { ticked: 1, later: 1, not: 0, listed: 0 }); assert.match(said, /: 0 without the claim, left out; 1 with the claim, counted; 1 claimed after that copy was made, counted\n  of those left out, the daily check would list: 0\n/);
   assert.deepEqual([dry.unticked, dry.otherBonus, dry.undoneGone, dry.left.noRow], [{ december: 1, backup: 1 }, { december: 1, backup: 1 }, 1, 3]);
   assert.match(said, /LOOK: claims that are open in the claim log, but the row has no tick at Claim Secret: 1 in the December table, 1 in a backup\nLOOK: claims that are open in the claim log, but the row is ticked for another bonus: 1 in the December table, 1 in a backup\n[\s\S]*every claim undone that are not in the December table any more: 1\n/);
-  await script(w, "save", { question: async () => "no" }).catch(() => {}); assert.match(w.said.join("\n"), /not ticked in the row: 2, ticked for another bonus: 2\n.*not claimed: 0\n/, "shown again before YES");
-  assert.ok(id && dry.counts.get("ZYRA|19D").exact === 5, "left out when the December row does not have it, counted when only a backup says so");
+  await script(w, "save", { question: async () => "no" }).catch(() => {}); assert.match(w.said.join("\n"), /not ticked in the row: 2, ticked for another bonus: 2, of these left out: 2\n.*not claimed: 0\n/, "shown again before YES");
+  assert.equal(dry.counts.get("ZYRA|19D").exact, 5, "left out when the December row does not have it");
   // --save writes no date for them, and one that is saved in its row later comes in with the next --save.
   await script(w, "save"); await w.pass(5 * MIN); assert.equal(dates(w, id)["Last 19D"], AT - 7 * HOUR);
+  // That copy has a row that is newer than the claim, and the other backup is not ticked for this bonus either: both left out. Not in the older one: the next backup says.
+  olderIs(AT - 7 * HOUR + 1); w.tables[NEWEST].get("recGone00014").fields.Inquiry = ["24D"]; const without = await script(w, "dry"); assert.deepEqual([without.newest, without.counts.get("ZYRA|19D").exact], [{ ticked: 0, later: 0, not: 2, listed: 0 }, 3]);
+  olderIs(AT - 7 * HOUR); w.tables[OLDER].delete("recGone00011"); assert.deepEqual((await script(w, "dry")).newest, { ticked: 0, later: 0, not: 2, listed: 0 });
   Object.assign(w.tables[T.ca].get(next).fields, { Inquiry: ["19D", "24D"] }); await script(w, "dry"); await script(w, "save"); await w.pass(5 * MIN); assert.equal(dates(w, id)["Last 19D"], AT - 5 * HOUR);
 });
 test("the script: says why a ticked case without a line in the claim log is or is not ticked by hand", async (t) => {

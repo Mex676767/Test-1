@@ -9,15 +9,15 @@
 // Where the dates come from:
 //   claims              the claim database: the open claims of the claim log (exact time) and the old claims (July to December). A
 //                       claim that was undone is left out. An old claim with only a day gets 00:00, one without a date is left out.
-//                       An old claim of December with only a day gets the time of its case, when that is on the same day; when it
-//                       is not, --save stops.
+//                       An old claim of December with only a day gets the time of its case, when that is from 00:00 of that day to
+//                       08:00 of the next one: the day is the day of the shift, and a shift ends at 08:00. When it is not, --save stops.
 //                       A case of the claim log whose row is no longer in the December table: the username and brand (nothing
 //                       else) come from the two backups of that table. The December table always goes first.
 //                       The claim log takes a claim back only when the same agent undoes it. So a claim that is open there, while
 //                       its row has no tick at Claim Secret, or a tick for another bonus, can be an undo of another agent. Its row in the December table is there:
 //                       left out, so "Claimed" stays what that table says. A claim that the row does not have yet comes by itself (the
-//                       app tells the profile Worker), or with a later --save. Its row is only in a backup: counted, and shown, because
-//                       the copy can be older than the claim.
+//                       app tells the profile Worker), or with a later --save. Its row is only in the backups: the newest one that has it
+//                       says. Left out too, but not when the claim is newer than that copy: then it is counted, and shown.
 //   ticked by hand      cases of the December table with a bonus and a tick at Claim Secret, but no open claim in the claim
 //                       database: the time of the case.
 //   Grace Activated     cases with the status "Activated": the time of the case. Not from September and October, where the tables
@@ -46,10 +46,12 @@ const BACKUPS = [{ name: "December - Customer approaching backup", table: "tblgf
 // the created time of such a row is only when the copy was made.
 const GRACE_BACKUPS = [{ name: "Backup 28Dec 11PM", table: "tblEOpvf0sBu6tWu" }, { name: "Copy", table: "tblgN0xcmqFMPGXA" }, { name: "Backup -26Dec", table: "tblkJn8WvsOzS8YI" }, { name: "Back up 2", table: "tblLagst7OQ34e25" }, { name: "backup", table: "tblgf4fwa5s8bwju" }];
 const LOG_SINCE = Date.parse("2026-12-05T00:00:00+08:00"); // the days the owner counted: ticks without a line in the claim log
+const SHIFT_MS = 32 * 3_600_000; // from 00:00 of the day of a shift to its end, 08:00 of the next day (Created Date is that day)
 const dayOf = (at) => Math.floor((at + 8 * 3_600_000) / 86_400_000); // in Malaysia
 const TABLES = { TC: "Player Profile - TC", ZYRA: "Player Profile - ZYRA" };
 const PLAYERS = 50, CASES = 500;
 const n = (value) => Number(value || 0).toLocaleString("en-US");
+const hasSome = ({ log, hand, act }) => Object.keys(log).length || hand || act; // a case with something to save
 const times = (count, one, more = `${one}s`) => `${n(count)} ${count === 1 ? one : more}`;
 
 export async function bonusDates({ url, secret, mode = "dry", dayOnlyOk = false, months = MONTHS, backups = BACKUPS, graceBackups = GRACE_BACKUPS, fetcher = fetch, pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = console.log, dryRuns, question, now }) {
@@ -142,7 +144,7 @@ export async function bonusDates({ url, secret, mode = "dry", dayOnlyOk = false,
   // ---- whose claims these are ----
   const players = new Map(), counts = new Map(), noColumn = new Map(), only = { all: 0, december: 0, cased: 0 }, left = { noPlayer: 0, noRow: 0, brand: 0 }, unticked = { december: 0, backup: 0 }, otherBonus = { december: 0, backup: 0 };
   let undoneGone = 0;
-  const unsureDays = [], doubts = new Map(); // old claims of December without a time; claims that the row in the backup does not have
+  const unsureDays = [], doubts = new Map(); // old claims of December without a time; case -> its claims that the row in the backup does not have
   const count = (group, bonus, what) => { const id = `${group}|${bonus}`, one = counts.get(id) || { exact: 0, day: 0, none: 0, hand: 0 }; one[what] += 1; counts.set(id, one); };
   const entry = (player, caseId) => {
     if (!players.has(player.key)) players.set(player.key, { player, cases: new Map() });
@@ -165,11 +167,28 @@ export async function bonusDates({ url, secret, mode = "dry", dayOnlyOk = false,
       if (!bonus) { other([inquiry || "(no inquiry)"]); continue; }
       const where = cases.has(caseId) ? "december" : "backup", off = !row.claimSecret ? unticked : !bonusesIn(row.inquiry).includes(bonus) ? otherBonus : null;
       if (off) off[where] += 1;
-      if (off && where === "december") continue;
-      if (off) doubts.set(caseId, [...(doubts.get(caseId) || []), { bonus, at }]);
+      if (off && where === "backup") doubts.set(caseId, [...(doubts.get(caseId) || []), { player, bonus, at }]);
+      if (off) continue;
       const mine = entry(player, caseId);
       mine.log[bonus] = Math.max(mine.log[bonus] || 0, at);
       count(player.group, bonus, "exact");
+    }
+  }
+  // The claims that the row in the backup does not have: the newest backup with that row says.
+  const newest = { ticked: 0, later: 0, not: 0, listed: 0 }, leftOut = [];
+  for (const one of new Map([...graceBackups, ...backups].map((backup) => [backup.table, backup])).values()) {
+    if (!doubts.size) break;
+    const rows = await copyRows(one), copied = rows.reduce((last, { createdAt }) => Math.max(last, createdAt), 0); // its newest row
+    for (const { caseId, claimSecret, inquiry } of rows) {
+      for (const { player, bonus, at } of doubts.get(caseId) || []) {
+        const says = claimSecret && bonusesIn(inquiry).includes(bonus) ? "ticked" : at >= copied ? "later" : "not";
+        newest[says] += 1;
+        if (says === "not") { leftOut.push({ player, caseId, bonus, at }); continue; }
+        const mine = entry(player, caseId);
+        mine.log[bonus] = Math.max(mine.log[bonus] || 0, at);
+        count(player.group, bonus, "exact");
+      }
+      doubts.delete(caseId);
     }
   }
   for (const { caseId, username, brand, inquiry, at } of old) {
@@ -177,9 +196,9 @@ export async function bonusDates({ url, secret, mode = "dry", dayOnlyOk = false,
     open.set(caseId, new Set([...(open.get(caseId) || []), ...bonuses]));
     if (!player) { if (username) left.brand += 1; else left.noPlayer += 1; continue; }
     other(bonuses.length ? [] : names.length ? names : ["(no inquiry)"]);
-    // A day of December without a time: the case of the same day says when. Another day, or no case: not guessed.
+    // A day of December without a time: the case of that shift says when, also when the day is 30/11. Another time, or no case: not guessed.
     let made = 0;
-    if (bonuses.length && dayOnly(at)) { only.all += 1; if (at >= DECEMBER) { only.december += 1; const time = cases.get(caseId)?.createdAt; if (time && dayOf(time) === dayOf(at)) { made = time; only.cased += 1; } else unsureDays.push({ key: player.key, bonuses, day: dayOf(at), days: time ? dayOf(time) - dayOf(at) : null }); } }
+    if (bonuses.length && dayOnly(at)) { only.all += 1; const time = cases.get(caseId)?.createdAt, fits = time >= at && time < at + SHIFT_MS; if (fits || at >= DECEMBER) { only.december += 1; if (fits) { made = time; only.cased += 1; } else unsureDays.push({ key: player.key, bonuses, day: dayOf(at), days: time ? dayOf(time) - dayOf(at) : null }); } }
     for (const bonus of bonuses) {
       count(player.group, bonus, !at ? "none" : dayOnly(at) ? "day" : "exact");
       // The time of a case goes in like one that was ticked by hand: the claim database has 00:00, and the daily check would list it.
@@ -187,16 +206,6 @@ export async function bonusDates({ url, secret, mode = "dry", dayOnlyOk = false,
       else if (at) entry(player, caseId).log[bonus] = at;
     }
   }
-  // The claims that the row in the backup does not have: what the newest backup with that row says. Only for the numbers.
-  const newest = { ticked: 0, later: 0, not: 0, nowhere: 0 };
-  for (const one of graceBackups) {
-    if (!doubts.size) break;
-    for (const { caseId, claimSecret, inquiry, createdAt } of await copyRows(one)) {
-      for (const { bonus, at } of doubts.get(caseId) || []) newest[claimSecret && bonusesIn(inquiry).includes(bonus) ? "ticked" : at > createdAt ? "later" : "not"] += 1; // createdAt: when the copy was made
-      doubts.delete(caseId);
-    }
-  }
-  newest.nowhere = [...doubts.values()].flat().length;
   // Every ticked case without an open claim in the claim log, and why it does or does not count as ticked by hand.
   const ticked = { old: [0, 0], hand: [0, 0], none: [0, 0], unknown: [0, 0] };
   for (const row of cases.values()) {
@@ -224,10 +233,14 @@ export async function bonusDates({ url, secret, mode = "dry", dayOnlyOk = false,
   const unknownDays = unsureDays.flatMap(({ key, bonuses, day, days }) => bonuses.map((bonus) => ({ bonus, days,
     later: [...players.get(key).cases.values()].some(({ log: mine, hand }) => [mine[bonus], hand?.[bonus]].some((at) => at && dayOf(at) > day)) })));
 
+  // A claim that was left out because of a backup: the daily check has no row to look at. It knows whose case it is only when something
+  // else of that case is saved, and lists the player only when no other claim of the bonus is as new.
+  newest.listed = leftOut.filter(({ player, caseId, bonus, at }) => { const mine = players.get(player.key)?.cases; return mine?.has(caseId) && hasSome(mine.get(caseId)) && ![...mine.values()].some(({ log: list, hand }) => (list[bonus] || 0) >= at || (hand?.[bonus] || 0) >= at); }).length;
+
   // ---- what the profile Worker would do, or does ----
   const groups = [];
   for (const { player, cases: mine } of players.values()) {
-    const one = { player: { username: player.username, brand: player.brand }, cases: [...mine.values()].filter((item) => Object.keys(item.log).length || item.hand || item.act) }, last = groups.at(-1);
+    const one = { player: { username: player.username, brand: player.brand }, cases: [...mine.values()].filter(hasSome) }, last = groups.at(-1);
     if (!one.cases.length) continue;
     if (last && last.length < PLAYERS && last.reduce((sum, { cases: list }) => sum + list.length, 0) + one.cases.length <= CASES) last.push(one); else groups.push([one]);
   }
@@ -267,13 +280,13 @@ export async function bonusDates({ url, secret, mode = "dry", dayOnlyOk = false,
   log(`  in the old claims: ${why(ticked.old)}, ticked by hand: ${why(ticked.hand)}, no bonus with a date column: ${why(ticked.none)}, no player or time: ${why(ticked.unknown)}`);
   log(`Without any date, left out: ${n(sum("none"))}`);
   log(`Old claims with only a day, no time: ${n(only.all)}. They get 00:00${only.cased ? `, but not the ${n(only.cased)} below that get the time of their case` : ""}.`);
-  log(`  of these from 01/12/2026 or later: ${n(only.december)}. With the time of their case, on the same day: ${n(only.cased)}. Not known: ${n(only.december - only.cased)}`);
+  log(`  of these from 01/12/2026 or later: ${n(only.december)}. With the time of their case, in the same shift: ${n(only.cased)}. Not known: ${n(only.december - only.cased)}`);
   for (const { bonus, days, later } of unknownDays) log(`    ${bonus}: ${days === null ? "the case is not in the December table" : `the case is ${times(Math.abs(days), "day")} ${days < 0 ? "before" : "after"} the claim`}, ${later ? "the player has a" : "no"} claim of the same bonus on a later day`);
   if (noColumn.size) log(`Claims of something without a date column, left out: ${[...noColumn].sort((a, b) => b[1] - a[1]).map(([name, amount]) => `${name} ${n(amount)}`).join(", ")}`);
   log(`${unticked.december + unticked.backup ? "LOOK: claims" : "Claims"} that are open in the claim log, but the row has no tick at Claim Secret: ${n(unticked.december)} in the December table, ${n(unticked.backup)} in a backup`);
   log(`${otherBonus.december + otherBonus.backup ? "LOOK: claims" : "Claims"} that are open in the claim log, but the row is ticked for another bonus: ${n(otherBonus.december)} in the December table, ${n(otherBonus.backup)} in a backup`);
-  log("  (both: undone by another agent, changed by hand, or not saved in the row). Those in the December table are left out, those in a backup are counted and get a date");
-  if (unticked.backup + otherBonus.backup) log(`  those in a backup, in the newest backup that has the row: ticked for this bonus ${n(newest.ticked)}, not ticked but the claim is later than the copy ${n(newest.later)}, not ticked and the claim is earlier ${n(newest.not)}, not found ${n(newest.nowhere)}`);
+  log("  (both: undone by another agent, changed by hand, or not saved in the row). Those in the December table are left out");
+  if (unticked.backup + otherBonus.backup) log(`  those in a backup, in the newest backup that has the row: ${n(newest.not)} without the claim, left out; ${n(newest.ticked)} with the claim, counted; ${n(newest.later)} claimed after that copy was made, counted\n  of those left out, the daily check would list: ${n(newest.listed)}`);
   log(`Cases of the claim log with every claim undone that are not in the December table any more: ${n(undoneGone)}`);
   log(`Cases of the claim log that are not in the December table any more: ${n(left.noRow)}. Username and brand found in`);
   for (const { name, found } of owners) log(`  "${name}": ${n(found)}`);
@@ -292,11 +305,11 @@ export async function bonusDates({ url, secret, mode = "dry", dayOnlyOk = false,
     log(`Cells to write: ${n(would.all)}`);
   } else log(`\nPlayers with a date: ${n(all)}. PROFILE_BONUS_DATES is off, so the cells to write are not counted yet.`);
   const unsure = only.december - only.cased, stop = unsure > 0 && !dayOnlyOk;
-  if (stop) log(`\nSTOP: ${times(unsure, "old claim")} from 01/12/2026 or later with only a day, and no case on that same day. 00:00 can be earlier than the batch of that day. --save does not start: send these numbers to Claude first.`);
+  if (stop) log(`\nSTOP: ${times(unsure, "old claim")} from 01/12/2026 or later with only a day, and no case in that same shift. 00:00 can be earlier than the batch of that day. --save does not start: send these numbers to Claude first.`);
 
   if (wrong.length) log(`\nSTOP: ${times(wrong.length, "date column")} missing or wrong, see the top. --save does not start.`);
 
-  const numbers = [`Old claims with only a day: ${n(only.all)}, from 01/12/2026: ${n(only.december)}, with the time of their case: ${n(only.cased)}`, `Username from a backup: ${owners.map(({ found }) => n(found)).join(" and ")}, still without a player: ${n(left.noPlayer)}`, `Grace Period activations from the backups: ${n(graceAll)}`, `Ticked by hand: ${n(sum("hand"))}`, `Open in the claim log, but not ticked in the row: ${n(unticked.december + unticked.backup)}, ticked for another bonus: ${n(otherBonus.december + otherBonus.backup)}`, `Grace Period activations that a newer backup does not have any more, not claimed: ${n(changed.all - changed.claimed)}`, `Players: ${n(all)}`, `Cells to write: ${would ? n(would.all) : "not counted, the setting is off"}`];
+  const numbers = [`Old claims with only a day: ${n(only.all)}, from 01/12/2026: ${n(only.december)}, with the time of their case: ${n(only.cased)}`, `Username from a backup: ${owners.map(({ found }) => n(found)).join(" and ")}, still without a player: ${n(left.noPlayer)}`, `Grace Period activations from the backups: ${n(graceAll)}`, `Ticked by hand: ${n(sum("hand"))}`, `Open in the claim log, but not ticked in the row: ${n(unticked.december + unticked.backup)}, ticked for another bonus: ${n(otherBonus.december + otherBonus.backup)}, of these left out: ${n(unticked.december + otherBonus.december + newest.not)}`, `Grace Period activations that a newer backup does not have any more, not claimed: ${n(changed.all - changed.claimed)}`, `Players: ${n(all)}`, `Cells to write: ${would ? n(would.all) : "not counted, the setting is off"}`];
   const answer = { on, wrong, counts, only, hand: sum("hand"), none: sum("none"), players: all, would, noColumn, left, backups: owners.map(({ found }) => found), graceBackups: graceFound.map(({ found }) => found), changed, grace, ticked, unticked, otherBonus, newest, unknownDays, undoneGone, stop };
   if (mode === "dry") {
     if (on) lastCheck.remember(numbers);
