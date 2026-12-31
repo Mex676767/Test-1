@@ -51,7 +51,9 @@ $env:PROFILE_SECRET = (New-Object System.Net.NetworkCredential("", (Read-Host "P
 ```powershell
 node "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\bonus-dates\scripts\bonus-dates.mjs"
 ```
-It takes a few minutes, writes nothing, and shows numbers only. At the top it says if the 18 columns are right in both tables, and names each one that is missing or not of the type Date. **Send me the whole output.** Look at the line "from 01/12/2026 or later": if it is not 0, the script says STOP, and we decide first.
+It takes a few minutes, writes nothing, and shows numbers only. At the top it says if the 18 columns are right in both tables, and names each one that is missing or not of the type Date. **Send me the whole output.** Look at the lines
+- "from 01/12/2026 or later": these claims have only a day. They get the time of their case when it is on the same day. When "Not known" is not 0, the script says STOP, and we decide first.
+- "not in the December table any more": for these cases the username and brand come from the two December backup tables. "Still without a player" should be about 2.
 
 ## 5. Merge
 Only after your OK. Agents see "New version available" and refresh once. Only the exact time of a Grace activation needs that refresh; claims and undos do not.

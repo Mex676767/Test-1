@@ -206,9 +206,11 @@ test("the profile server is away: the claim is saved, the dates wait on the site
 // ---- the script ----
 const memory = () => { const kept = {}; return { read: (part) => kept[part] || null, write: (part, value) => { kept[part] = structuredClone(value); } }; };
 const JULY = "tblJuly00001";
-const script = async (w, mode, over = {}) => { w.said = []; w.dryRuns ||= memory(); return bonusDates({ url: "https://profile.test", secret: SECRET, mode, months: [{ name: "July", table: JULY, column: "Created on" }, { name: "December", table: T.ca, column: "" }], pause: (time) => w.pass(time), log: (line) => w.said.push(String(line)), dryRuns: w.dryRuns, question: async () => "YES", ...over }); };
+const BACKUP = "tblBackup0001", COPY = "tblBackup0002";
+const script = async (w, mode, over = {}) => { w.said = []; w.dryRuns ||= memory(); return bonusDates({ url: "https://profile.test", secret: SECRET, mode, months: [{ name: "July", table: JULY, column: "Created on" }, { name: "December", table: T.ca, column: "" }], backups: [{ name: "The backup", table: BACKUP }, { name: "The copy", table: COPY }], pause: (time) => w.pass(time), log: (line) => w.said.push(String(line)), dryRuns: w.dryRuns, question: async () => "YES", ...over }); };
 const filledWorld = async (t) => {
   const w = await start(t, { inquiries: true }); w.tables[JULY] = new Map();
+  for (const table of [BACKUP, COPY]) w.row(table, { Username: "player1", Brand: "RM", Inquiry: ["24D"], "Claim Secret": true, "Released amount": 99, Status: "Activated" }); // a row nobody asks for
   for (const table of [T.TC, T.ZYRA]) w.columns[table] = [{ field_name: "Username", type: 1 }, ...DATE_COLUMNS.map((name) => ({ field_name: name, type: 5 }))];
   const id = w.player(), two = w.player({ fields: { Username: "player2", Brand: "JOM" }, table: T.TC });
   w.logged = w.openCase({ Inquiry: ["7D"], "Claim Secret": true, "Released amount": 18 }); w.claimLine(w.logged, 18, { program: "riskPlayer", inquiry: "7D", at: AT - 3 * HOUR });
@@ -243,6 +245,49 @@ test("the script: the 18 columns are looked at in both tables first, also with t
   w.datesOn(true); await script(w, "dry"); let asked = 0; await assert.rejects(script(w, "save", { question: async () => { asked += 1; return "YES"; } }), /Not all date columns are right\. Nothing was written/); assert.deepEqual([asked, dateWrites(w).length], [0, 0]);
   w.columns[T.ZYRA] = all; const tc = w.columns[T.TC]; w.columns[T.TC] = tc.slice(0, -1); await assert.rejects(script(w, "save"), /Not all date columns/);
   w.columns[T.TC] = tc; await script(w, "save"); assert.ok(dateWrites(w).length > 0);
+});
+test("the script: a claim whose case is gone from the December table gets its player, and only that, from the two backups", async (t) => {
+  const { w, id, two } = await filledWorld(t), before = (await script(w, "dry")).counts, other = { Username: "player2", Brand: "JOM", Inquiry: ["Birthday"], "Claim Secret": true, "Released amount": 500, Status: "Activated" };
+  const gone = (caseId, at, inquiry = "19D") => { w.claimLine(caseId, 18, { program: "riskPlayer", inquiry, at }); return caseId; };
+  // In both backups with another player: the first one counts. Only in the second one. Without a username in the first. In none.
+  w.row(BACKUP, { ...other, Username: "player1", Brand: "RM" }, { id: gone("recGone00001", AT - 9 * DAY), createdAt: AT - 20 * DAY }); w.row(COPY, other, { id: "recGone00001" });
+  w.row(COPY, other, { id: gone("recGone00002", AT - 8 * DAY) });
+  w.row(BACKUP, { ...other, Username: "" }, { id: gone("recGone00003", AT - 7 * DAY, "30D") }); w.row(COPY, other, { id: "recGone00003" });
+  gone("recGone00004", AT - 6 * DAY);
+  // Still in the December table: the backup is not asked, also when it says another player.
+  const here = w.openCase({ Inquiry: ["24D"], "Claim Secret": true }); gone(here, AT - 5 * DAY, "24D"); w.row(BACKUP, other, { id: here });
+  // Undone: nobody has to be found.
+  gone("recGone00005", AT - 5 * DAY); w.claimLine("recGone00005", -18, { program: "undo:riskPlayer", inquiry: "19D", at: AT - 4 * DAY });
+  const dry = await script(w, "dry"), said = w.said.join("\n");
+  assert.deepEqual([dry.backups, dry.left], [[1, 2], { noPlayer: 1, noRow: 4, brand: 0 }]);
+  assert.match(said, /not in the December table any more: 4\. .*\n  "The backup": 1\n  "The copy": 2\nLOOK: claims still without a player, left out: 1/); assert.ok(!/player1|player2|recGone/.test(said));
+  const got = (key) => dry.counts.get(key)?.exact;
+  assert.deepEqual([got("ZYRA|19D"), got("TC|19D"), got("TC|30D"), got("ZYRA|24D")], [1, 1, 1, 1]);
+  for (const key of ["TC|Birthday", "ZYRA|Birthday", "TC|24D"]) assert.equal(dry.counts.get(key), undefined, "no tick, amount or status of a backup row");
+  assert.deepEqual([dry.counts.get("TC|Grace Activated"), dry.counts.get("ZYRA|Grace Activated"), dry.hand], [before.get("TC|Grace Activated"), before.get("ZYRA|Grace Activated"), 1]);
+  await script(w, "save"); await w.pass(5 * MIN);
+  assert.deepEqual([dates(w, id)["Last 19D"], dates(w, id)["Last 24D"], dates(w, two, T.TC)["Last 19D"], dates(w, two, T.TC)["Last 30D"]], [AT - 9 * DAY, AT - 5 * DAY, AT - 8 * DAY, AT - 7 * DAY], "the time of the claim log");
+  assert.deepEqual([(await day(w)).differ, (await listed(w)).length], [0, 0], "the daily check knows whose they are");
+  assert.ok(!w.writes().some((call) => [BACKUP, COPY].includes(call.table)));
+});
+test("the script: a backup table that cannot be read, or is empty, stops it", async (t) => {
+  const { w } = await filledWorld(t); await script(w, "dry");
+  for (const [table, name] of [[BACKUP, "The backup"], [COPY, "The copy"]]) {
+    w.onLark = (call) => (call.table === table ? new Response(JSON.stringify({ code: 1254041, msg: "TableIdNotFound" }), { headers: { "content-type": "application/json" } }) : null);
+    for (const mode of ["dry", "save"]) await assert.rejects(script(w, mode), new RegExp(`The backup table "${name}" .* could not be read: .*Nothing was written`));
+  }
+  w.onLark = null; w.tables[COPY].clear(); await assert.rejects(script(w, "dry"), /"The copy" .* is empty/); assert.equal(dateWrites(w).length, 0);
+});
+test("the script: a day-only claim of December gets the time of its case, only when that is on the same day", async (t) => {
+  const { w, id } = await filledWorld(t), old = (at, made, inquiry) => { const c = w.openCase({ Inquiry: [inquiry], "Claim Secret": true, "Released amount": 40 }, { createdAt: ms(made) }); w.oldClaim(40, { case_id: c, inquiry, at: ms(at), source: "December" }); return c; };
+  old("2026-12-02T00:00:00", "2026-12-02T00:05:00", "19D"); old("2026-12-03T00:00:00", "2026-12-03T23:59:00", "Birthday");
+  const dry = await script(w, "dry"); assert.deepEqual([dry.only, dry.stop, dry.hand], [{ all: 3, december: 2, cased: 2 }, false, 1]); assert.match(w.said.join("\n"), /from 01\/12\/2026 or later: 2\. With the time of their case, on the same day: 2\. Not known: 0/);
+  await script(w, "save"); await w.pass(5 * MIN); const right = { ...RIGHT, "Last 19D": ms("2026-12-02T00:05:00"), "Last Birthday": ms("2026-12-03T23:59:00") }; assert.deepEqual(dates(w, id), right);
+  assert.equal((await script(w, "dry")).would.all, 0); const last = await day(w); assert.deepEqual([last.differ, last.hand, (await listed(w)).length], [0, 3, 0], "not listed every day because the claim database has 00:00");
+  // The case of the day before, or of the day after: not guessed.
+  old("2026-12-05T00:00:00", "2026-12-04T23:59:00", "24D"); old("2026-12-05T00:00:00", "2026-12-06T00:00:00", "30D");
+  const again = await script(w, "dry"); assert.deepEqual([again.only, again.stop], [{ all: 5, december: 4, cased: 2 }, true]); assert.match(w.said.join("\n"), /Not known: 2[\s\S]*STOP: 2 old claims from 01\/12\/2026/);
+  const writes = dateWrites(w).length; await assert.rejects(script(w, "save"), /only a day/); assert.equal(dateWrites(w).length, writes);
 });
 test("the script: undo afterwards goes back to an old claim; an old claim never replaces a newer date", async (t) => {
   const { w, id } = await filledWorld(t), c = w.openCase(), at = await claim(w, c, "TOP LTV"); await w.pass(MIN);
