@@ -2,7 +2,7 @@
 import { profileLark } from "./lark-profile.js";
 import { centsIn, cleanName, PF, playerOf } from "../../functions/_lib/player-profile.js";
 import { toDisplay } from "../../functions/_lib/lark.js";
-import { datesOn, fillDates, sourceOfDates } from "./date-check.js";
+import { checkColumns, datesOn, fillDates, sourceOfDates } from "./date-check.js";
 
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
 export const hubOf = (env) => env.PROFILE_HUB.get(env.PROFILE_HUB.idFromName("hub"));
@@ -56,6 +56,7 @@ const routes = {
     return player ? ledgerOf(env, player).ask("date", { player, what: "saved", caseId, now, was: before, at, createdAt }) : {};
   },
   // For scripts/bonus-dates.mjs.
+  datecolumns: (env) => checkColumns(profileLark(env)),
   datesource: (env, body) => sourceOfDates(env, body),
   datefill: (env, { players, mode }) => {
     if (!datesOn(env)) throw bad("PROFILE_BONUS_DATES is not \"on\" in the profile Worker.");

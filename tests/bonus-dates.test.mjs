@@ -209,6 +209,7 @@ const JULY = "tblJuly00001";
 const script = async (w, mode, over = {}) => { w.said = []; w.dryRuns ||= memory(); return bonusDates({ url: "https://profile.test", secret: SECRET, mode, months: [{ name: "July", table: JULY, column: "Created on" }, { name: "December", table: T.ca, column: "" }], pause: (time) => w.pass(time), log: (line) => w.said.push(String(line)), dryRuns: w.dryRuns, question: async () => "YES", ...over }); };
 const filledWorld = async (t) => {
   const w = await start(t, { inquiries: true }); w.tables[JULY] = new Map();
+  for (const table of [T.TC, T.ZYRA]) w.columns[table] = [{ field_name: "Username", type: 1 }, ...DATE_COLUMNS.map((name) => ({ field_name: name, type: 5 }))];
   const id = w.player(), two = w.player({ fields: { Username: "player2", Brand: "JOM" }, table: T.TC });
   w.logged = w.openCase({ Inquiry: ["7D"], "Claim Secret": true, "Released amount": 18 }); w.claimLine(w.logged, 18, { program: "riskPlayer", inquiry: "7D", at: AT - 3 * HOUR });
   w.undone = w.openCase({}); w.claimLine(w.undone, 18, { at: AT - 2 * HOUR }); w.claimLine(w.undone, -18, { program: "undo:ltvTest", at: AT - HOUR });
@@ -231,6 +232,17 @@ test("the script: the dry run counts and writes nothing; --save writes both tabl
   assert.deepEqual([got.saved.all, got.after.all, w.writes().filter((call) => call.kind === "batch").length, w.writes().filter((call) => call.kind === "update").length], [6, 0, 2, 0]);
   assert.equal(w.profile(id)["Total Claim"], -500);
   const again = await script(w, "dry"); assert.equal(again.would.all, 0);
+});
+test("the script: the 18 columns are looked at in both tables first, also with the setting off; one that is missing or wrong stops --save", async (t) => {
+  const { w } = await filledWorld(t), said = () => w.said.join("\n"); w.datesOn(false);
+  assert.deepEqual((await script(w, "dry")).wrong, []); assert.match(said(), /Player Profile - TC: 18 of 18 are right[\s\S]*Player Profile - ZYRA: 18 of 18 are right/);
+  const all = w.columns[T.ZYRA], has = (change) => { w.columns[T.ZYRA] = all.map((field) => ({ ...field, ...change[field.field_name] })); };
+  has({ "Last 7D": { type: 1 }, "Last 1D": { type: 1001 }, "Last 3D": { field_name: "Last 3d" }, "Grace Activated": { field_name: "Something" } });
+  const dry = await script(w, "dry"); assert.deepEqual(dry.wrong, [{ group: "ZYRA", column: "Last 7D", problem: "type" }, { group: "ZYRA", column: "Last 1D", problem: "type" }, { group: "ZYRA", column: "Last 3D", problem: "missing", like: "Last 3d" }, { group: "ZYRA", column: "Grace Activated", problem: "missing", like: "" }]);
+  assert.match(said(), /TC: 18 of 18[\s\S]*ZYRA: 14 of 18[\s\S]*"Last 7D" is not of the type Date[\s\S]*"Last 3D" is missing\. There is a column "Last 3d"[\s\S]*"Grace Activated" is missing\n[\s\S]*STOP: 4 date columns missing or wrong/); assert.ok(dry.counts.size > 0, "the numbers are still shown");
+  w.datesOn(true); await script(w, "dry"); let asked = 0; await assert.rejects(script(w, "save", { question: async () => { asked += 1; return "YES"; } }), /Not all date columns are right\. Nothing was written/); assert.deepEqual([asked, dateWrites(w).length], [0, 0]);
+  w.columns[T.ZYRA] = all; const tc = w.columns[T.TC]; w.columns[T.TC] = tc.slice(0, -1); await assert.rejects(script(w, "save"), /Not all date columns/);
+  w.columns[T.TC] = tc; await script(w, "save"); assert.ok(dateWrites(w).length > 0);
 });
 test("the script: undo afterwards goes back to an old claim; an old claim never replaces a newer date", async (t) => {
   const { w, id } = await filledWorld(t), c = w.openCase(), at = await claim(w, c, "TOP LTV"); await w.pass(MIN);

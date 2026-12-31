@@ -91,7 +91,7 @@ class Sheet {
 
 export async function world(t, { write = true, read = false, seeded = true, server = true, inquiries = false, daily = false, dates = false, tabRows } = {}) {
   const realNow = Date.now, realFetch = globalThis.fetch, started = realNow();
-  const w = { offset: 0, tables: {}, calls: [], sent: [], down: false, onLark: null, serverDown: false, background: [], kv: new Kv(), sheet: new Sheet() };
+  const w = { offset: 0, tables: {}, columns: {}, calls: [], sent: [], down: false, onLark: null, serverDown: false, background: [], kv: new Kv(), sheet: new Sheet() };
   const clock = () => AT + w.offset + (realNow() - started);
   Date.now = clock;
   t.after(() => { Date.now = realNow; globalThis.fetch = realFetch; });
@@ -124,7 +124,7 @@ export async function world(t, { write = true, read = false, seeded = true, serv
     w.calls.push(call);
     if (w.down) return json({ code: 1255040, msg: "internal server error" }, 500);
     const run = () => {
-      if (call.kind === "fields") return json({ code: 0, data: { items: [] } });
+      if (call.kind === "fields") return json({ code: 0, data: { items: w.columns[table] || [] } });
       if (call.kind === "search") {
         const found = [...rows.values()].filter((row) => (body.filter?.conditions || []).every(({ field_name: name, operator, value: [value] }) => (operator === "contains" ? words(row.fields[name]).toLowerCase().includes(value.toLowerCase()) : words(row.fields[name]) === value)));
         const from = Number(searchParams.get("page_token")) || 0, size = Number(searchParams.get("page_size"));

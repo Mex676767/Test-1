@@ -13,12 +13,13 @@
 //                       database: the time of the case.
 //   Grace Activated     cases with the status "Activated": the time of the case. Not from September and October, where the tables
 //                       only know when they were copied.
+// First it looks if the 18 date columns are in both tables, with the exact names and the type Date. If not, --save stops.
 // The profile Worker writes, for each player in the player's own line: a claim or an undo that is made during the run stays right,
 // and a newer date is never replaced by an older one. So it can be stopped and run again.
 //
 // Needs PROFILE_SERVER_URL and PROFILE_SECRET only. It prints bonuses, tables and numbers, never a player.
 import { pathToFileURL } from "node:url";
-import { DATED, dateColumn, bonusesIn, GRACE_ACTIVATED, playerOf } from "../functions/_lib/player-profile.js";
+import { DATED, DATE_COLUMNS, dateColumn, bonusesIn, GRACE_ACTIVATED, playerOf } from "../functions/_lib/player-profile.js";
 import { dayOnly, namesOf } from "../profile-server/src/date-check.js";
 import { goLiveCheck } from "./go-live-check.mjs";
 import { createdOn, LEFT_OUT_MONTHS } from "./inquiry-left-out.mjs";
@@ -63,6 +64,11 @@ export async function bonusDates({ url, secret, mode = "dry", dayOnlyOk = false,
   // ---- reading ----
   const on = (await ask("switches")).dates === true;
   if (mode === "save" && !on) throw new Error("PROFILE_BONUS_DATES is not \"on\" in the profile Worker. Nothing was written.");
+  const { tables } = await ask("datecolumns"), wrong = tables.flatMap(({ group, problems }) => problems.map((one) => ({ group, ...one })));
+  const columnLines = [...tables.map(({ group, right }) => `Date columns in ${TABLES[group]}: ${right} of ${DATE_COLUMNS.length} are right.`),
+    ...wrong.map(({ group, column, problem, like }) => `  LOOK, ${TABLES[group]}: ${problem === "type" ? `"${column}" is not of the type Date` : `"${column}" is missing${like ? `. There is a column "${like}": the name must be exactly the same` : ""}`}`)];
+  for (const line of columnLines) log(line);
+  if (mode === "save" && wrong.length) throw new Error("Not all date columns are right. Nothing was written.");
   log("Reading. This takes a few minutes...");
   const { rows: claims } = await pages("datesource", { what: "claims" }, "after"), { rows: old } = await pages("datesource", { what: "old" }, "after");
   log(`Read ${times(claims.length, "case")} of the claim log and ${times(old.length, "old claim")}.`);
@@ -184,8 +190,10 @@ export async function bonusDates({ url, secret, mode = "dry", dayOnlyOk = false,
   const stop = only.december > 0 && !dayOnlyOk;
   if (stop) log(`\nSTOP: ${times(only.december, "old claim")} from 01/12/2026 or later with only a day. 00:00 can be earlier than the batch of that day. --save does not start: send these numbers to Claude first.`);
 
+  if (wrong.length) log(`\nSTOP: ${times(wrong.length, "date column")} missing or wrong, see the top. --save does not start.`);
+
   const numbers = [`Old claims with only a day: ${n(only.all)}, from 01/12/2026: ${n(only.december)}`, `Ticked by hand: ${n(sum("hand"))}`, `Players: ${n(all)}`, `Cells to write: ${would ? n(would.all) : "not counted, the setting is off"}`];
-  const answer = { on, counts, only, hand: sum("hand"), none: sum("none"), players: all, would, noColumn, left, stop };
+  const answer = { on, wrong, counts, only, hand: sum("hand"), none: sum("none"), players: all, would, noColumn, left, stop };
   if (mode === "dry") {
     if (on) lastCheck.remember(numbers);
     log(`\nDRY RUN: nothing was written.${on ? "" : " Before --save: set PROFILE_BONUS_DATES to \"on\", deploy the profile Worker, and do the dry run again."}`);

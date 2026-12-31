@@ -1,5 +1,5 @@
 // The profile Worker's Lark calls. They use the widget's own Lark client, so they wait in the same shared queue.
-import { batchUpdateRecords, createRecord, getRecord, initEnv, runWithRequestStart, searchPage, searchRecords, toDisplay, updateRecord } from "../../functions/_lib/lark.js";
+import { batchUpdateRecords, createRecord, getRecord, initEnv, listFields, runWithRequestStart, searchPage, searchRecords, toDisplay, updateRecord } from "../../functions/_lib/lark.js";
 import { stableToken } from "../../functions/_lib/idempotency.js";
 import { centsIn, checkWritable, cleanName, PF, pickRow } from "../../functions/_lib/player-profile.js";
 
@@ -77,6 +77,8 @@ export function profileLark(env) {
       const { items, next } = await searchPage(tableOf(group), [], { pageSize: 500, pageToken, automaticFields: true });
       return { rows: items.map(rowOf), next };
     }),
+    // The columns of a profile table as they are in Lark now, not from a copy.
+    columns: (group) => call(() => listFields(tableOf(group), undefined, { force: true, allowStale: false })),
     updateMany: (group, updates) => call(() => batchUpdateRecords(tableOf(group), updates.map(({ recordId, fields }) => ({ record_id: recordId, fields: checkWritable(fields) })))),
   };
 }

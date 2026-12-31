@@ -1,6 +1,6 @@
 // The dates of the last claim of each bonus, seen from outside the player's ledger (bonus-dates.js): the setting, what
 // scripts/bonus-dates.mjs asks for, and the daily check's comparison with the claim database. Nothing here corrects a date.
-import { bonusesIn, DATED, dateColumn, playerOf, sameTime, timeIn } from "../../functions/_lib/player-profile.js";
+import { bonusesIn, DATE_COLUMNS, DATED, dateColumn, playerOf, sameTime, timeIn } from "../../functions/_lib/player-profile.js";
 import { replacedRows, SETTLES_MS } from "./claim-totals.js";
 import { parts } from "./inquiry-cells.js";
 
@@ -17,6 +17,22 @@ async function askClaims(env, what, input) {
 }
 
 // ---- for the script ----
+// Are the date columns in both profile tables, with exactly these names and the type Date? Only read, also with the setting off.
+//   problem: "missing" (like: a column whose name is nearly the same) or "type"
+const DATE_TYPE = 5; // Lark's number for Date; "Date created" and a formula that shows a date cannot be written
+export async function checkColumns(lark) {
+  const near = (name) => String(name).toLowerCase().replace(/[^a-z0-9&]+/g, ""), tables = [];
+  for (const group of ["TC", "ZYRA"]) {
+    const fields = await lark.columns(group), problems = [];
+    for (const column of DATE_COLUMNS) {
+      const found = fields.find((field) => field.field_name === column);
+      if (!found) problems.push({ column, problem: "missing", like: fields.find((field) => near(field.field_name) === near(column))?.field_name || "" });
+      else if (Number(found.type) !== DATE_TYPE) problems.push({ column, problem: "type" });
+    }
+    tables.push({ group, right: DATE_COLUMNS.length - problems.length, problems });
+  }
+  return { tables };
+}
 // One page of the claim database. claims: the open claims of each case; old: the old claims (July to December).
 export async function sourceOfDates(env, { what, after }) {
   if (!["claims", "old"].includes(what)) throw Object.assign(new Error("Unknown page."), { status: 400 });
