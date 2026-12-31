@@ -53,6 +53,7 @@ node "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\bonus-date
 ```
 It takes a few minutes, writes nothing, and shows numbers only. At the top it says if the 18 columns are right in both tables, and names each one that is missing or not of the type Date. **Send me the whole output.** Look at the lines
 - "from 01/12/2026 or later": these claims have only a day. They get the time of their case when it is on the same day. When "Not known" is not 0, the script says STOP, and we decide first.
+  For each one that is not known, the script shows the bonus, how many days the case is before or after the claim, and if the player has a claim of the same bonus on a later day.
 - "not in the December table any more": for these cases the username and brand come from the two December backup tables. "Still without a player" should be about 2.
 - "open in the claim log, but the row has no tick": when an agent undoes a claim that **another** agent made on the same case, the claim log keeps it open. When its row is in the December table, the script leaves it out, so "Claimed" stays what that table says. When the row is only in a backup, it gets a date, because the copy can be older than the claim.
 - "open in the claim log, but the row is ticked for another bonus": the same, when another bonus was claimed on the case after that.

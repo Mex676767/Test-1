@@ -312,7 +312,10 @@ test("the script: a day-only claim of December gets the time of its case, only w
   assert.equal((await script(w, "dry")).would.all, 0); const last = await day(w); assert.deepEqual([last.differ, last.hand, (await listed(w)).length], [0, 3, 0], "not listed every day because the claim database has 00:00");
   // The case of the day before, or of the day after: not guessed.
   old("2026-12-05T00:00:00", "2026-12-04T23:59:00", "24D"); old("2026-12-05T00:00:00", "2026-12-06T00:00:00", "30D");
-  const again = await script(w, "dry"); assert.deepEqual([again.only, again.stop], [{ all: 5, december: 4, cased: 2 }, true]); assert.match(w.said.join("\n"), /Not known: 2[\s\S]*STOP: 2 old claims from 01\/12\/2026/);
+  const again = await script(w, "dry"); assert.deepEqual([again.only, again.stop], [{ all: 5, december: 4, cased: 2 }, true]); assert.match(w.said.join("\n"), /Not known: 2\n    24D: the case is 1 day before the claim, no claim of the same bonus on a later day\n    30D: the case is 1 day after the claim, no claim [\s\S]*STOP: 2 old claims from 01\/12\/2026/);
+  // The case is gone, and there is a claim of the same bonus: on the same day it can still be the last one, on a later day it cannot.
+  w.oldClaim(40, { case_id: "recGone00031", username: "player1", brand: "RM", inquiry: "24D", at: ms("2026-12-04T00:00:00"), source: "December" }); w.claimLine(w.openCase({ Inquiry: ["30D"], "Claim Secret": true }), 18, { program: "riskPlayer", inquiry: "30D", at: ms("2026-12-05T18:00:00") });
+  assert.deepEqual((await script(w, "dry")).unknownDays.map(({ bonus, days, later }) => [bonus, days, later]).sort(), [["24D", null, true], ["24D", -1, false], ["30D", 1, false]]); assert.match(w.said.join("\n"), /24D: the case is not in the December table, the player has a claim of the same bonus on a later day/);
   const writes = dateWrites(w).length; await assert.rejects(script(w, "save"), /only a day/); assert.equal(dateWrites(w).length, writes);
 });
 test("the script: a claim that another agent undid stays open in the claim log: shown when the row is not ticked", async (t) => {
@@ -328,7 +331,13 @@ test("the script: a claim that another agent undid stays open in the claim log: 
   line(w.openCase({ Inquiry: ["Moon Bonus"] }), AT - 6 * HOUR, { inquiry: "Moon Bonus" }); // gets no date
   w.row(COPY, { Username: "player1", Brand: "RM", "Claim Secret": false }, { id: line("recGone00011", AT - 7 * HOUR) }); w.row(COPY, { Username: "player1", Brand: "RM", Inquiry: ["19D"], "Claim Secret": true }, { id: line("recGone00012", AT - 8 * HOUR) });
   line("recGone00013", AT - 9 * HOUR); w.claimLine("recGone00013", -18, { program: "undo:riskPlayer", inquiry: "19D", at: AT - 8 * HOUR }); // undone, and without a row
-  const dry = await script(w, "dry"), said = w.said.join("\n"); assert.deepEqual([dry.unticked, dry.otherBonus, dry.undoneGone, dry.left.noRow], [{ december: 1, backup: 1 }, { december: 1, backup: 1 }, 1, 3]);
+  // What the newest backup says about the two that are only in a backup: one is ticked there, the other claim is later than that copy.
+  w.row(NEWEST, { Username: "player1", Brand: "RM", Inquiry: ["19D"], "Claim Secret": true }, { id: "recGone00014" }); w.row(OLDER, { Username: "player1", Brand: "RM", Inquiry: ["19D"] }, { id: "recGone00014" });
+  w.row(OLDER, { Username: "player1", Brand: "RM", Inquiry: ["19D"] }, { id: "recGone00011", createdAt: AT - 8 * HOUR });
+  const dry = await script(w, "dry"), said = w.said.join("\n"); assert.deepEqual(dry.newest, { ticked: 1, later: 1, not: 0, nowhere: 0 }); assert.match(said, /ticked for this bonus 1, not ticked but the claim is later than the copy 1, not ticked and the claim is earlier 0, not found 0\n/);
+  w.tables[OLDER].get("recGone00011").created_time = AT - 6 * HOUR; w.tables[NEWEST].get("recGone00014").fields.Inquiry = ["24D"]; assert.deepEqual((await script(w, "dry")).newest, { ticked: 0, later: 0, not: 2, nowhere: 0 });
+  w.tables[OLDER].delete("recGone00011"); assert.deepEqual((await script(w, "dry")).newest, { ticked: 0, later: 0, not: 1, nowhere: 1 });
+  assert.deepEqual([dry.unticked, dry.otherBonus, dry.undoneGone, dry.left.noRow], [{ december: 1, backup: 1 }, { december: 1, backup: 1 }, 1, 3]);
   assert.match(said, /LOOK: claims that are open in the claim log, but the row has no tick at Claim Secret: 1 in the December table, 1 in a backup\nLOOK: claims that are open in the claim log, but the row is ticked for another bonus: 1 in the December table, 1 in a backup\n[\s\S]*every claim undone that are not in the December table any more: 1\n/);
   await script(w, "save", { question: async () => "no" }).catch(() => {}); assert.match(w.said.join("\n"), /not ticked in the row: 2, ticked for another bonus: 2\n.*not claimed: 0\n/, "shown again before YES");
   assert.ok(id && dry.counts.get("ZYRA|19D").exact === 5, "left out when the December row does not have it, counted when only a backup says so");
