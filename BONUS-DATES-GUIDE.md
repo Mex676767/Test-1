@@ -96,6 +96,7 @@ The line "Dates of the last claims" also counts dates "without a claim that is o
 ## Going back
 1. First take the Player Profile out of the "Claimed" columns, so they read only the December table again. With the setting OFF the dates are not written any more.
 2. Set `PROFILE_BONUS_DATES` to `"off"` and deploy the profile Worker. The columns and dates can stay.
+   If you go back to an older **version** of the profile Worker or of Pages instead: a version from before `PROFILE_SECRET` was changed can bring the old secret back. Set the new secret again right after it, in both places.
 3. After switching ON again, run step 7 again: it adds what was missed.
 
 ## Good to know
