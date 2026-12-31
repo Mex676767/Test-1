@@ -8,13 +8,16 @@ import { centsIn, COUNTERS, NEVER_COUNTS, playerOf } from "../../functions/_lib/
 
 export const SETTLES_MS = 10 * 60_000; // a claim or an undo made so short ago may still be on its way to the profile
 const word = (value) => String(value ?? "").replace(/\s+/g, " ").trim();
+// The inquiry of a claim is one text, with a comma between two of them.
+export const inquiryNames = (inquiry) => word(inquiry).split(",").map(word).filter(Boolean);
+export const isFresh = (line, now) => line.at > now - SETTLES_MS;
 // The 12hour Booster never goes into Total Claim (claimOf in player-profile.js), also under its older name.
 export function isBooster(inquiry) {
-  const all = normalizeInquiries(word(inquiry).split(",").map(word).filter(Boolean));
+  const all = normalizeInquiries(inquiryNames(inquiry));
   return all.includes(NEVER_COUNTS) && !all.some((name) => COUNTERS.includes(name));
 }
 
-// The lines of the claim log -> what is still claimed: [{ caseId, brand, inquiry, thread, cents }]. An undo is a line with a
+// The lines of the claim log -> what is still claimed: [{ caseId, brand, inquiry, thread, cents, at }]. An undo is a line with a
 // minus amount, for everything that was open of that program. Two bonuses on one case are two claims. The same bonus (program
 // and inquiry) on one case is one claim, however many lines it has: the newest amount, like in Customer Approaching.
 // `known`: every case that has a line, also when nothing is left of it.
@@ -22,7 +25,7 @@ export function openClaims(lines, { now }) {
   const cases = new Map(), open = [];
   for (const line of lines) { const key = line.caseId || `clm${line.seq}`; if (!cases.has(key)) cases.set(key, []); cases.get(key).push(line); }
   for (const [caseId, all] of cases) {
-    if (all.some((line) => line.at > now - SETTLES_MS)) continue;
+    if (all.some((line) => isFresh(line, now))) continue;
     const programs = new Map();
     for (const line of all) { const program = line.program.replace(/^undo:/, ""); programs.set(program, [...(programs.get(program) || []), line]); }
     for (const mine of programs.values()) {
@@ -33,7 +36,7 @@ export function openClaims(lines, { now }) {
         const bonus = word(line.inquiry).toLowerCase(), cents = Math.min(line.cents, left);
         if (bonuses.has(bonus) || cents <= 0) continue;
         bonuses.add(bonus); left -= cents;
-        if (!isBooster(line.inquiry)) open.push({ caseId, brand: line.brand, inquiry: line.inquiry, thread: line.thread, cents });
+        if (!isBooster(line.inquiry)) open.push({ caseId, brand: line.brand, inquiry: line.inquiry, thread: line.thread, cents, at: line.at });
       }
     }
   }
@@ -55,7 +58,8 @@ export function once(claims) {
 // "old id = new id, ..." -> a claim on a row that was replaced by another one, with the owner's OK, counts as on that row.
 export function replacedRows(text) {
   const map = new Map(String(text || "").split(",").map((pair) => pair.split("=").map((id) => id.trim())).filter(([from, to]) => from && to && from !== to));
-  return (id) => map.get(id) || id;
+  // before: the old IDs of a row.
+  return Object.assign((id) => map.get(id) || id, { before: (id) => [...map].filter(([, to]) => to === id).map(([from]) => from) });
 }
 // A Released amount that cannot be read is something an agent or admin typed: not an empty one.
 const hasAmount = (value) => { try { return !!centsIn(value); } catch (_) { return true; } };

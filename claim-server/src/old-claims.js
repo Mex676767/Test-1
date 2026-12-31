@@ -56,7 +56,7 @@ export class ClaimBookWithOld extends ClaimBook {
   }
 
   // ---- for the daily check of the profile Worker (profile-server/src/daily-check.js) ----
-  // Only read, and only through the Durable Object binding: routes.js does not offer these four on the internet.
+  // Only read, and only through the Durable Object binding: routes.js does not offer these on the internet.
   // One page of the claim log, undos too.
   async claimlines({ after }) {
     const rows = this.all("SELECT seq, case_id, thread, brand, program, inquiry, amount, at FROM lines WHERE seq > ? ORDER BY seq LIMIT ?", Number(after) || 0, LIST_ROWS);
@@ -67,6 +67,19 @@ export class ClaimBookWithOld extends ClaimBook {
     if (!Array.isArray(usernames) || usernames.length > 90) throw bad("At most 90 usernames at a time.");
     if (!usernames.length) return { rows: [] };
     return { rows: this.all(`SELECT case_id, username, brand, thread, inquiry, amount FROM old_claims WHERE amount > 0 AND LOWER(username) IN (${marks(usernames)})`, ...usernames).map(({ case_id: caseId, amount, ...row }) => ({ ...row, caseId, cents: cents(amount) })) };
+  }
+
+  // For the starting total of one player without a Player Profile row (profile-server/src/start-total.js): the old claims with an
+  // amount of this username (small letters), of every brand, and every line of the claim log of these cases, undos too. A case of
+  // an old claim is looked up in the log as well: what the log says goes first.
+  async playerclaims({ username, cases }) {
+    if (typeof username !== "string" || !username || !Array.isArray(cases) || cases.length > 5_000) throw bad("One username and at most 5,000 cases at a time.");
+    if (!(await this.state()).copied) throw bad("The Bonus Claim Log was not copied yet."); // an empty database is no answer
+    const old = this.all("SELECT case_id, username, brand, thread, inquiry, amount, at FROM old_claims WHERE amount > 0 AND LOWER(username) = ?", username);
+    const lines = parts([...new Set([...cases.map(String), ...old.map((row) => row.case_id)])].filter(Boolean), 90)
+      .flatMap((some) => this.all(`SELECT seq, case_id, thread, brand, program, inquiry, amount, at FROM lines WHERE case_id IN (${marks(some)})`, ...some));
+    const named = ({ case_id: caseId, amount, ...row }) => ({ ...row, caseId, cents: cents(amount) });
+    return { lines: lines.map(named), old: old.map(named) };
   }
 
   // For the date of the last claim of each bonus (profile-server/src/date-check.js). 200 cases of the claim log at a time:

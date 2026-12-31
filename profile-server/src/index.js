@@ -8,6 +8,7 @@ import { ProfileHub } from "./hub.js";
 import { profileLark } from "./lark-profile.js";
 import { inquirySheet, inquiryTable } from "./lark-inquiry.js";
 import { dailyOf } from "./daily-check.js";
+import { claimSource } from "./start-total.js";
 import { datesOn } from "./date-check.js";
 import { handleRequest, hubOf, ledgerOf } from "./routes.js";
 
@@ -16,7 +17,7 @@ export class ProfilePlayer extends DurableObject {
     super(ctx, env);
     const hub = hubOf(env);
     this.ledger = new PlayerLedger({
-      storage: ctx.storage, lark: profileLark(env), background: (promise) => ctx.waitUntil(promise.catch((error) => console.error("ledger", error?.message))),
+      storage: ctx.storage, lark: profileLark(env), claims: claimSource(env), background: (promise) => ctx.waitUntil(promise.catch((error) => console.error("ledger", error?.message))),
       bonusDates: datesOn(env),
       hub: { switches: () => hub.switches(), find: (player) => hub.find(player), keepRow: (player, row) => hub.keepRow(player, row), report: (item) => hub.report(item).catch(() => false), clear: (id) => hub.clear(id), only: (player, id) => hub.only(player, id), knowCases: (player, ids) => hub.knowCases(player, ids) },
     });

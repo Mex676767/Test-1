@@ -17,6 +17,7 @@ import { ClaimBookWithOld } from "../claim-server/src/old-claims.js";
 import { answer as claimAnswer } from "../claim-server/src/routes.js";
 import { handleRequest } from "../profile-server/src/routes.js";
 import { datesOn } from "../profile-server/src/date-check.js";
+import { claimSource } from "../profile-server/src/start-total.js";
 
 export const SECRET = "test-profile-secret-0123456789-0123456789";
 const SERVER = "https://profile.test";
@@ -166,6 +167,7 @@ export async function world(t, { write = true, read = false, seeded = true, serv
   const hubStorage = w.hubStorage = new Storage();
   // The real claim database, filled in by the test: a claim or an undo of the log, and an old claim.
   const claimBook = w.claimBook = new ClaimBookWithOld({ storage: new Storage(), base: null, sheet: null, oldSheet: null, now: clock });
+  await claimBook.setState({ copied: true });
   w.claimDown = false; w.claimCalls = 0;
   workerEnv.CLAIM_LOG = { idFromName: (n) => n, get: () => ({ ask: async (what, input) => { w.claimCalls += 1; if (w.claimDown) throw new Error("claims down"); return structuredClone(await claimAnswer(claimBook, what, input)); } }) };
   w.claimLine = (caseId, amount, over = {}) => claimBook.add({ chat: "CHAT1", thread: `TH-${caseId}`, account: "lc1", agent: "Amy", brand: "RM", program: "ltvTest", inquiry: "TOP LTV", amount, at: clock() - HOUR, case_id: caseId, atl: "", ...over }, {});
@@ -183,7 +185,7 @@ export async function world(t, { write = true, read = false, seeded = true, serv
     if (kept && !restart) return kept.ledger;
     const storage = kept?.storage || new Storage();
     const hub = { switches: () => w.hub.switches(), find: (p) => w.hub.find(p), keepRow: async (p, r) => w.hub.keepRow(p, r), report: (item) => w.hub.report(item), clear: (id) => w.hub.clear(id), only: (p, id) => w.hub.only(p, id), knowCases: async (p, ids) => { if (w.hubDown) throw new Error("hub down"); return w.hub.knowCases(p, ids); } };
-    const ledger = new PlayerLedger({ storage, lark: profileLark(workerEnv), hub, now: clock, background, bonusDates: datesOn(workerEnv) });
+    const ledger = new PlayerLedger({ storage, lark: profileLark({ ...workerEnv, DAILY_CHECK_TABLES: T.ca }), claims: (player, cases) => claimSource({ ...workerEnv, DAILY_CHECK_REPLACED: w.replaced || "" })(player, cases), hub, now: clock, background, bonusDates: datesOn(workerEnv) });
     objects.set(key, { ledger, storage });
     return ledger;
   };

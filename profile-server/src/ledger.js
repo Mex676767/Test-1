@@ -2,9 +2,10 @@
 // its turn in `line`, so two claims at the same moment are written one after the other and both count.
 //
 // Storage:
-//   row                -> { recordId, ours, startAt, startEnd }: the player's profile row; ours = added by the app
-//   start              -> { cents, wallet, inPnl, name, username, at, end, epoch }: the starting total of a player without a row, read from P&L BEFORE the
-//                         new claim was saved. Every retry uses this number.
+//   row                -> { recordId, ours, claims, startAt, startEnd }: the player's profile row; ours = added by the app
+//                         claims = it began with the old claims of the claim database (start-total.js). Each of them is a
+//                         case below with the state "base", so a claim that is not there is not in the total
+//   start              -> only of a player whose row the app added before 2027: the starting total as P&L had it
 //   write              -> the write that is on its way to Lark. It holds final totals, never "add 18": after an unclear answer the
 //                         row is read again, and the totals say whether the write arrived.
 //   case:<record id>   -> one claim: { state, cents, counter, counted, at, want?, tries?, nextAt?, since?, problem? }
@@ -14,6 +15,7 @@
 import { checkWritable, centsIn, COUNTERS, numberIn, PF, startOfRow, toRm } from "../../functions/_lib/player-profile.js";
 import { malaysiaMidnight } from "../../functions/_lib/lark.js";
 import { BonusDates } from "./bonus-dates.js";
+import { startOf } from "./start-total.js";
 
 export const RETRY_MS = [10_000, 30_000, 2 * 60_000, 10 * 60_000, 30 * 60_000];
 // After that every hour, for as long as it takes: P&L's "Left Secret Wallet" only knows the claims that are in the profile.
@@ -28,7 +30,6 @@ const BEING_SAVED_MS = 10 * 60_000;
 class Problem extends Error { constructor(code, message) { super(message); this.code = code; this.problem = true; } }
 const PROBLEMS = {
   old: "This claim is from before the start time and was not saved as already applied. Nothing was changed in the profile.",
-  start: "The starting total could not be read before the claim was saved. Add the player's row with a total that includes this claim, then press Retry.",
   time: "It is not clear if the starting total already includes this claim.",
   duplicate: "There are 2 or more rows for this player.",
   limit: "The change would put Total Claim above 0 or a counter below 0.",
@@ -41,14 +42,15 @@ const problem = (code) => new Problem(code, PROBLEMS[code]);
 // Can a total (0 or below) have this claim in it? A total of -10 cannot have a claim of 18. P&L's "Left Secret Wallet" is first
 // counted from the cases and later from the profile, where a player without a row has 0: this is right for both.
 const canHave = (total, cents) => total <= -cents;
+const FIRST_CLAIMS = Date.parse("2026-01-01T00:00:00+08:00"); // an earlier date is no date
 const holds = (entry) => entry?.state === "applied" || entry?.state === "base";
 const missing = (error) => Number(error?.code) === 1254043 || /RecordIdNotFound/i.test(`${error?.larkMsg || ""} ${error?.message || ""}`);
 // Lark said no: the write did not happen. Everything else is unclear (no answer, a timeout, a busy server).
 const refused = (error) => Number.isFinite(error?.code) && error.code > 0 && error.retryable !== true;
 
 export class PlayerLedger {
-  constructor({ storage, lark, hub, now = () => Date.now(), background = (promise) => { promise.catch(() => {}); }, bonusDates = false }) {
-    Object.assign(this, { storage, lark, hub, now, background });
+  constructor({ storage, lark, hub, now = () => Date.now(), background = (promise) => { promise.catch(() => {}); }, bonusDates = false, claims = async () => { throw new Error("The claim database is not set up."); } }) {
+    Object.assign(this, { storage, lark, hub, now, background, claims });
     this.dates = bonusDates ? new BonusDates(this) : null;
     this.line = Promise.resolve();
     this.cases = new Map();
@@ -113,25 +115,20 @@ export class PlayerLedger {
     return found;
   }
 
-  // The starting total, read once and kept. A write switch that was OFF in between makes it out of date (epoch).
-  async needStart(epoch) {
-    if (this.start && this.start.epoch === epoch) return this.start;
-    const at = this.now();
-    const read = await this.lark.startTotal(this.player);
-    // Read somewhere between `at` and `end`: a claim saved in between may or may not be in it.
-    const { found, cents = 0, wallet = 0, name = "", username = "" } = read;
-    await this.keep({ start: { cents, wallet, inPnl: found, name, username, at, end: this.now(), epoch } });
-    return this.start;
+  // The player's old claims, without the ones that are still to be written (start-total.js). The claim log has no usernames: the
+  // player's cases are the rows of Customer Approaching, like in the daily check, and for deleted rows what is kept here.
+  async oldClaims() {
+    const dated = [...(this.dates?.cases || [])].filter(([, entry]) => !entry.moved).map(([caseId]) => caseId);
+    const ids = [...new Set([...this.cases.keys(), ...dated, ...await this.lark.casesOf(this.player)])];
+    return startOf({ ...(await this.claims(this.player, ids)), player: this.player, cases: this.cases, now: this.now() });
   }
 
   // ---- called by the widget's server ----
-  // Just before a NEW claim is saved in Customer Approaching: the case is noted, and a player without a row gets the starting total.
+  // Just before a NEW claim is saved in Customer Approaching: the case is noted, so it is never taken for an old claim.
   async prepare({ player, caseId }) {
     await this.know(player);
-    const { write, epoch } = await this.hub.switches();
-    if (!write) return { off: true };
+    if (!(await this.hub.switches()).write) return { off: true };
     if (!this.cases.has(caseId)) await this.keep({ [`case:${caseId}`]: { state: "new", at: 0, changedAt: this.now() } });
-    if (!this.row) await this.inLine(async () => { if (!this.row && !(await this.findRow())) await this.needStart(epoch); });
     return {};
   }
 
@@ -213,7 +210,6 @@ export class PlayerLedger {
   async name({ player, name }) {
     await this.know(player);
     return this.inLine(async () => {
-      const { epoch } = await this.hub.switches();
       if (this.write) await this.settleWrite();
       const row = await this.currentRow();
       if (row) {
@@ -221,7 +217,9 @@ export class PlayerLedger {
         await this.copy(row, { [PF.name]: name });
         return { name };
       }
-      if (await this.addRow({ start: await this.needStart(epoch), name, next: {} })) return { name };
+      let made;
+      try { made = await this.addRow({ name }); } catch (error) { console.warn("No row for a name", String(error?.message || error).slice(0, 120)); throw new Error("The name could not be saved in the Player Profile. Try again in a moment."); }
+      if (made) return { name };
       const added = await this.currentRow(); // the Google script was faster
       await this.lark.update(this.player, added.recordId, checkWritable({ [PF.name]: name }));
       await this.copy(added, { [PF.name]: name });
@@ -274,7 +272,7 @@ export class PlayerLedger {
       // A write without a clear answer comes first: nothing else may be written before it is settled.
       const open = due.length && this.write?.caseId;
       if (open && this.cases.get(open)?.want && this.cases.get(open).nextAt) due.unshift(open);
-      for (const caseId of new Set(due)) await this.tryCase(caseId, switches.epoch);
+      for (const caseId of new Set(due)) await this.tryCase(caseId);
       if (this.checkAt && this.checkAt <= this.now()) await this.checkDuplicates().catch(() => {});
       if (this.dates) await this.dates.work().catch((error) => console.warn("Bonus dates", String(error?.message || error).slice(0, 120)));
     } else {
@@ -285,10 +283,10 @@ export class PlayerLedger {
   tell(caseId, entry, listed) {
     return this.hub.report({ id: caseId, caseId, player: this.player, since: entry.since, ...(listed || { code: "pending", message: "Waiting to be written to the profile." }) });
   }
-  async tryCase(caseId, epoch) {
+  async tryCase(caseId) {
     try {
       if (this.write) await this.settleWrite();
-      if (this.cases.get(caseId)?.want) await this.apply(caseId, epoch); // settleWrite may have finished it
+      if (this.cases.get(caseId)?.want) await this.apply(caseId); // settleWrite may have finished it
       await this.untell(caseId);
     } catch (error) {
       const entry = this.cases.get(caseId);
@@ -322,9 +320,9 @@ export class PlayerLedger {
       : { state: "undone", cents: 0, counter: "", counted: false, at, changedAt: this.now(), told: entry.told };
   }
 
-  async apply(caseId, epoch) {
+  async apply(caseId) {
     const entry = this.cases.get(caseId);
-    const { after, at, from, until, claimAt, topup } = entry.want;
+    const { after, at, from, until, claimAt } = entry.want;
     const settle = (counted, state = entry.state, more = {}) => {
       const settled = this.entryFor({ ...entry, state }, after, at, counted);
       return this.keep({ [`case:${caseId}`]: this.withNewer(caseId, settled, at), ...more });
@@ -340,45 +338,37 @@ export class PlayerLedger {
     catch (error) { if (error?.message?.startsWith("A number")) throw problem("unreadable"); throw error; }
 
     if (!row) {
-      if (entry.state === "unknown") throw problem("old");
       if (entry.state === "applied") throw problem("gone");
-      if (entry.state === "base") {
-        // An old claim of a player without a row. P&L follows Customer Approaching by itself; only a starting total that was
-        // already read has to follow too.
-        const behind = this.start?.inPnl && canHave(this.start.cents, entry.cents) && !this.includes(this.start, from, until);
-        return settle(undefined, "base", behind ? { start: { ...this.start, cents: this.start.cents + entry.cents - (after?.cents || 0) } } : {});
-      }
-      if (!topup && !(this.start?.epoch === epoch)) {
-        // P&L was not read before the claim. Read now, a total that cannot have the claim in it is still a good start.
-        const late = await this.lark.startTotal(this.player);
-        if (late.found && after.cents > 0 && canHave(late.cents, after.cents)) throw problem("start");
-      }
-      const start = await this.needStart(epoch);
-      const cents = start.inPnl && canHave(start.cents, after.cents) && this.includes(start, from, until) ? 0 : after.cents;
+      // An old claim: the row that is added one day begins with it as it is now.
+      if (entry.state === "base") return settle(undefined, "base");
+      if (!after) return settle(false);
+      // Also a claim nobody saved here before (unknown): this case is never in the old claims below, so it counts as a whole.
       const next = { [`case:${caseId}`]: this.entryFor({ ...entry, state: "applied" }, after, at, !!after.counter) };
-      if (await this.addRow({ start, name: start.name, minus: cents, counter: after.counter, claimAt, caseId, next, wantAt: at })) return;
-      return this.apply(caseId, epoch); // the Google script added the row a moment ago
+      if (await this.addRow({ after, claimAt, caseId, next, wantAt: at })) return;
+      return this.apply(caseId); // the Google script added the row a moment ago
     }
 
-    const ours = this.row.ours;
+    const { ours, claims: byClaims } = this.row;
     let included = false;
     if (entry.state === "unknown") {
       // A claim that was there before anybody saved it here. Made on a case newer than the start: it is not in the total yet.
       const createdAt = entry.want.createdAt || (entry.want.table && await this.lark.caseCreatedAt(entry.want.table, caseId)) || 0;
       if (!(createdAt > (this.row.startEnd || this.row.startAt))) throw problem("old");
       if (!after) return settle(false);
+    } else if (!holds(entry) && byClaims) {
+      included = false; // every claim the row began with is known here
     } else if (!holds(entry)) {
       // The total the row began with: read from P&L for a row the app added; for the others what is there now, without what the app added.
       const began = ours ? (this.start?.inPnl ? this.start.cents : 1) : this.totalOf(row) + [...this.cases.values()].reduce((sum, item) => sum + (item.state === "applied" ? item.cents : 0), 0);
-      included = canHave(began, after.cents) && this.includes({ at: this.row.startAt, end: this.row.startEnd || this.row.startAt }, from, until);
+      included = canHave(began, after.cents) && await this.beganWith(began, after.cents, from, until);
       // A row the Google script added after this claim: its totals and its counters have the claim already.
       if (included && !ours) return settle(undefined, "base");
-    } else if (entry.state === "base" && ours && !(this.start?.inPnl && (this.start.cents < 0 || entry.cents === 0))) {
+    } else if (entry.state === "base" && byClaims ? entry.counted === undefined : entry.state === "base" && ours && !(this.start?.inPnl && (this.start.cents < 0 || entry.cents === 0))) {
       throw problem("old"); // the total started without this old claim
     }
 
     const wasCounted = holds(entry) && !!entry.counter && (entry.counted ?? !ours);
-    const leaveUncounted = entry.state === "base" && ours && entry.counted !== true;
+    const leaveUncounted = entry.state === "base" && ours && !byClaims && entry.counted !== true;
     const counted = !!after?.counter && !leaveUncounted;
     const money = included ? 0 : (holds(entry) ? entry.cents : 0) - (after?.cents || 0);
     const steps = new Map();
@@ -417,6 +407,18 @@ export class PlayerLedger {
     return latest?.want && latest.want.at > at ? { ...settled, want: latest.want, tries: 0, nextAt: this.now(), since: latest.since, problem: null } : settled;
   }
 
+  // Did the row begin with this claim? The Google script may have added it a moment before or after the claim, with a total it
+  // read some time earlier. The old claims tell, with and without this one. Neither fits: the times decide.
+  async beganWith(began, cents, from, until) {
+    const { ours, startAt, startEnd } = this.row;
+    if (!ours && cents > 0 && from < startAt) {
+      const { cents: before } = await this.oldClaims();
+      if (began === -before) return false;
+      if (began === -before - cents) return true;
+    }
+    return this.includes({ at: startAt, end: startEnd || startAt }, from, until);
+  }
+
   // Is a claim that was saved between `from` and `until` part of a total that was read between `at` and `end`?
   includes({ at, end }, from, until) {
     if (from >= end) return false;
@@ -424,27 +426,35 @@ export class PlayerLedger {
     throw problem("time");
   }
 
-  async addRow({ start, name, minus = 0, counter = "", claimAt = 0, caseId = "", next, wantAt = 0 }) {
-    const cents = start.cents - minus;
-    if (cents > 0) throw problem("limit");
+  // The new row: the old claims, and the claim that is being written (after). Without the claim database there is no row yet: a
+  // total that is too low would stay unseen. The agent's claim is saved long before this, so nobody waits.
+  async addRow({ name = "", after = null, claimAt = 0, caseId = "", next = {}, wantAt = 0 }) {
+    const startAt = this.now(), [pnl, old] = await Promise.all([this.lark.inPnl(this.player), this.oldClaims()]);
     // Checked again right before adding, so there is never a second row for one player.
     this.row = null;
     if (await this.findRow()) return false;
-    // Total Claim starts from the number read before the claim, but the wallet can have changed since (a P&L sync): read now.
-    const wallet = await this.walletNow(start);
+    const cents = -old.cents - (after?.cents || 0), counters = [...old.cases.filter(({ counted }) => counted).map(({ counter }) => counter), after?.counter].filter(Boolean);
+    const lastAt = Math.max(claimAt, old.lastAt), title = name || pnl.name;
     const target = {
-      [PF.username]: start.username || this.player.username, [PF.brand]: this.player.brand, ...(name ? { [PF.name]: name } : {}),
-      [PF.total]: toRm(cents), [PF.count]: counter ? 1 : 0, ...Object.fromEntries(COUNTERS.map((item) => [item, item === counter ? 1 : 0])),
-      ...(claimAt ? { [PF.lastClaim]: malaysiaMidnight(claimAt) } : {}),
+      [PF.username]: pnl.username || this.player.username, [PF.brand]: this.player.brand, ...(title ? { [PF.name]: title } : {}),
+      [PF.total]: toRm(cents), [PF.count]: counters.length, ...Object.fromEntries(COUNTERS.map((item) => [item, counters.filter((counter) => counter === item).length])),
+      ...(lastAt > FIRST_CLAIMS ? { [PF.lastClaim]: malaysiaMidnight(lastAt) } : {}),
       // A player who is not in P&L has no Current SW. For the others Lark fills it in, and the next claim uses it.
-      [PF.balance]: toRm(cents + wallet),
+      [PF.balance]: toRm(cents + (pnl.wallet || 0)),
     };
-    await this.keep({ write: { caseId, wantAt, create: true, startAt: start.at, startEnd: start.end, inPnl: start.inPnl, token: `${this.player.key}|${start.at}`, target: checkWritable(target, { newRow: true }), next } });
+    // P&L's old monthly formula goes back further than the claim database. It takes off more: an admin has to look.
+    const more = pnl.monthly && -pnl.monthly > old.known ? { cents, found: -pnl.monthly } : null;
+    await this.keep({ write: { caseId, wantAt, create: true, claims: true, old: old.cases, waiting: old.waiting, more, startAt, startEnd: this.now(), inPnl: pnl.found, token: `${this.player.key}|${startAt}`, target: checkWritable(target, { newRow: true }), next } });
     await this.send(null);
     return true;
   }
+  tellMore(recordId, { cents, found }) {
+    const rm = (value) => `RM${toRm(Math.abs(value)).toLocaleString("en-US")}`;
+    return this.hub.report({ id: `low:${recordId}`, kind: "check", caseId: "", player: { brand: this.player.brand }, since: this.now(), code: "low", brand: this.player.brand, recordId, found, gap: found + cents,
+      message: `A new Player Profile row began with a Total Claim that is lower than what the P&L column "Left SW (old monthly formula)" takes off. Player Profile row: ${recordId}. Profile total: ${cents ? "-" : ""}${rm(cents)}. P&L takes off: ${rm(found)}. The claim database does not know the rest (it begins in July 2026). Nothing was changed.` });
+  }
 
-  async walletNow({ inPnl }) { return inPnl ? (await this.lark.startTotal(this.player)).wallet || 0 : 0; }
+  async walletNow({ inPnl }) { return inPnl ? (await this.lark.inPnl(this.player)).wallet || 0 : 0; }
 
   async send(row) {
     const { create, recordId, target, token } = this.write;
@@ -460,11 +470,16 @@ export class PlayerLedger {
   }
   // The write is in Lark: the claim counts from now on, in one step with forgetting the write.
   async finish(row) {
-    const { create, next, target, caseId, wantAt, startAt, startEnd } = this.write;
+    const { create, claims, old = [], waiting = [], more, next, target, caseId, wantAt, startAt, startEnd } = this.write;
     const changes = { ...next, write: null };
+    // The old claims in the total are "already applied" from now on. One that was changed while the row was written keeps its turn.
+    for (const { caseId: id, cents, counter, counted } of old) { const latest = this.cases.get(id); changes[`case:${id}`] = { at: 0, ...latest, state: "base", cents, counter, counted, changedAt: this.now() }; }
+    // An old claim that was edited before the row was there: left out of the total, so it is added like a new one.
+    for (const id of waiting) { const latest = this.cases.get(id); if (latest?.state === "unknown" && latest.want) changes[`case:${id}`] = { ...latest, state: "new", tries: 0, nextAt: this.now(), problem: null }; }
     // `told` is from now, not from when the write began: it may have come onto the problem list since.
     if (caseId) changes[`case:${caseId}`] = { ...this.withNewer(caseId, next[`case:${caseId}`], wantAt), told: this.cases.get(caseId)?.told };
-    if (create) { changes.row = { recordId: row.recordId, ours: true, startAt, startEnd }; changes.checkAt = this.now() + DUPLICATE_CHECK_MS; }
+    if (create) { changes.row = { recordId: row.recordId, ours: true, ...(claims ? { claims } : {}), startAt, startEnd }; changes.checkAt = this.now() + DUPLICATE_CHECK_MS; }
+    if (more) try { await this.tellMore(row.recordId, more); } catch (_) { }
     await this.keep(changes);
     await this.copy(row, target);
     if (caseId) await this.untell(caseId);
@@ -501,6 +516,8 @@ export class PlayerLedger {
   async checkDuplicates() {
     if (!this.player) return;
     const { several } = await this.lark.find(this.player);
+    // Into the copy too: from now on a claim of this player waits until there is one row again.
+    for (const row of several || []) await this.copy(row, {});
     if (several) await this.hub.report({ id: `two:${this.player.key}`, caseId: "", player: this.player, since: this.now(), code: "duplicate", message: `${PROBLEMS.duplicate} Rows: ${several.map((row) => row.recordId).join(", ")}` });
     else await this.hub.clear(`two:${this.player.key}`);
     await this.keep({ checkAt: null });
@@ -508,11 +525,12 @@ export class PlayerLedger {
 
   // The next moment this player has something to do: a retry, the check for a second row, or forgetting old claims.
   async plan(on = true) {
-    const old = this.now() - KEEP_MS;
+    // A player without a row: every claim and every undo stays known, the row that is added one day begins with them.
+    const old = this.row ? this.now() - KEEP_MS : 0;
     const forget = [...this.cases].filter(([, entry]) => !entry.want && entry.changedAt < old).map(([id]) => id);
     for (const id of forget) this.cases.delete(id);
     for (let i = 0; i < forget.length; i += 100) await this.storage.delete(forget.slice(i, i + 100).map((id) => `case:${id}`));
-    const times = [...this.cases.values()].map((entry) => (entry.want ? (on ? entry.nextAt : null) : entry.changedAt + KEEP_MS + 1)).filter(Boolean);
+    const times = [...this.cases.values()].map((entry) => (entry.want ? (on ? entry.nextAt : null) : this.row ? entry.changedAt + KEEP_MS + 1 : null)).filter(Boolean);
     if (this.checkAt && on) times.push(this.checkAt);
     if (this.dates?.nextAt && on) times.push(this.dates.nextAt);
     if (times.length) await this.storage.setAlarm(Math.max(this.now() + 1_000, Math.min(...times)));
