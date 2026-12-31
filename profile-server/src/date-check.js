@@ -10,7 +10,7 @@ export const dayOnly = (at) => at > 0 && (at + GMT8) % DAY_MS === 0; // 00:00:00
 // The inquiry of an old claim is one text, with a comma between two of them.
 export const namesOf = (inquiry) => String(inquiry ?? "").split(",").map((name) => name.trim()).filter(Boolean);
 
-async function askClaims(env, what, input) {
+export async function askClaims(env, what, input) {
   const answer = await env.CLAIM_LOG.get(env.CLAIM_LOG.idFromName("claims")).ask(what, input);
   if (!answer?.ok) throw new Error(/is not a function/.test(answer?.error) ? "The claim log Worker is still the old version. Deploy it first." : `The claim database: ${answer?.error || "no answer"}`);
   return answer;

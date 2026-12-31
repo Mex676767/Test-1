@@ -86,17 +86,18 @@ test("name edit: read ON writes only the profile and survives a P&L sync; read O
   assert.equal(off.writes().length, 0);
 });
 test("a name edit may add the player's row, with the starting total; a failed one is reported, never sent to P&L", async (t) => {
-  const w = await world(t, { read: true }); w.inPnl(); w.openCase({ "Claim Secret": true, "Released amount": 50 });
+  const w = await world(t, { read: true }); w.inPnl(); w.oldClaim(50, { at: Date.parse("2026-08-05T10:00:00+08:00") }); w.claimDown = true;
+  const silent = await rename(w, "Mr. X"); assert.deepEqual([silent.status, w.profiles().length], [502, 0]); assert.match(silent.error, /Try again in a moment/); w.claimDown = false;
   assert.equal((await rename(w, "Mr. X")).ok, true);
-  assert.deepEqual([w.profiles()[0].Name, w.profiles()[0]["Total Claim"], w.profiles()[0]["Total Bonuses Claimed"]], ["Mr. X", -50, 0]);
+  assert.deepEqual([w.profiles()[0].Name, w.profiles()[0]["Total Claim"], w.profiles()[0]["Total Bonuses Claimed"], w.profiles()[0]["Last Claim Date"]], ["Mr. X", -50, 1, Date.parse("2026-08-05T00:00:00+08:00")]);
   w.onLark = (c) => { if (c.table === T.ZYRA) throw new Error("no connection"); };
   assert.equal((await rename(w, "Mr. Y")).status, 502);
   assert.ok(!w.calls.some((c) => c.table === T.pnl && c.method === "PUT"));
 });
-test("a claim costs 2 Lark calls more, and 4 more the first time a player is seen", async (t) => {
+test("a claim costs 2 Lark calls more, also the first time a player is seen", async (t) => {
   const count = async (options, times) => { const w = await world(t, options); w.inPnl(); w.player(); for (let i = 0; i < times; i++) { await w.save(w.openCase()); await w.settle(); } return w.calls.length; };
   const first = await count({}, 1) - await count({ server: false, write: false }, 1), second = await count({}, 2) - await count({ server: false, write: false }, 2) - first;
-  assert.deepEqual([first, second], [3, 2]);
+  assert.deepEqual([first, second], [2, 2]);
 });
 
 // ---- links ----
@@ -448,7 +449,7 @@ test("script: a row created later already includes older claims; no row: one is 
   await run(w, "save-old", { tables }); await w.hub.setSwitch({ name: "write", on: true, by: "a@x.test" }); await run(w, "top-up", { tables }); await w.settle();
   assert.equal(w.profile(id)["Total Claim"], -505);
   const added = w.profiles().find((f) => f.Username === "player2");
-  assert.deepEqual([w.profiles().length, added["Total Claim"], added["Total Bonuses Claimed"], added.Name], [2, -15, 1, "Ms. Lee"]);
+  assert.deepEqual([w.profiles().length, added["Total Claim"], added["Total Bonuses Claimed"], added.Name], [2, -15, 2, "Ms. Lee"]);
 });
 
 test("script: old case rows that were deleted lower nothing and stop nothing; an undo nobody can see any more is shown", async (t) => {

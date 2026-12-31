@@ -102,13 +102,13 @@ test("the profile server cannot be reached: the claim is saved and the change is
   assert.equal([...w.kv.map.keys()].filter((k) => k.startsWith("profile-out:")).length, 0);
 });
 
-test("no row, player in P&L: starts from Left SW minus SW read before the claim, with the name, then the claim", async (t) => {
+test("no row, player in P&L: starts from the old claims of the claim database, with the name, then the claim", async (t) => {
   const w = await world(t); w.inPnl({ Username: "Player1" });
-  w.openCase({ "Claim Secret": true, "Released amount": 100, Inquiry: ["TOP LTV"] }, { createdAt: AT - 9 * 86_400_000 });
+  w.oldClaim(100, { inquiry: "TOP LTV" });
   const c = w.openCase(); await w.save(c); await w.settle();
   const [f, ...more] = w.profiles();
   assert.equal(more.length, 0);
-  assert.deepEqual([f.Username, f.Brand, f.Name, f["Total Claim"], f["Balance SW"], f["Total Bonuses Claimed"], f["Grace Period"], f["TOP LTV"]], ["Player1", "RM", "Mr. Tan", -118, 1882, 1, 1, 0]);
+  assert.deepEqual([f.Username, f.Brand, f.Name, f["Total Claim"], f["Balance SW"], f["Total Bonuses Claimed"], f["Grace Period"], f["TOP LTV"]], ["Player1", "RM", "Mr. Tan", -118, 1882, 2, 1, 1]);
 });
 test("no row, player not in P&L: starts from 0 (and the first case is a brand of the other table)", async (t) => {
   const w = await world(t); const c = w.openCase({ Brand: "JOM" }); await w.save(c); await w.settle();
@@ -136,13 +136,12 @@ test("a new row fails, then retries: the kept starting total is used, the claim 
     assert.equal(w.calls.filter((call) => call.table === T.pnl).length - reads, saved ? 0 : 2);
   }
 });
-test("the starting total could not be read before the claim: nothing is guessed, it is listed", async (t) => {
+test("P&L could not be read at the claim: the row is written a moment later, nothing is listed", async (t) => {
   const w = await world(t); w.inPnl(); const c = w.openCase();
   let down = true;
   w.onLark = (call) => { if (down && call.table === T.pnl) throw new Error("no connection"); };
-  assert.equal((await w.save(c)).ok, true); down = false; await w.settle();
-  assert.equal(w.profiles().length, 0);
-  assert.equal((await w.hub.overview()).problems[0].code, "start");
+  assert.equal((await w.save(c)).ok, true); await w.settle(); assert.equal(w.profiles().length, 0); down = false; await w.pass(MIN);
+  assert.deepEqual([w.profiles().length, w.profiles()[0]["Total Claim"], w.profiles()[0]["Balance SW"], (await w.hub.overview()).problems], [1, -18, 1982, []]);
 });
 
 test("the same username in two brands: only the right row changes; capital letters: one match works, two do not write", async (t) => {
@@ -271,7 +270,6 @@ test("new formula: claims, edits and undos as before; a player without a row sta
   await w.undo(b); await w.settle(); assert.deepEqual([left(w), w.profiles()[0]["Balance SW"], w.profiles()[0]["Total Bonuses Claimed"]], [-10, 1990, 1]);
 });
 test("new formula: a claim that could not reach the profile at once is still taken off, once, whatever was down", async (t) => {
-  // P&L could not be read before the claim: listed with the old formula (nobody can tell), written with the new one.
   const w = await world(t); w.newFormula = true; w.inPnl(); let down = true;
   w.onLark = (call) => { if (down && call.table === T.pnl) throw new Error("no connection"); };
   await w.save(w.openCase()); down = false; await w.settle(); await w.pass(MIN); assert.equal(left(w), -18); assert.deepEqual((await w.hub.overview()).problems, []);
