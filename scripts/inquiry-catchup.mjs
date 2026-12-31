@@ -79,6 +79,12 @@ export async function inquiryCatchup({ url, secret, mode = "dry", old = OLD, fet
     log(`\nClaims whose row in Customer Approaching has no amount or no tick at Claim Secret: ${n(before.emptyAll)}`);
     for (const one of before.empty) log(`  ${one.brand.padEnd(6)} ${one.caseId}  ${money(one.cents)}  ${[one.noAmount && "no amount", one.noSecret && "not ticked"].filter(Boolean).join(", ")}`);
     if (before.emptyAll > before.empty.length) log(`  and ${n(before.emptyAll - before.empty.length)} more`);
+    if (before.dates?.error) log(`\nLOOK: the dates of the last claims could not be compared: ${before.dates.error}`);
+    else if (before.dates) {
+      log(`\nDate of the last claim of a bonus is not the one of the claim database: ${n(before.dates.differAll)} of ${n(before.dates.profiles)} Player Profile rows. Ticked by hand, so not in the claim database (OK): ${n(before.dates.hand)}. Still being written: ${n(before.dates.waiting)}.`);
+      for (const one of before.dates.differ) log(`  ${one.brand.padEnd(6)} ${one.recordId}  ${one.columns.map(({ column }) => column).join(", ")}`);
+      if (before.dates.differAll > before.dates.differ.length) log(`  and ${n(before.dates.differAll - before.dates.differ.length)} more`);
+    }
     if (before.noNew) log(`\nLOOK: the newest case is ${before.newest ? "more than 24 hours old" : "not there: no case was found"}. Is there a new Customer Approaching table? Its ID must be in DAILY_CHECK_TABLES.`);
     lastCheck.remember(numbers(before));
     log("\nDRY RUN: nothing was written.");

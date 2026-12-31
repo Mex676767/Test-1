@@ -353,7 +353,7 @@ test("no search reads the whole table: the free plan has 5 million reads a day, 
   const w = world(t, { tabRows: 41 });
   for (let i = 0; i < 40; i++) w.old();
   await w.script("start"); await w.claim(18); await w.undo(); await w.claim(5, { env: w.secondSite }); await w.pass(25 * 60 * MIN);
-  w.case(); await w.export(); await w.script("stop-base");
+  w.case(); await w.export(); await w.script("stop-base"); await w.book.claimdates({}); await w.book.olddates({});
   const scans = [...w.storage.plans].filter(([, plan]) => /SCAN (lines|undos)(?! USING (COVERING )?INDEX (lines_to|undos_todo))/.test(plan)).map(([query, plan]) => `${query} -> ${plan}`).filter((text) => !text.startsWith("UPDATE lines SET origin")); // once, at the switch
   assert.deepEqual(scans, []);
   assert.ok(w.storage.plans.size > 20);

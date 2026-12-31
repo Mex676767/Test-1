@@ -10,8 +10,10 @@
 //   case:<record id>   -> one claim: { state, cents, counter, counted, at, want?, tries?, nextAt?, since?, problem? }
 //        state: new (seen, nothing applied) | unknown (an old claim nobody saved here) | applied | base (in the starting total)
 //               | undone.   `want` is the change still to be written: while it is there the claim is pending.
+//   bd:<record id>, dates -> the date of the last claim of each bonus (bonus-dates.js), only with PROFILE_BONUS_DATES "on"
 import { checkWritable, centsIn, COUNTERS, numberIn, PF, startOfRow, toRm } from "../../functions/_lib/player-profile.js";
 import { malaysiaMidnight } from "../../functions/_lib/lark.js";
+import { BonusDates } from "./bonus-dates.js";
 
 export const RETRY_MS = [10_000, 30_000, 2 * 60_000, 10 * 60_000, 30 * 60_000];
 // After that every hour, for as long as it takes: P&L's "Left Secret Wallet" only knows the claims that are in the profile.
@@ -45,8 +47,9 @@ const missing = (error) => Number(error?.code) === 1254043 || /RecordIdNotFound/
 const refused = (error) => Number.isFinite(error?.code) && error.code > 0 && error.retryable !== true;
 
 export class PlayerLedger {
-  constructor({ storage, lark, hub, now = () => Date.now(), background = (promise) => { promise.catch(() => {}); } }) {
+  constructor({ storage, lark, hub, now = () => Date.now(), background = (promise) => { promise.catch(() => {}); }, bonusDates = false }) {
     Object.assign(this, { storage, lark, hub, now, background });
+    this.dates = bonusDates ? new BonusDates(this) : null;
     this.line = Promise.resolve();
     this.cases = new Map();
     this.ready = null;
@@ -57,6 +60,7 @@ export class PlayerLedger {
       const kept = await this.storage.get(["row", "start", "write", "player", "checkAt"]);
       this.row = kept.get("row") || null; this.start = kept.get("start") || null; this.write = kept.get("write") || null;
       this.player = kept.get("player") || null; this.checkAt = kept.get("checkAt") || 0;
+      await this.dates?.load();
     })().catch((error) => { this.ready = null; throw error; });
     return this.ready;
   }
@@ -186,6 +190,25 @@ export class PlayerLedger {
     }));
   }
 
+  // ---- the date of the last claim of each bonus (bonus-dates.js) ----
+  // event: from the claim log; saved: a case was saved; out, take: a case that moved to another brand.
+  async date({ player, what, ...input }) {
+    if (!this.dates || !(await this.hub.switches()).write) return { off: true };
+    await this.know(player);
+    const answer = await this.dates[what](input);
+    await this.plan();
+    return answer;
+  }
+  // fill, filled, look: for the script and the daily check. In the player's line, so no claim is written in between.
+  async dateLook({ player, what, ...input }) {
+    if (!this.dates) return { off: true };
+    await this.know(player);
+    const answer = await this.inLine(() => this.dates[what](input));
+    if (!input.check) await this.plan((await this.hub.switches()).write);
+    return answer;
+  }
+  async retryDates() { await this.load(); return this.dates ? this.dates.retry() : {}; }
+
   // An agent corrected the name. The only other thing that may add a row.
   async name({ player, name }) {
     await this.know(player);
@@ -253,6 +276,7 @@ export class PlayerLedger {
       if (open && this.cases.get(open)?.want && this.cases.get(open).nextAt) due.unshift(open);
       for (const caseId of new Set(due)) await this.tryCase(caseId, switches.epoch);
       if (this.checkAt && this.checkAt <= this.now()) await this.checkDuplicates().catch(() => {});
+      if (this.dates) await this.dates.work().catch((error) => console.warn("Bonus dates", String(error?.message || error).slice(0, 120)));
     } else {
       for (const [caseId, entry] of this.cases) if (entry.want && !entry.told) { await this.tell(caseId, entry, null); await this.keep({ [`case:${caseId}`]: { ...this.cases.get(caseId), told: true } }); }
     }
@@ -490,6 +514,7 @@ export class PlayerLedger {
     for (let i = 0; i < forget.length; i += 100) await this.storage.delete(forget.slice(i, i + 100).map((id) => `case:${id}`));
     const times = [...this.cases.values()].map((entry) => (entry.want ? (on ? entry.nextAt : null) : entry.changedAt + KEEP_MS + 1)).filter(Boolean);
     if (this.checkAt && on) times.push(this.checkAt);
+    if (this.dates?.nextAt && on) times.push(this.dates.nextAt);
     if (times.length) await this.storage.setAlarm(Math.max(this.now() + 1_000, Math.min(...times)));
     else await this.storage.deleteAlarm();
   }

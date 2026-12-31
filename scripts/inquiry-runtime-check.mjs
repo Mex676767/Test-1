@@ -44,5 +44,8 @@ try {
   await ask("claims"); const daily = await ask("daily"), again = await ask("daily"), { out: totals } = await ask("totals");
   right(daily.out.missing.cases === 10 && again.out.missing.cases === 0 && daily.out.profiles === 100 && daily.out.lost === 0, "the daily check adds what is missing, once", [daily, again]);
   right(totals.low === 100 && totals.first.found === 2 * 1_800 + 9 * 1_000 && totals.first.claims === 11, "the claims of one player", totals); right(again.read < 60_000 && again.written < 20, "what the daily check costs", again);
+  const dates = await ask("dates"), cased = await ask("known"), told = await ask("known");
+  right(dates.out.cases === 2_500 && dates.out.old === 18_000 && dates.read < 120_000 && dates.written === 0, "what reading the dates of all claims costs", dates);
+  right(cased.out === 2_500 && told.out === 2_500 && cased.written < 8_000, "whose claim it is, kept once", [cased, told]);
   await finish(`inquiry runtime check ok: one new inquiry reads ${one.read} and writes ${one.written} rows, 16,000 old lines came in with ${old.out.steps} steps (${old.read} rows read, ${old.written} written, the longest step ${old.out.longest} ms), a daily check reads ${again.read}`);
 } catch (error) { await finish(error.message, true); }

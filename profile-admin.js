@@ -15,7 +15,8 @@
     differs: ["The sheet is right", "Is the sheet right for these players? The app then changes their numbers in the table Player Inquiry to those of the sheet.", "Yes, the sheet is right"],
   };
   const SEEN = ["OK, seen", "Take this line off the list? The app never changes a total by itself. The line comes back only when more is missing.", "Yes"];
-  const doneText = (item) => (item.kind === "check" ? SEEN : item.kind === "inquiry" ? INQUIRY_DONE[item.id === "inq:old:differs" ? "differs" : item.code] : item.claimId ? ["Fixed by hand", "Did you correct the player's row in Lark yourself? The app then takes this claim as done and writes nothing.", "Yes, it is corrected"] : null);
+  const SEEN_DATES = ["OK, seen", "Take this line off the list? The app never changes a date by itself here. The line comes back only when the dates are other ones.", "Yes"];
+  const doneText = (item) => (item.kind === "check" ? (item.code === "dates" ? SEEN_DATES : SEEN) : item.kind === "inquiry" ? INQUIRY_DONE[item.id === "inq:old:differs" ? "differs" : item.code] : item.claimId ? ["Fixed by hand", "Did you correct the player's row in Lark yourself? The app then takes this claim as done and writes nothing.", "Yes, it is corrected"] : null);
   const canRetry = (item) => (item.kind === "check" ? item.code === "low" : !["name", "tab", "old"].includes(item.kind && item.code));
   const TABLES = { TC: "Player Profile - TC", ZYRA: "Player Profile - ZYRA" };
   let data = null, asking = "", busy = false, lastLogin = "";
@@ -63,7 +64,7 @@
   }
   function dailyText(daily) {
     if (!daily) return "";
-    const last = daily.last ? ` Last: ${dateTime(daily.last.at)}, ${daily.last.added} missing case(s) added, ${daily.last.low} player(s) with a Total Claim that is too low${daily.last.empty === undefined ? "" : `, ${daily.last.empty} claim(s) with an empty row, ${daily.last.lost} without a row`}.` : "";
+    const last = daily.last ? ` Last: ${dateTime(daily.last.at)}, ${daily.last.added} missing case(s) added, ${daily.last.low} player(s) with a Total Claim that is too low${daily.last.empty === undefined ? "" : `, ${daily.last.empty} claim(s) with an empty row, ${daily.last.lost} without a row`}${daily.last.dates ? `. Dates of the last claims: ${daily.last.dates.differ} player(s) with another date than the claim database, ${daily.last.dates.hand} date(s) ticked by hand (OK)${daily.last.dates.undone ? `, ${daily.last.dates.undone} date(s) without a claim that is open in the claim log but not in its row (OK)` : ""}${daily.last.dates.waiting ? `, ${daily.last.dates.waiting} still being written` : ""}` : ""}.` : "";
     return `<p class="bonus-admin-help">Daily check: ${daily.on ? `ON, next ${dateTime(daily.next)}` : "OFF"}.${last}</p>`;
   }
   function draw() {

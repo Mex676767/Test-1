@@ -8250,6 +8250,7 @@ chatListEl.addEventListener("click", async (e) => {
         s.gracePeriodActivated = true;
         s.inquiry = ["Grace Period"];
         s.status = "Activated";
+        reportClaim(chatId, null, { activated: true });
       } else {
         const amount = graceClaimAmount(display) || graceTerms(display).bonus;
         atlApprovedBy = await atlApprovalFor(amount, "Grace Period");
@@ -8389,7 +8390,7 @@ chatListEl.addEventListener("click", async (e) => {
         const res = await fetch("/lark-record", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ recordId: s.caRecordId, unclaim: true, agentName: selectedAgent, username: s.username, clearDoubleBonusAck: !!s.doubleBonusAck }),
+          body: JSON.stringify({ recordId: s.caRecordId, unclaim: true, agentName: selectedAgent, username: s.username, brand: s.brand, clearDoubleBonusAck: !!s.doubleBonusAck }),
         });
         const data = await res.json();
         if (!data.ok) throw new Error(data.error || "Unclaim failed");
@@ -8402,7 +8403,7 @@ chatListEl.addEventListener("click", async (e) => {
       return;
     }
     s.unclaimInFlight = false;
-    reportClaim(chatId, null);
+    reportClaim(chatId, null, wasGraceActivationOnly ? { activation: true } : {});
     clearRecordRetry(chatId);
     delete s.pendingSave;
     if (s.caRecordId) dropUnsavedCase(s.caRecordId);
@@ -8460,6 +8461,7 @@ chatListEl.addEventListener("click", async (e) => {
   if (btn.dataset.action === "reactivateGracePeriod") {
     const wasClaimed = !!s.claimedPrograms.gracePeriod;
     s.gracePeriodActivated = true;
+    reportClaim(chatId, null, { activated: true });
     s.claimedPrograms.gracePeriod = false;
     s.inquiry = ["Grace Period"];
     s.status = "Activated";
@@ -9093,7 +9095,9 @@ function reportUnknownTick(chatId, ticked, auto, extra = {}) {
   return run;
 }
 
-function reportClaim(chatId, claim) {
+// claim: a claim, or null for an undo. more: { activated: true } = Grace Period was activated (no claim, only its time is kept);
+// { activation: true } with an undo = the activation itself was undone.
+function reportClaim(chatId, claim, more = {}) {
   const s = state[chatId];
   if (s?.lookupReadOnly) return;
   if (previewMode || !s || !selectedAgent || s.training) return;
@@ -9102,16 +9106,18 @@ function reportClaim(chatId, claim) {
   const threadId = live ? live[2] : archived ? archived[1] : "";
   const eventTime = Math.max(Date.now(), (s.lastClaimEventTime || 0) + 1);
   s.lastClaimEventTime = eventTime;
-  const body = { caseChatId: live ? live[1] : "", agentName: selectedAgent, username: s.username, brand: s.brand, caRecordId: s.caRecordId, accountKey: s.liveChatAccount || currentLiveChatAccount, eventTime, threadId, chatId: live ? live[1] : String(chatId), ...(claim ? { claim } : { remove: true }) };
+  const body = { caseChatId: live ? live[1] : "", agentName: selectedAgent, username: s.username, brand: s.brand, caRecordId: s.caRecordId, accountKey: s.liveChatAccount || currentLiveChatAccount, eventTime, threadId, chatId: live ? live[1] : String(chatId), ...(claim ? { claim } : more.activated ? {} : { remove: true }), ...more };
+  if (more.activated && !s.caRecordId) return;
+  const say = more.activated ? () => {} : setStatus; // an activation gives out nothing: no message about claiming again
   const send = (attempt = 0) => fetch("/claim-log", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
     .then(response => { if (response.status && response.status !== 200 && response.status !== 400) throw new Error("not saved"); return response.json(); }).then(data => {
-      if (data.ok && data.atlNotSaved && data.warnings?.length === 1) setStatus("Bonus claimed and logged, but the ATL name could not be saved in Lark. Tell your ATL. Do not claim again.", "error");
-      else if (data.warnings?.length || !data.ok) setStatus("Bonus action completed, but claim logging needs attention. Do not claim again.", "error");
+      if (data.ok && data.atlNotSaved && data.warnings?.length === 1) say("Bonus claimed and logged, but the ATL name could not be saved in Lark. Tell your ATL. Do not claim again.", "error");
+      else if (data.warnings?.length || !data.ok) say("Bonus action completed, but claim logging needs attention. Do not claim again.", "error");
     })
     .catch(() => {
       if (attempt < 2) setTimeout(() => send(attempt + 1), 1000 * (attempt + 1));
-      else if (keepClaimReports([...keptClaimReports(), body])) setStatus("Bonus action completed. Its log line is sent again by itself. Do not claim again.", "info");
-      else setStatus("Claim logging response was lost. Do not claim again.", "error");
+      else if (keepClaimReports([...keptClaimReports(), body])) say("Bonus action completed. Its log line is sent again by itself. Do not claim again.", "info");
+      else say("Claim logging response was lost. Do not claim again.", "error");
     });
   send();
 }

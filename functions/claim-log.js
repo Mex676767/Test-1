@@ -2,6 +2,7 @@ import { adapt } from "./_lib/adapt.js";
 import { isTrainingWrite, isTrainingRecord } from './_lib/training.js';
 import { persistClaimHistory, ATL_NOT_SAVED } from './_lib/claim-history.js';
 import { claimServerOn } from './_lib/claim-server.js';
+import { claimDate } from './_lib/profile-server.js';
 import { RETENTION_SECONDS } from './_lib/case-context.js';
 import { putRetained } from './_lib/retained-kv.js';
 
@@ -26,8 +27,14 @@ export async function handler(event) {
     if (!threadId && !chatId) return reply(400, { ok: false, error: "threadId or chatId is required." });
     if ((threadId && !ID.test(threadId)) || (chatId && !ID.test(chatId))) return reply(400, { ok: false, error: "Invalid chat id." });
 
+    // Grace Period activated: no claim, so no line in the claim log. Only its date goes to the Player Profile.
+    if (body.activated === true) {
+      claimDate(event, body, "activate");
+      return reply(200, { ok: true, activated: true });
+    }
     if (body.remove === true) {
       const warnings = await persistClaimHistory(event.env, body);
+      claimDate(event, body, body.activation === true ? "deactivate" : "undo");
       const prefixes = [threadId && claimPrefix(threadId, "", agent), chatId && claimPrefix("", chatId, agent)].filter(Boolean);
       for (const prefix of prefixes) {
         const listed = await kv.list({ prefix, limit: 100 });
@@ -53,6 +60,7 @@ export async function handler(event) {
     await putRetained(kv, `${claimPrefix(threadId, chatId, agent)}${program}`, "1", metadata);
     if (!(await kv.get("meta:claims-since"))) await kv.put("meta:claims-since", String(at));
     const warnings = saved || await persistClaimHistory(event.env, body);
+    claimDate(event, body, "claim");
     return reply(200, { ok: true, warnings, ...(warnings.includes(ATL_NOT_SAVED) ? { atlNotSaved: true } : {}) });
   } catch (err) {
     return reply(500, { ok: false, error: err.message });

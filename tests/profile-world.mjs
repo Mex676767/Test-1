@@ -16,6 +16,7 @@ import { dailyOf } from "../profile-server/src/daily-check.js";
 import { ClaimBookWithOld } from "../claim-server/src/old-claims.js";
 import { answer as claimAnswer } from "../claim-server/src/routes.js";
 import { handleRequest } from "../profile-server/src/routes.js";
+import { datesOn } from "../profile-server/src/date-check.js";
 
 export const SECRET = "test-profile-secret-0123456789-0123456789";
 const SERVER = "https://profile.test";
@@ -88,9 +89,9 @@ class Sheet {
   }
 }
 
-export async function world(t, { write = true, read = false, seeded = true, server = true, inquiries = false, daily = false, tabRows } = {}) {
+export async function world(t, { write = true, read = false, seeded = true, server = true, inquiries = false, daily = false, dates = false, tabRows } = {}) {
   const realNow = Date.now, realFetch = globalThis.fetch, started = realNow();
-  const w = { offset: 0, tables: {}, calls: [], sent: [], down: false, onLark: null, serverDown: false, background: [], kv: new Kv(), sheet: new Sheet() };
+  const w = { offset: 0, tables: {}, columns: {}, calls: [], sent: [], down: false, onLark: null, serverDown: false, background: [], kv: new Kv(), sheet: new Sheet() };
   const clock = () => AT + w.offset + (realNow() - started);
   Date.now = clock;
   t.after(() => { Date.now = realNow; globalThis.fetch = realFetch; });
@@ -123,7 +124,7 @@ export async function world(t, { write = true, read = false, seeded = true, serv
     w.calls.push(call);
     if (w.down) return json({ code: 1255040, msg: "internal server error" }, 500);
     const run = () => {
-      if (call.kind === "fields") return json({ code: 0, data: { items: [] } });
+      if (call.kind === "fields") return json({ code: 0, data: { items: w.columns[table] || [] } });
       if (call.kind === "search") {
         const found = [...rows.values()].filter((row) => (body.filter?.conditions || []).every(({ field_name: name, operator, value: [value] }) => (operator === "contains" ? words(row.fields[name]).toLowerCase().includes(value.toLowerCase()) : words(row.fields[name]) === value)));
         const from = Number(searchParams.get("page_token")) || 0, size = Number(searchParams.get("page_size"));
@@ -171,7 +172,8 @@ export async function world(t, { write = true, read = false, seeded = true, serv
   let olds = 0;
   w.oldClaim = (amount, over = {}) => { const row = { case_id: `recOld${String(++olds).padStart(6, "0")}`, chat: "CHAT1", thread: `TO-${olds}`, account: "", agent: "Amy", brand: "RM", program: "", inquiry: "TOP P&L", amount, at: 1, atl: "", username: "player1", source: "July", note: "", ...over }, names = Object.keys(row); claimBook.sql.exec(`INSERT INTO old_claims (${names.join(", ")}) VALUES (${names.map(() => "?").join(", ")})`, ...Object.values(row)); return row.case_id; };
   w.dailyOn = daily;
-  const makeHub = () => new ProfileHub({ storage: hubStorage, daily: dailyOf({ ...workerEnv, DAILY_CHECK: w.dailyOn ? "on" : "off", DAILY_CHECK_TABLES: T.ca, DAILY_CHECK_REPLACED: w.replaced || "" }), lark: profileLark(workerEnv), inquiries: { table: inquiryTable(workerEnv), sheet: inquirySheet(workerEnv), ...(tabRows ? { tabRows } : {}) }, wake: (player) => ledgerFor(player.key).run(), now: clock, background });
+  w.datesOn = (on) => { workerEnv.PROFILE_BONUS_DATES = on ? "on" : "off"; forgetSwitches(); }; w.datesOn(dates);
+  const makeHub = () => new ProfileHub({ storage: hubStorage, daily: dailyOf({ ...workerEnv, DAILY_CHECK: w.dailyOn ? "on" : "off", DAILY_CHECK_TABLES: T.ca, DAILY_CHECK_REPLACED: w.replaced || "" }), lark: profileLark(workerEnv), inquiries: { table: inquiryTable(workerEnv), sheet: inquirySheet(workerEnv), ...(tabRows ? { tabRows } : {}) }, wake: (player) => ledgerFor(player.key).run(), datesOf: async (player) => structuredClone(await ledgerFor(player.key).dateLook({ player, what: "look", wake: true })), now: clock, background });
   // `oldHeld`: the old rows wait, so a test can look at the time before they are in.
   const heldHub = () => { const hub = makeHub(), { oldDue } = hub.book; hub.book.oldDue = async function () { return w.oldHeld ? 0 : oldDue.call(this); }; return hub; };
   w.hub = heldHub();
@@ -180,12 +182,12 @@ export async function world(t, { write = true, read = false, seeded = true, serv
     const kept = objects.get(key);
     if (kept && !restart) return kept.ledger;
     const storage = kept?.storage || new Storage();
-    const hub = { switches: () => w.hub.switches(), find: (p) => w.hub.find(p), keepRow: async (p, r) => w.hub.keepRow(p, r), report: (item) => w.hub.report(item), clear: (id) => w.hub.clear(id), only: (p, id) => w.hub.only(p, id) };
-    const ledger = new PlayerLedger({ storage, lark: profileLark(workerEnv), hub, now: clock, background });
+    const hub = { switches: () => w.hub.switches(), find: (p) => w.hub.find(p), keepRow: async (p, r) => w.hub.keepRow(p, r), report: (item) => w.hub.report(item), clear: (id) => w.hub.clear(id), only: (p, id) => w.hub.only(p, id), knowCases: async (p, ids) => { if (w.hubDown) throw new Error("hub down"); return w.hub.knowCases(p, ids); } };
+    const ledger = new PlayerLedger({ storage, lark: profileLark(workerEnv), hub, now: clock, background, bonusDates: datesOn(workerEnv) });
     objects.set(key, { ledger, storage });
     return ledger;
   };
-  const hubStub = new Proxy({}, { get: (_, name) => (name === "inquiries" ? (what, ...input) => w.hub.book[what](...input).catch((error) => { if (error.status === 400) return { refused: error.message }; throw error; })
+  const hubStub = new Proxy({}, { get: (_, name) => (name === "then" ? undefined : name === "inquiries" ? (what, ...input) => w.hub.book[what](...input).catch((error) => { if (error.status === 400) return { refused: error.message }; throw error; })
     : name === "inquiryReport" ? async (query) => w.hub.reportOf(query) : name === "inquiryDetail" ? async (query, how) => w.hub.detail(query, how) : name === "inquiryOptions" ? async () => w.hub.options()
     : name === "checkStart" ? (mode) => w.hub.daily.start(mode).catch((error) => { if (error.status === 400) return { refused: error.message }; throw error; })
     : name === "checkResult" ? (id) => w.hub.daily.result(id) : name === "checkResolve" ? (id, how) => w.hub.daily.resolve(id, how)
@@ -227,6 +229,8 @@ export async function world(t, { write = true, read = false, seeded = true, serv
   if (inquiries) { await hubStorage.put("inquiriesReady", { at: 1 }); await w.hub.setSwitch({ name: "inquiries", on: true, by: "admin@x.test" }); }
   forgetSwitches();
 
+  // A request to the Worker, as the admin page's server makes it.
+  w.api = async (what, body = {}) => { const answer = await handleRequest(new Request(`${SERVER}/${what}`, { method: "POST", headers: { Authorization: `Bearer ${SECRET}` }, body: JSON.stringify(body) }), workerEnv); await w.settle(); return answer.json(); };
   // ---- what an agent does ----
   w.event = (body, extra = {}) => ({ httpMethod: "POST", headers: {}, env, body: JSON.stringify(body), waitUntil: background, ...extra });
   w.player = (over = {}) => w.row(over.table || T.ZYRA, { Username: "player1", Brand: "RM", "Total Claim": -500, "Balance SW": 1500, "Total Bonuses Claimed": 10, "Grace Period": 4, "TOP LTV": 1, ...over.fields }, { createdAt: Date.parse("2026-12-28T20:00:00+08:00"), ...over });

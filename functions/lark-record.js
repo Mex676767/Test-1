@@ -243,6 +243,16 @@ async function recordHandler(event) {
         if (excluded) return { statusCode: 200, body: JSON.stringify({ ok: true, skipped: true, excluded: true }) };
       } catch (_) { }
     }
+    // The row was deleted in Lark: there is nothing to clear any more, but the claim is still undone in the Player Profile. The
+    // widget then writes the undo into the claim log, as always.
+    if (body?.unclaim && recordId && recordMissing(err)) {
+      const profile = claimWatch(event, recordId, body, null);
+      const none = { "Inquiry": [], "Claim Secret": false };
+      await profile.before(none);
+      profile.after(none);
+      await dropSave(event.env, agentName, recordId);
+      return { statusCode: 200, body: JSON.stringify({ ok: true, gone: true }) };
+    }
     if (body?.retry && recordMissing(err)) {
       await dropSave(event.env, agentName, recordId);
       return { statusCode: 410, body: JSON.stringify({ ok: false, gone: true, error: "The row in Customer Approaching was deleted." }) };
