@@ -206,11 +206,12 @@ test("the profile server is away: the claim is saved, the dates wait on the site
 // ---- the script ----
 const memory = () => { const kept = {}; return { read: (part) => kept[part] || null, write: (part, value) => { kept[part] = structuredClone(value); } }; };
 const JULY = "tblJuly00001";
-const BACKUP = "tblBackup0001", COPY = "tblBackup0002";
-const script = async (w, mode, over = {}) => { w.said = []; w.dryRuns ||= memory(); return bonusDates({ url: "https://profile.test", secret: SECRET, mode, months: [{ name: "July", table: JULY, column: "Created on" }, { name: "December", table: T.ca, column: "" }], backups: [{ name: "The backup", table: BACKUP }, { name: "The copy", table: COPY }], pause: (time) => w.pass(time), log: (line) => w.said.push(String(line)), dryRuns: w.dryRuns, question: async () => "YES", ...over }); };
+const BACKUP = "tblBackup0001", COPY = "tblBackup0002", NEWEST = "tblGrace00001", OLDER = "tblGrace00002";
+const script = async (w, mode, over = {}) => { w.said = []; w.dryRuns ||= memory(); return bonusDates({ url: "https://profile.test", secret: SECRET, mode, months: [{ name: "July", table: JULY, column: "Created on" }, { name: "December", table: T.ca, column: "" }], backups: [{ name: "The backup", table: BACKUP }, { name: "The copy", table: COPY }], graceBackups: [{ name: "Newest", table: NEWEST }, { name: "Older", table: OLDER }], pause: (time) => w.pass(time), log: (line) => w.said.push(String(line)), dryRuns: w.dryRuns, question: async () => "YES", ...over }); };
 const filledWorld = async (t) => {
   const w = await start(t, { inquiries: true }); w.tables[JULY] = new Map();
   for (const table of [BACKUP, COPY]) w.row(table, { Username: "player1", Brand: "RM", Inquiry: ["24D"], "Claim Secret": true, "Released amount": 99, Status: "Activated" }); // a row nobody asks for
+  for (const table of [NEWEST, OLDER]) w.row(table, { Username: "player1", Brand: "RM", Inquiry: ["KYC"], Status: "Solved", "Created on": ms("2026-12-20T10:00:00") });
   for (const table of [T.TC, T.ZYRA]) w.columns[table] = [{ field_name: "Username", type: 1 }, ...DATE_COLUMNS.map((name) => ({ field_name: name, type: 5 }))];
   const id = w.player(), two = w.player({ fields: { Username: "player2", Brand: "JOM" }, table: T.TC });
   w.logged = w.openCase({ Inquiry: ["7D"], "Claim Secret": true, "Released amount": 18 }); w.claimLine(w.logged, 18, { program: "riskPlayer", inquiry: "7D", at: AT - 3 * HOUR });
@@ -270,13 +271,28 @@ test("the script: a claim whose case is gone from the December table gets its pl
   assert.deepEqual([(await day(w)).differ, (await listed(w)).length], [0, 0], "the daily check knows whose they are");
   assert.ok(!w.writes().some((call) => [BACKUP, COPY].includes(call.table)));
 });
+test("the script: Grace Period activations of removed December rows come from the backups, each record ID once, with the time in Created on", async (t) => {
+  const { w, id, two } = await filledWorld(t), copied = ms("2026-12-28T23:00:00"), before = (await script(w, "dry")).counts, exact = (counts, key) => counts.get(key).exact;
+  const put = (table, id, time, over = {}) => w.row(table, { Username: "player1", Brand: "RM", Inquiry: ["Grace Period"], Status: "Activated", "Created on": ms(time), ...over }, { id, createdAt: copied });
+  put(NEWEST, "recGrace0001", "2026-12-18T14:05:00"); put(OLDER, "recGrace0001", "2026-12-19T09:00:00"); // in both: once, the newest backup
+  put(OLDER, "recGrace0002", "2026-12-17T08:30:00", { Username: "player2", Brand: "JOM" }); // only in the older one
+  put(NEWEST, "recGrace0003", "2026-12-19T10:00:00", { Status: "Given" }); put(NEWEST, "recGrace0004", "2026-12-19T11:00:00", { Inquiry: ["TOP LTV"] });
+  // Still in the December table, whatever its status is there: the backups are not asked.
+  for (const status of ["Not given", "Activated"]) { const c = w.openCase({ Username: "player2", Brand: "JOM", Inquiry: ["Grace Period"], Status: status }, { createdAt: ms("2026-12-12T09:00:00") }); put(NEWEST, c, "2026-12-22T09:00:00", { Username: "player2", Brand: "JOM" }); put(OLDER, c, "2026-12-23T09:00:00", { Username: "player2", Brand: "JOM" }); }
+  const dry = await script(w, "dry"), said = w.said.join("\n");
+  assert.deepEqual([dry.graceBackups, exact(dry.counts, "ZYRA|Grace Activated") - exact(before, "ZYRA|Grace Activated"), exact(dry.counts, "TC|Grace Activated") - exact(before, "TC|Grace Activated")], [[1, 1], 1, 2]);
+  assert.match(said, /not in the December table any more: 2\. Found in\n  "Newest": 1\n  "Older": 1/); assert.ok(!/player1|player2|recGrace/.test(said));
+  await script(w, "save"); await w.pass(5 * MIN);
+  assert.deepEqual([dates(w, id)["Grace Activated"], dates(w, two, T.TC)["Grace Activated"]], [ms("2026-12-18T14:05:00"), ms("2026-12-17T08:30:00")]);
+  assert.equal((await script(w, "dry")).would.all, 0); assert.ok(!w.writes().some((call) => [NEWEST, OLDER].includes(call.table)));
+});
 test("the script: a backup table that cannot be read, or is empty, stops it", async (t) => {
   const { w } = await filledWorld(t); await script(w, "dry");
-  for (const [table, name] of [[BACKUP, "The backup"], [COPY, "The copy"]]) {
+  for (const [table, name] of [[BACKUP, "The backup"], [COPY, "The copy"], [NEWEST, "Newest"], [OLDER, "Older"]]) {
     w.onLark = (call) => (call.table === table ? new Response(JSON.stringify({ code: 1254041, msg: "TableIdNotFound" }), { headers: { "content-type": "application/json" } }) : null);
     for (const mode of ["dry", "save"]) await assert.rejects(script(w, mode), new RegExp(`The backup table "${name}" .* could not be read: .*Nothing was written`));
   }
-  w.onLark = null; w.tables[COPY].clear(); await assert.rejects(script(w, "dry"), /"The copy" .* is empty/); assert.equal(dateWrites(w).length, 0);
+  w.onLark = null; const rows = w.tables[COPY]; w.tables[COPY] = new Map(); await assert.rejects(script(w, "dry"), /"The copy" .* is empty/); w.tables[COPY] = rows; w.tables[OLDER].clear(); await assert.rejects(script(w, "dry"), /"Older" .* is empty/); assert.equal(dateWrites(w).length, 0);
 });
 test("the script: a day-only claim of December gets the time of its case, only when that is on the same day", async (t) => {
   const { w, id } = await filledWorld(t), old = (at, made, inquiry) => { const c = w.openCase({ Inquiry: [inquiry], "Claim Secret": true, "Released amount": 40 }, { createdAt: ms(made) }); w.oldClaim(40, { case_id: c, inquiry, at: ms(at), source: "December" }); return c; };

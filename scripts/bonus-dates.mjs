@@ -16,7 +16,8 @@
 //   ticked by hand      cases of the December table with a bonus and a tick at Claim Secret, but no open claim in the claim
 //                       database: the time of the case.
 //   Grace Activated     cases with the status "Activated": the time of the case. Not from September and October, where the tables
-//                       only know when they were copied.
+//                       only know when they were copied. Rows that are no longer in the December table: from five backups of it,
+//                       each record ID once, with the time in "Created on". A row that is in the December table counts there only.
 // First it looks if the 18 date columns are in both tables, with the exact names and the type Date. If not, --save stops.
 // The profile Worker writes, for each player in the player's own line: a claim or an undo that is made during the run stays right,
 // and a newer date is never replaced by an older one. So it can be stopped and run again.
@@ -32,20 +33,23 @@ export const DECEMBER = Date.parse("2026-12-01T00:00:00+08:00");
 const MONTHS = LEFT_OUT_MONTHS.filter(({ time }) => time).map(({ name, table, time }) => ({ name, table, column: time === "lark" ? "" : time }));
 // Copies of the December table with the same record IDs (owner, 31/12/2026), the one to ask first in front.
 const BACKUPS = [{ name: "December - Customer approaching backup", table: "tblgf4fwa5s8bwju" }, { name: "December - Customer approaching Copy", table: "tblgN0xcmqFMPGXA" }];
+// For the Grace Period activations of removed rows, the newest first (owner, 31/12/2026). "Created on" has the time of the case;
+// the created time of such a row is only when the copy was made.
+const GRACE_BACKUPS = [{ name: "Backup 28Dec 11PM", table: "tblEOpvf0sBu6tWu" }, { name: "Copy", table: "tblgN0xcmqFMPGXA" }, { name: "Backup -26Dec", table: "tblkJn8WvsOzS8YI" }, { name: "Back up 2", table: "tblLagst7OQ34e25" }, { name: "backup", table: "tblgf4fwa5s8bwju" }];
 const dayOf = (at) => Math.floor((at + 8 * 3_600_000) / 86_400_000); // in Malaysia
 const TABLES = { TC: "Player Profile - TC", ZYRA: "Player Profile - ZYRA" };
 const PLAYERS = 50, CASES = 500;
 const n = (value) => Number(value || 0).toLocaleString("en-US");
 const times = (count, one, more = `${one}s`) => `${n(count)} ${count === 1 ? one : more}`;
 
-export async function bonusDates({ url, secret, mode = "dry", dayOnlyOk = false, months = MONTHS, backups = BACKUPS, fetcher = fetch, pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = console.log, dryRuns, question, now }) {
+export async function bonusDates({ url, secret, mode = "dry", dayOnlyOk = false, months = MONTHS, backups = BACKUPS, graceBackups = GRACE_BACKUPS, fetcher = fetch, pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = console.log, dryRuns, question, now }) {
   let address;
   try { address = new URL(String(url || "").trim()); } catch (_) { throw new Error("PROFILE_SERVER_URL is empty or not a web address. Set it again in this window."); }
   if (address.protocol !== "https:" && !(address.protocol === "http:" && ["127.0.0.1", "localhost"].includes(address.hostname))) throw new Error("PROFILE_SERVER_URL must start with https://");
   const base = String(url).trim().replace(/\/+$/, ""), key = String(secret || "").trim();
   if (key.length < 32) throw new Error("PROFILE_SECRET is empty or too short. Set it again in this window.");
   const caseTable = months.at(-1).table; // the table in use
-  const lastCheck = goLiveCheck({ part: "bonus-dates", url: base, tables: [...months, ...backups].map(({ table }) => table), dryRuns, question, now, log }), dryRun = mode === "save" ? lastCheck.dryRun() : null;
+  const lastCheck = goLiveCheck({ part: "bonus-dates", url: base, tables: [...months, ...backups, ...graceBackups].map(({ table }) => table), dryRuns, question, now, log }), dryRun = mode === "save" ? lastCheck.dryRun() : null;
 
   const ask = async (what, body = {}) => {
     for (let attempt = 0; ; attempt++) {
@@ -82,25 +86,38 @@ export async function bonusDates({ url, secret, mode = "dry", dayOnlyOk = false,
   const { rows: caseRows } = await pages("scan", { what: "cases", table: caseTable }, "pageToken"), cases = new Map(caseRows.map((row) => [row.caseId, row]));
   log(`Read ${times(cases.size, "case")} of Customer Approaching.`);
   // Only whose case it was. Nothing else of a backup row is used, and it is never a case of its own.
-  const owners = [];
-  for (const { name, table } of backups) {
-    let rows;
-    try { ({ rows } = await pages("scan", { what: "cases", table }, "pageToken")); }
+  const owners = [], backupOf = async ({ name, table }, body) => {
+    let got;
+    try { got = await pages("scan", { ...body, table }, "pageToken"); }
     catch (error) { throw new Error(`The backup table "${name}" (${table}) could not be read: ${error.message} Nothing was written.`); }
-    if (!rows.length) throw new Error(`The backup table "${name}" (${table}) is empty. Nothing was written.`);
+    if (!got.read) throw new Error(`The backup table "${name}" (${table}) is empty. Nothing was written.`);
+    return got;
+  };
+  for (const { name, table } of backups) {
+    const { rows } = await backupOf({ name, table }, { what: "cases" });
     owners.push({ name, found: 0, rows: new Map(rows.filter(({ username }) => username).map(({ caseId, username, brand }) => [caseId, { username, brand }])) });
     log(`Read ${times(rows.length, "row")} of "${name}".`);
   }
-  const activated = [];
+  const activated = [], isGrace = ({ inquiry }) => inquiry.includes("Grace Period");
+  const timed = (row, name, column) => {
+    const start = Date.parse(`${{ July: "2026-07", August: "2026-08", November: "2026-11", December: "2026-12" }[name]}-01T00:00:00+08:00`), at = column ? createdOn(row.made) : row.createdAt;
+    // Not near the month of its table: not the time of the case.
+    return { ...row, at: at > 0 && (!column || (at >= start - 31 * 86_400_000 && at < start + 62 * 86_400_000)) ? at : 0 };
+  };
   for (const { name, table, column } of months) {
-    const { rows, read } = await pages("scan", { what: "activated", table, column }, "pageToken"), start = Date.parse(`${{ July: "2026-07", August: "2026-08", November: "2026-11", December: "2026-12" }[name]}-01T00:00:00+08:00`);
-    for (const row of rows) {
-      const at = column ? createdOn(row.made) : row.createdAt;
-      // Not near the month of its table: not the time of the case.
-      activated.push({ ...row, at: at > 0 && (!column || (at >= start - 31 * 86_400_000 && at < start + 62 * 86_400_000)) ? at : 0 });
-    }
+    const { rows, read } = await pages("scan", { what: "activated", table, column }, "pageToken");
+    activated.push(...rows.map((row) => timed(row, name, column)));
     log(`Read ${times(read, "case")} of ${name}: ${n(rows.length)} with the status Activated.`);
   }
+
+  const seen = new Set(activated.map(({ caseId }) => caseId)), graceFound = [];
+  for (const { name, table } of graceBackups) {
+    const { rows, read } = await backupOf({ name, table }, { what: "activated", column: "Created on" }), fresh = rows.filter((row) => isGrace(row) && !cases.has(row.caseId) && !seen.has(row.caseId));
+    for (const row of fresh) { seen.add(row.caseId); activated.push(timed(row, "December", "Created on")); }
+    graceFound.push({ name, found: fresh.length });
+    log(`Read ${times(read, "row")} of "${name}" for the Grace Period activations.`);
+  }
+  const graceAll = graceFound.reduce((sum, { found }) => sum + found, 0);
 
   // ---- whose claims these are ----
   const players = new Map(), counts = new Map(), noColumn = new Map(), only = { all: 0, december: 0, cased: 0 }, left = { noPlayer: 0, noRow: 0, brand: 0 };
@@ -153,7 +170,7 @@ export async function bonusDates({ url, secret, mode = "dry", dayOnlyOk = false,
   for (const { caseId, username, brand, inquiry, at } of activated) {
     const player = playerOf(username, brand);
     if (!player) continue;
-    if (!inquiry.includes("Grace Period")) { notGrace += 1; continue; }
+    if (!isGrace({ inquiry })) { notGrace += 1; continue; }
     count(player.group, GRACE_ACTIVATED, at ? "exact" : "none");
     if (at) entry(player, caseId).act = at;
   }
@@ -205,6 +222,8 @@ export async function bonusDates({ url, secret, mode = "dry", dayOnlyOk = false,
   log(`${left.noPlayer ? "LOOK: claims" : "Claims"} still without a player, left out: ${n(left.noPlayer)}`);
   if (left.brand) log(`Claims of a brand without a profile table, left out: ${n(left.brand)}`);
   if (notGrace) log(`Cases with the status Activated but not the inquiry Grace Period, left out: ${n(notGrace)}`);
+  log(`Grace Period activations that are not in the December table any more: ${n(graceAll)}. Found in`);
+  for (const { name, found } of graceFound) log(`  "${name}": ${n(found)}`);
   log("Grace Activated of September and October: left out, these tables do not know the time of a case.");
   if (would) {
     log(`\nPlayers with a date: ${n(all)}. ${n(would.noRow)} of them have no Player Profile row: the app keeps their dates and writes them when the row is there.`);
@@ -217,8 +236,8 @@ export async function bonusDates({ url, secret, mode = "dry", dayOnlyOk = false,
 
   if (wrong.length) log(`\nSTOP: ${times(wrong.length, "date column")} missing or wrong, see the top. --save does not start.`);
 
-  const numbers = [`Old claims with only a day: ${n(only.all)}, from 01/12/2026: ${n(only.december)}, with the time of their case: ${n(only.cased)}`, `Username from a backup: ${owners.map(({ found }) => n(found)).join(" and ")}, still without a player: ${n(left.noPlayer)}`, `Ticked by hand: ${n(sum("hand"))}`, `Players: ${n(all)}`, `Cells to write: ${would ? n(would.all) : "not counted, the setting is off"}`];
-  const answer = { on, wrong, counts, only, hand: sum("hand"), none: sum("none"), players: all, would, noColumn, left, backups: owners.map(({ found }) => found), stop };
+  const numbers = [`Old claims with only a day: ${n(only.all)}, from 01/12/2026: ${n(only.december)}, with the time of their case: ${n(only.cased)}`, `Username from a backup: ${owners.map(({ found }) => n(found)).join(" and ")}, still without a player: ${n(left.noPlayer)}`, `Grace Period activations from the backups: ${n(graceAll)}`, `Ticked by hand: ${n(sum("hand"))}`, `Players: ${n(all)}`, `Cells to write: ${would ? n(would.all) : "not counted, the setting is off"}`];
+  const answer = { on, wrong, counts, only, hand: sum("hand"), none: sum("none"), players: all, would, noColumn, left, backups: owners.map(({ found }) => found), graceBackups: graceFound.map(({ found }) => found), stop };
   if (mode === "dry") {
     if (on) lastCheck.remember(numbers);
     log(`\nDRY RUN: nothing was written.${on ? "" : " Before --save: set PROFILE_BONUS_DATES to \"on\", deploy the profile Worker, and do the dry run again."}`);
