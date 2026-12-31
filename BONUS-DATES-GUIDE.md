@@ -54,15 +54,18 @@ node "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\bonus-date
 It takes a few minutes, writes nothing, and shows numbers only. At the top it says if the 18 columns are right in both tables, and names each one that is missing or not of the type Date. **Send me the whole output.** Look at the lines
 - "from 01/12/2026 or later": these claims have only a day. They get the time of their case when it is on the same day. When "Not known" is not 0, the script says STOP, and we decide first.
 - "not in the December table any more": for these cases the username and brand come from the two December backup tables. "Still without a player" should be about 2.
-- "open in the claim log, but the row has no tick": when an agent undoes a claim that **another** agent made on the same case, the claim log keeps it open. Such a claim would get a date, and the bonus would look claimed. When this is not 0, we look at it together before `--save`.
-- "Grace Period activations that are not in the December table any more": from five backups of that table, about 656. The line below it says how many of them are something else in a newer backup: claimed since then, or undone. They are counted. When "not claimed" is not 0, we look at that number together first.
+- "open in the claim log, but the row has no tick": when an agent undoes a claim that **another** agent made on the same case, the claim log keeps it open. Such a claim would get a date, and the bonus would look claimed.
+- "open in the claim log, but the row is ticked for another bonus": the same, when another bonus was claimed on the case after that.
+- "Grace Period activations that are not in the December table any more": from five backups of that table, about 656. The line below it says how many of them are something else in a newer backup: claimed since then, or undone. They are counted.
+
+**No `--save` before you have decided** when one of these three is not 0: the row has no tick, the row is ticked for another bonus, and "not claimed" of the Grace Period activations. The script counts them all and does not stop by itself. The three numbers are shown again before you type YES.
 
 **Known and left out:** 299 removed December rows were ticked by hand and are not in the claim database (178 Reload - Ang Pao, 121 Redeem Code, none with an amount, nearly all from 01/12 to 04/12/2026). They get no date. Counted in Lark on 31/12/2026.
 
 Do not delete a December backup table before step 7 is done: the script reads five of them every time.
 
 ## 5. Merge
-Only after your OK. Agents see "New version available" and refresh once. Claims and undos of claims write their date without that refresh. **Grace Activated needs it:** as long as an agent has not refreshed, an activation of that agent gets no date, and undoing an activation does not take its date away. The daily check does not compare Grace Activated, so it does not show this. That is why step 7 has one more dry run a day later.
+Only after your OK. Agents see "New version available" and refresh once. Claims and undos of claims write their date without that refresh. **Grace Activated needs it:** as long as an agent has not refreshed, an activation of that agent gets no date, and undoing an activation does not take its date away. The daily check does not compare Grace Activated, so it does not show this. That is why step 7 has one more dry run a day later. **Known gap:** an activation made on a refreshed widget and undone on an old one keeps its date, and no dry run shows it. This is rare; correct it by hand in Lark when you see one.
 
 ## 6. Setting ON
 I change `PROFILE_BONUS_DATES` to `"on"` in the code and merge that too, so a later deploy does not switch it off again. Then you deploy the profile Worker with the command of step 3.

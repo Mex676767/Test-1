@@ -320,13 +320,18 @@ test("the script: a claim that another agent undid stays open in the claim log: 
   // Amy claims, Bob undoes it as the widget does: the row is empty again, Amy's line stays open.
   const back = (caseId, agentName) => w.claimBook.saveUndo({ agentName, accountKey: "lc1", brand: "RM", caRecordId: caseId, chatId: "CHAT1", threadId: `TH-${caseId}`, eventTime: AT - HOUR, remove: true });
   await back(line(w.openCase(), AT - 5 * HOUR), "Bob"); await back(line(w.openCase(), AT - 5 * HOUR), "Amy"); // her own undo closes it
+  // The same, and then Bob claims another bonus on the case: the row is ticked, but for that one. Both bonuses in the row: right.
+  const next = line(w.openCase({ Inquiry: ["24D"], "Claim Secret": true }), AT - 5 * HOUR); await back(next, "Bob"); line(next, AT - MIN, { agent: "Bob", inquiry: "24D" });
+  const both = line(w.openCase({ Inquiry: ["19D", "24D"], "Claim Secret": true }), AT - 10 * HOUR); line(both, AT - 10 * HOUR, { program: "other", inquiry: "24D" });
+  w.row(COPY, { Username: "player1", Brand: "RM", Inquiry: ["24D"], "Claim Secret": true }, { id: line("recGone00014", AT - 11 * HOUR) });
   line(w.openCase({ Inquiry: ["19D"], "Claim Secret": true }), AT - 9 * HOUR); // ticked: nothing to show
   line(w.openCase({ Inquiry: ["Moon Bonus"] }), AT - 6 * HOUR, { inquiry: "Moon Bonus" }); // gets no date
-  w.row(COPY, { Username: "player1", Brand: "RM", "Claim Secret": false }, { id: line("recGone00011", AT - 7 * HOUR) }); w.row(COPY, { Username: "player1", Brand: "RM", "Claim Secret": true }, { id: line("recGone00012", AT - 8 * HOUR) });
+  w.row(COPY, { Username: "player1", Brand: "RM", "Claim Secret": false }, { id: line("recGone00011", AT - 7 * HOUR) }); w.row(COPY, { Username: "player1", Brand: "RM", Inquiry: ["19D"], "Claim Secret": true }, { id: line("recGone00012", AT - 8 * HOUR) });
   line("recGone00013", AT - 9 * HOUR); w.claimLine("recGone00013", -18, { program: "undo:riskPlayer", inquiry: "19D", at: AT - 8 * HOUR }); // undone, and without a row
-  const dry = await script(w, "dry"), said = w.said.join("\n"); assert.deepEqual([dry.unticked, dry.undoneGone, dry.left.noRow], [{ december: 1, backup: 1 }, 1, 2]);
-  assert.match(said, /LOOK: claims that are open in the claim log, but the row has no tick at Claim Secret: 1 in the December table, 1 in a backup\n[\s\S]*every claim undone that are not in the December table any more: 1\n/);
-  assert.ok(id && dry.counts.get("ZYRA|19D").exact === 4, "still counted: the owner decides");
+  const dry = await script(w, "dry"), said = w.said.join("\n"); assert.deepEqual([dry.unticked, dry.otherBonus, dry.undoneGone, dry.left.noRow], [{ december: 1, backup: 1 }, { december: 1, backup: 1 }, 1, 3]);
+  assert.match(said, /LOOK: claims that are open in the claim log, but the row has no tick at Claim Secret: 1 in the December table, 1 in a backup\nLOOK: claims that are open in the claim log, but the row is ticked for another bonus: 1 in the December table, 1 in a backup\n[\s\S]*every claim undone that are not in the December table any more: 1\n/);
+  await script(w, "save", { question: async () => "no" }).catch(() => {}); assert.match(w.said.join("\n"), /not ticked in the row: 2, ticked for another bonus: 2\n.*not claimed: 0\n/, "shown again before YES");
+  assert.ok(id && dry.counts.get("ZYRA|19D").exact === 7, "still counted: the owner decides");
 });
 test("the script: says why a ticked case without a line in the claim log is or is not ticked by hand", async (t) => {
   const { w } = await filledWorld(t), tick = (inquiry, day, over = {}) => w.openCase({ Inquiry: [inquiry], "Claim Secret": true, ...over }, { createdAt: ms(`2026-12-${day}T10:00:00`) });
