@@ -403,7 +403,7 @@ test("promotions select the oldest eligible row whatever its age or expiry, and 
     assert.equal(row["custom-pass"], "Pass RM10", "a custom bonus with a passed expiry date is shown too");
     assert.equal(row.topPnl, "Pass RM58", "an earlier day's Pass with no expiry is shown");
     assert.equal(row.ltvTest, "Pass RM18", "the oldest Pass is shown first");
-    assert.equal(row.gracePeriod, "Pass - 58", "a passed expiry date does not hide a Pass");
+    assert.equal(row.gracePeriod, "Pass - 88", "Grace Period: a row that has not expired goes before an older expired one");
     assert.equal(row.riskPlayer, "7D 20% Reload", "Risk Player eligibility remains visible");
     assert.equal(row.vipBooster, "", "future inspection is not eligible yet");
     assert.deepEqual(row.specialReload, { recordId: "reload-table-0", status: "Pass RM28" });
@@ -441,6 +441,38 @@ test("Grace Period and Redeem Code select the oldest eligible date despite respo
   const { row } = JSON.parse(result.body);
   assert.equal(row.gracePeriod, "Pass - 58");
   assert.equal(row.redeemCode.recordId, "old");
+});
+
+test("Grace Period shows the oldest row that has not expired, with that row's own expiry date", async (t) => {
+  initEnv({
+    LARK_APP_ID: "app", LARK_APP_SECRET: "secret", LARK_BASE_APP_TOKEN: "base",
+    LARK_TABLE_CUSTOMER_APPROACHING: "cases", LARK_TABLE_GRACE_PERIOD: "grace",
+  });
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const today = malaysiaMidnight(Date.now());
+  // Whole days from today: inspected at midnight, expired at 23:59 (Malaysia).
+  const inspected = (days) => today + days * 86_400_000;
+  const expires = (days) => inspected(days) + 86_340_000;
+  const pass = (id, inspectedDay, expiredDay, status) => ({ record_id: id, created_time: inspected(inspectedDay),
+    fields: { "SW Check": status, "Time of Inspection": inspected(inspectedDay), Expired: expires(expiredDay) } });
+  let rows;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes("tenant_access_token")) return new Response(JSON.stringify({ code: 0, tenant_access_token: "token", expire: 3600 }));
+    const table = String(url).match(/\/tables\/([^/]+)\/records\/search/)?.[1];
+    return new Response(JSON.stringify({ code: 0, data: { items: table === "grace" ? rows : [] } }));
+  };
+  const look = async () => JSON.parse((await handler({ body: JSON.stringify({ username: "grace-user", brand: "SPIN", preview: true }) })).body).row;
+
+  rows = [pass("newest", 0, 2, "Pass - Bonus 80"), pass("expired", -10, -7, "Pass - Bonus 78"), pass("valid", -3, 1, "Pass - Bonus 79")];
+  let row = await look();
+  assert.equal(row.gracePeriod, "Pass - Bonus 79", "the oldest that has not expired, not the oldest of all");
+  assert.equal(row.graceExpiryMs, expires(1));
+
+  rows = [pass("expired-later", -3, -1, "Pass - Bonus 79"), pass("expired", -10, -7, "Pass - Bonus 78"), pass("future", 2, 5, "Pass - Bonus 99")];
+  row = await look();
+  assert.equal(row.gracePeriod, "Pass - Bonus 78", "all expired: the oldest is still shown; a future inspection never is");
+  assert.equal(row.graceExpiryMs, expires(-7));
 });
 
 test("a Pass inspected yesterday still shows after midnight; one with a future inspection date does not", async (t) => {

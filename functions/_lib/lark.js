@@ -1023,7 +1023,7 @@ export function inspectedToday(fields, notBefore, dateFieldName, nowMs = Date.no
   return expiry !== null && expiry > nowMs;
 }
 
-export async function findOldestClaimableRow(tableId, username, brand, isClaimable, baseToken, { usernameField, brandField, dateField, newest, fieldNames, timeoutMs, notBefore, requireUnexpired = false } = {}) {
+export async function findOldestClaimableRow(tableId, username, brand, isClaimable, baseToken, { usernameField, brandField, dateField, newest, fieldNames, timeoutMs, notBefore, requireUnexpired = false, preferUnexpired = false } = {}) {
   if (!tableId) return null;
   const defaultUsernameField = !usernameField;
   const usernameFields = usernameField ? [usernameField] : ["Username/UID", "Username"];
@@ -1068,7 +1068,10 @@ export async function findOldestClaimableRow(tableId, username, brand, isClaimab
     if (byCreated) return byCreated;
     return String(a.record_id || "").localeCompare(String(b.record_id || ""));
   });
-  return newest ? claimable[claimable.length - 1] : claimable[0];
+  // preferUnexpired: a row past its expiry date is chosen only when the player has no other claimable row.
+  const unexpired = preferUnexpired ? claimable.filter((r) => bonusDatesEligible(r.fields, dateField, now)) : [];
+  const choices = unexpired.length ? unexpired : claimable;
+  return newest ? choices[choices.length - 1] : choices[0];
 }
 
 export {

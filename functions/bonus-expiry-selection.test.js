@@ -71,7 +71,9 @@ for (const scenario of ['oldest-active', 'all-expired', 'no-expiry', 'unreadable
     assert.deepEqual(body.lookupWarnings, []);
     for (const key of Object.keys(sources)) {
       // The status decides: neither a row's age nor its expiry date hides it. Only a future inspection date does.
-      const expected = scenario === 'only-future' ? null : scenario === 'status-rejected' ? 'newer' : 'oldest';
+      // Grace Period prefers a row that is known not to have expired; an unreadable expiry date does not count as that.
+      const expected = scenario === 'only-future' ? null
+        : scenario === 'status-rejected' || (key === 'gracePeriod' && scenario === 'unreadable-expiry') ? 'newer' : 'oldest';
       assert.equal(reads.get(key), 2, `${key}: all pages read`);
       if (['specialReload', 'telegram28', 'redeemCode', 'christmas'].includes(key)) {
         assert.equal(body.row[key]?.recordId ?? null, expected && `${key}-${expected}`, key);
