@@ -451,7 +451,7 @@ export class PlayerLedger {
   tellMore(recordId, { cents, found }) {
     const rm = (value) => `RM${toRm(Math.abs(value)).toLocaleString("en-US")}`;
     return this.hub.report({ id: `low:${recordId}`, kind: "check", caseId: "", player: { brand: this.player.brand }, since: this.now(), code: "low", brand: this.player.brand, recordId, found, gap: found + cents,
-      message: `A new Player Profile row began with a Total Claim that is lower than what the P&L column "Left SW (old monthly formula)" takes off. Player Profile row: ${recordId}. Profile total: ${cents ? "-" : ""}${rm(cents)}. P&L takes off: ${rm(found)}. The claim database does not know the rest (it begins in July 2026). Nothing was changed.` });
+      message: `A new Player Profile row began with a Total Claim that is lower than what the P&L column "Left SW (old monthly formula)" takes off. Player Profile row: ${recordId}. Profile total: ${cents ? "-" : ""}${rm(cents)}. P&L takes off: ${rm(found)}. The claim database does not know the rest. Nothing was changed.` });
   }
 
   async walletNow({ inPnl }) { return inPnl ? (await this.lark.inPnl(this.player)).wallet || 0 : 0; }

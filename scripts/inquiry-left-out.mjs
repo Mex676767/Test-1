@@ -26,7 +26,8 @@ import { COUNTED_UNTIL } from "../profile-server/src/inquiries.js";
 import { COPY_ROWS_A_MINUTE, madeAtOnce } from "./case-tables.mjs";
 import { dryRunFile, goLiveCheck } from "./go-live-check.mjs";
 import { OLD } from "./inquiry-catchup.mjs";
-import { chatOf, dateOf, MONTHS } from "./old-claims.mjs";
+import { chatOf, createdOn, MONTHS } from "./old-claims.mjs";
+export { createdOn };
 
 export const FROM = Date.parse("2026-06-01T00:00:00+08:00");
 export const INQUIRY_TABLE = "tblCRhmaNvfJgYVN"; // Player Inquiry, as in profile-server/wrangler.jsonc
@@ -44,11 +45,6 @@ const text = (value) => toDisplay(value).trim();
 const monthKey = (name) => `2026-${String(NAMES.indexOf(name) + 1).padStart(2, "0")}`;
 const monthStart = (name) => Date.parse(`${monthKey(name)}-01T00:00:00+08:00`);
 const monthOf = (ms) => NAMES[new Date(ms + 8 * 3_600_000).getUTCMonth()];
-// "Created on" as milliseconds: 0 = empty, NaN = there is something, but it cannot be read.
-export function createdOn(value) {
-  const plain = text(value), found = /^(\d{4})[/-](\d{1,2})[/-](\d{1,2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(plain), two = (part) => String(part || 0).padStart(2, "0");
-  return found ? Date.parse(`${found[1]}-${two(found[2])}-${two(found[3])}T${two(found[4])}:${found[5]}:${two(found[6])}+08:00`) : dateOf(value);
-}
 const parts = (list, size) => Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, (i + 1) * size));
 // The same name when a sheet took the zeros off in front, or somebody typed a space.
 const loose = (key) => { const [brand, name] = key.split("|"); return `${brand}|${name.replace(/\s+/g, "").replace(/^0+(?=.)/, "")}`; };

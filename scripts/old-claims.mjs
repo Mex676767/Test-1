@@ -7,12 +7,20 @@
 //                                          database and in the sheet, then does the check. A second run adds only what is missing.
 //   node scripts/old-claims.mjs --check    compares the monthly tables, the database and the sheet. Writes nothing.
 //
+// The same four with --april-june in front (node scripts/old-claims.mjs --april-june --import) are for April, May and June 2026
+// only (old-claims-early.mjs). April and May have one row for each player: one old claim with the total of the month. The dry run
+// also says what the daily check and a new profile row would make of them. The import needs the claim Worker that keeps these
+// months out of the dates of the last claims.
+//   node scripts/old-claims.mjs --april-june --remove   the way back: takes only these three months out of the database, after YES
+//
 // Needs LARK_APP_ID, LARK_APP_SECRET and LARK_BASE_APP_TOKEN (it only READS Lark tables), and, except for --test, CLAIM_LOG_URL
 // and CLAIM_LOG_SECRET. It never writes to a Lark table, and prints numbers, record IDs and column names, never a player.
 import { pathToFileURL } from "node:url";
 import { claimAddress } from "../functions/_lib/claim-server.js";
 import { initEnv, listFields, searchPage, toDisplay } from "../functions/_lib/lark.js";
-import { goLiveCheck } from "./go-live-check.mjs";
+import { centsIn } from "../functions/_lib/player-profile.js";
+import { askPerson, goLiveCheck } from "./go-live-check.mjs";
+import { centsOfRows, EARLY, PROFILE_TABLES, twins, whatIf } from "./old-claims-early.mjs";
 
 // caseDate: Created Date is the day of the case. In September and October it is only the day the table was copied.
 // rows, amounts, cents: what the owner expects (29/12/2026).
@@ -25,7 +33,8 @@ export const MONTHS = [
   { name: "December", table: "tblrvDBbsHjdJ5QX", caseDate: true, rows: 172, amounts: 168, cents: 677_592 },
 ];
 const WANTED = ["Claim Secret", "Released amount", "Date Claim", "Created Date", "Username", "Brand", "Agent Name", "PIC.", "PIC", "Inquiry", "Chat ID", "Thread ID", "LiveChat Account", "link", "ATL Approved By"];
-const NEEDED = ["Claim Secret", "Released amount", "Username"];
+const NEEDED = ["Claim Secret", "Released amount", "Username"], MONTH_TOTAL = ["Username", "Brand", "Total Claim"];
+const TAB_CELLS = 1_990_000, TAB_COLUMNS = 20; // Old Claims 1 has 20 columns or fewer; the limit is Lark's
 const LISTED = 30, SAVE_ROWS = 250, SHEET_ROWS = 500;
 const count = (n) => Number(n).toLocaleString("en-US");
 const money = (cents) => (cents / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -35,12 +44,17 @@ const some = (ids) => `${ids.slice(0, LISTED).join(", ")}${ids.length > LISTED ?
 // null = empty; NaN = there is something, but it is no number.
 export function amountOf(value) {
   const plain = text(value).replace(/^RM/i, "").replace(/[,\s]/g, "");
-  return plain === "" ? null : /^-?\d+(\.\d+)?$/.test(plain) ? Number(plain) : NaN;
+  return plain === "" ? null : /^-?\d+(\.\d+)?(e-\d+)?$/.test(plain) ? Number(plain) : NaN;
 }
 // Lark gives a date in milliseconds. 0 = empty; NaN = there is something, but it is no date.
 export function dateOf(value) {
   const plain = text(value);
   return plain === "" || plain === "0" ? 0 : /^\d{12,14}$/.test(plain) ? Number(plain) : NaN;
+}
+// "Created on" as milliseconds: 0 = empty, NaN = there is something, but it cannot be read.
+export function createdOn(value) {
+  const plain = text(value), found = /^(\d{4})[/-](\d{1,2})[/-](\d{1,2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(plain), two = (part) => String(part || 0).padStart(2, "0");
+  return found ? Date.parse(`${found[1]}-${two(found[2])}-${two(found[3])}T${two(found[4])}:${found[5]}:${two(found[6])}+08:00`) : dateOf(value);
 }
 // A person column: the English name in Lark, or else the normal name.
 export function personOf(value) {
@@ -55,11 +69,15 @@ export function chatOf(link) {
 
 // tables: [{ month, rows: the records }]; logged: the record IDs in the Bonus Claim Log -> one row for each old claim.
 export function collect(tables, logged) {
-  const kept = new Map(), found = { noNumber: [], noDate: [], twice: new Map(), logged: 0 };
+  const kept = new Map(), found = { noNumber: [], noDate: [], minus: [], twice: new Map(), logged: 0 };
   for (const { month, rows } of tables) for (const { record_id: id, fields = {} } of rows) {
-    let amount = amountOf(fields["Released amount"]);
+    let amount = amountOf(fields[month.total ? "Total Claim" : "Released amount"]);
+    if (month.total) amount = amount === null || Number.isNaN(amount) ? amount : Math.round(amount * 100) / 100; // a formula: 12.300000000000001
     if (Number.isNaN(amount)) { found.noNumber.push(id); amount = null; }
+    if (month.total && amount < 0) found.minus.push(id);
     if (amount !== null && amount <= 0) amount = null;
+    // The ID gets the month: a table that was copied from the month before has the same record IDs, and both totals count.
+    if (month.total) { if (amount !== null) kept.set(`${id}${month.name}`, { month, also: [], amount, claimed: 0, made: 0, fields: { Username: fields.Username, Brand: fields.Brand }, link: chatOf("") }); continue; }
     if (toDisplay(fields["Claim Secret"]) !== "true" && amount === null) continue;
     if (logged.has(id)) { found.logged += 1; continue; }
     const earlier = kept.get(id);
@@ -71,7 +89,7 @@ export function collect(tables, logged) {
       if (earlier.amount === null) earlier.amount = amount;
       continue;
     }
-    const claimed = dateOf(fields["Date Claim"]), made = month.caseDate ? dateOf(fields["Created Date"]) : 0, link = chatOf(String([fields.link].flat()[0]?.link || text(fields.link)));
+    const claimed = dateOf(fields["Date Claim"]), made = month.made ? createdOn(fields[month.made]) : month.caseDate ? dateOf(fields["Created Date"]) : 0, link = chatOf(String([fields.link].flat()[0]?.link || text(fields.link)));
     if (Number.isNaN(claimed) || Number.isNaN(made)) found.noDate.push(id);
     kept.set(id, { month, also: [], amount, claimed: claimed || 0, made: made || 0, fields, link });
   }
@@ -79,7 +97,7 @@ export function collect(tables, logged) {
     case_id: id, chat: text(fields["Chat ID"]) || link.chat, thread: text(fields["Thread ID"]) || link.thread, account: text(fields["LiveChat Account"]),
     agent: text(fields["Agent Name"]) || personOf(fields["PIC."]) || personOf(fields.PIC), brand: text(fields.Brand), program: "", inquiry: text(fields.Inquiry), amount, at: claimed || made, atl: text(fields["ATL Approved By"]),
     username: text(fields.Username), source: month.name,
-    note: [...also.map((name) => `also in ${name} table`), claimed ? "" : made ? "case date used" : "no date", amount === null ? "no amount" : ""].filter(Boolean).join("; "),
+    note: [...also.map((name) => `also in ${name} table`), month.total ? "month total, no bonus name" : claimed ? "" : made ? "case date used" : "no date", amount === null ? "no amount" : ""].filter(Boolean).join("; "),
   }));
   const order = new Map(tables.map(({ month }, i) => [month.name, i]));
   rows.sort((a, b) => order.get(a.source) - order.get(b.source) || (a.at || Infinity) - (b.at || Infinity) || (a.case_id < b.case_id ? -1 : 1));
@@ -100,21 +118,21 @@ const sumOf = (list) => list.reduce((sum, one) => ({ rows: sum.rows + one.rows, 
 const same = (a, b) => a.rows === b.rows && a.amounts === b.amounts && a.cents === b.cents;
 const show = (one) => `${count(one.rows)} / ${count(one.amounts)} / ${money(one.cents)}`;
 
-export async function oldClaims({ env, mode = "dry-run", months = MONTHS, fetcher = fetch, pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = console.log, dryRuns, question, now }) {
+export async function oldClaims({ env, mode = "dry-run", early = false, months = early ? EARLY : MONTHS, later = MONTHS, profileTables = PROFILE_TABLES, fetcher = fetch, pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = console.log, dryRuns, question, now }) {
   const lark = Object.fromEntries(["LARK_APP_ID", "LARK_APP_SECRET", "LARK_BASE_APP_TOKEN"].map((name) => [name, String(env[name] || "").trim()]));
   for (const [name, value] of Object.entries(lark)) if (!value) throw new Error(`${name} is empty. Set it again.`);
   initEnv(lark); // nothing else: the script goes to Lark by itself, one call at a time
 
   if (mode === "test") {
     let ok = true;
-    for (const month of months) {
+    for (const month of early ? [...months, ...later, ...profileTables] : months) {
       try { await searchPage(month.table, [], { pageSize: 1 }); log(`${month.name}: OK`); }
       catch (error) { ok = false; log(`${month.name}: ${Number.isFinite(error?.code) ? `Lark error ${error.code}` : "no answer from Lark"}`); }
       await pause(300);
     }
     return { ok };
   }
-  if (!["dry-run", "import", "check"].includes(mode)) throw new Error("Unknown option. Use no option, --test, --import or --check.");
+  if (!["dry-run", "import", "check", ...(early ? ["remove"] : [])].includes(mode)) throw new Error(`Unknown option. Use no option, --test, --import${early ? ", --check or --remove" : " or --check"}.`);
 
   const address = claimAddress(env.CLAIM_LOG_URL), secret = String(env.CLAIM_LOG_SECRET || "").trim();
   if (!address) throw new Error("CLAIM_LOG_URL is empty or not a web address. Set it again. You find it in Cloudflare: Workers & Pages, rtn-claim-log, Domains.");
@@ -141,16 +159,17 @@ export async function oldClaims({ env, mode = "dry-run", months = MONTHS, fetche
   };
   const patient = async (read) => { for (let attempt = 0; ; attempt++) { try { return await read(); } catch (error) { if (attempt >= 4 || (Number.isFinite(error?.code) && !error.retryable)) throw error; await pause(3_000 * (attempt + 1)); } } };
   const readTable = async (month) => {
-    const has = new Set((await patient(() => listFields(month.table, undefined, { force: true }))).map((field) => field.field_name)), missing = WANTED.filter((name) => !has.has(name));
-    if (missing.some((name) => NEEDED.includes(name))) throw new Error(`${month.name}: the table has no column ${missing.filter((name) => NEEDED.includes(name)).join(", ")}.`);
+    const wanted = month.total ? MONTH_TOTAL : [...WANTED, ...(month.made ? [month.made] : [])], needed = month.total ? MONTH_TOTAL : [...NEEDED, ...(month.made ? [month.made] : [])];
+    const has = new Set((await patient(() => listFields(month.table, undefined, { force: true }))).map((field) => field.field_name)), missing = wanted.filter((name) => !has.has(name));
+    if (missing.some((name) => needed.includes(name))) throw new Error(`${month.name}: the table has no column ${missing.filter((name) => needed.includes(name)).join(", ")}.`);
     const rows = [];
     let pageToken = "";
     do {
-      const page = await patient(() => searchPage(month.table, [], { pageToken, fieldNames: WANTED.filter((name) => has.has(name)) }));
+      const page = await patient(() => searchPage(month.table, [], { pageToken, fieldNames: wanted.filter((name) => has.has(name)) }));
       rows.push(...page.items); pageToken = page.next;
       await pause(300);
     } while (pageToken);
-    log(`Read ${count(rows.length)} rows: ${month.name}${missing.length ? ` (no column ${missing.join(", ")})` : ""}`);
+    log(`Read ${count(rows.length)} rows: ${month.name}${early && month.read ? ` (expected ${count(month.read)}${month.read === rows.length ? "" : ", DIFFERENT"})` : ""}${missing.length ? ` (no column ${missing.join(", ")})` : ""}`);
     return { month, rows };
   };
   const readAll = async () => {
@@ -158,9 +177,65 @@ export async function oldClaims({ env, mode = "dry-run", months = MONTHS, fetche
     for (const month of months) tables.push(await readTable(month));
     const logged = new Set((await pages("log", "", "pageToken")).map((row) => row.caseId).filter(Boolean));
     log(`Read the Bonus Claim Log: ${count(logged.size)} cases`);
-    return collect(tables, logged);
+    return early ? withLater(tables, collect(tables, logged)) : collect(tables, logged);
   };
-  const report = ({ rows, found }) => {
+  // April to June: what is in the later months already is left out. all: before that, to compare with the expected numbers.
+  const names = new Set(months.map(({ name }) => name)), others = new Set([...MONTHS, ...EARLY].map(({ name }) => name).filter((name) => !names.has(name)));
+  const withLater = async (tables, { rows: all, found }) => {
+    const after = [];
+    for (const month of later) after.push(await readTable(month));
+    const laterRows = collect(after, new Set()).rows; // with the claims of the claim log: they are in the December table
+    const database = await pages("oldlist", "", "after"), here = new Set([...database.filter(({ source }) => others.has(source)).map(({ id }) => id), ...laterRows.map((row) => row.case_id)]);
+    const same = all.filter((row) => here.has(row.case_id)), pairs = twins(all.filter((row) => !here.has(row.case_id)), laterRows), out = new Set([...same, ...pairs.sure.map(({ row }) => row)]);
+    // Is "Created Date" the day of the case in June too?
+    const days = tables.filter(({ month }) => month.made).flatMap(({ month, rows }) => rows.map(({ fields = {} }) => [dateOf(fields["Created Date"]), createdOn(fields[month.made])])).filter(([a, b]) => a && b);
+    return { rows: all.filter((row) => !out.has(row)), all, laterRows, database: new Set(database.map(({ id }) => id)), days: { all: days.length, same: days.filter(([a, b]) => Math.floor((a + 28_800_000) / 86_400_000) === Math.floor((b + 28_800_000) / 86_400_000)).length }, found: { ...found, same, pairs } };
+  };
+  const readProfiles = async () => {
+    const rows = [];
+    let bad = 0;
+    for (const { name, table } of profileTables) {
+      const from = rows.length;
+      let pageToken = "";
+      do {
+        const page = await patient(() => searchPage(table, [], { pageToken, automaticFields: true, fieldNames: MONTH_TOTAL }));
+        for (const { record_id: recordId, created_time: made, fields = {} } of page.items) {
+          try { rows.push({ recordId, createdAt: Number(made) || 0, username: text(fields.Username), brand: text(fields.Brand), cents: centsIn(fields["Total Claim"]) ?? 0 }); } catch (_) { bad += 1; }
+        }
+        pageToken = page.next;
+        await pause(300);
+      } while (pageToken);
+      log(`Read ${count(rows.length - from)} rows: ${name}`);
+    }
+    return { rows, bad };
+  };
+  // Only for April to June: what is left out, and what the app would make of the rest. -> the lines that are shown again before YES
+  const reportEarly = async ({ rows, laterRows, database, days, found }) => {
+    const { same, pairs: { sure, maybe, own } } = found, shown = (list) => `${count(list.length)} rows (RM${money(centsOfRows(list))})`, pair = (list) => list.length ? `: ${some(list.map(({ row, twin }) => `${row.case_id} = ${twin}`))}` : "";
+    log(`\nJune: "Created Date" is the same day as "Created on" in ${count(days.same)} of ${count(days.all)} rows. "Created on" is used.`);
+    if (found.minus.length) log(`Total Claim below 0, not taken: ${some(found.minus)}`);
+    log(`Left out, the same record ID is in a later month: ${shown(same)}${same.length ? `: ${some(same.map((row) => row.case_id))}` : ""}`);
+    log(`Left out, the same claim (thread, amount, inquiry) is in a later month: ${shown(sure.map(({ row }) => row))}${pair(sure)}`);
+    log(`LOOK, not left out: same player, amount, inquiry and day in a later month, but not the same thread: ${shown(maybe.map(({ row }) => row))}${pair(maybe)}`);
+    log(`The same claim twice inside these months, the app counts it once: ${shown(own.map(({ row }) => row))}`);
+    log("");
+    const profiles = await readProfiles(), wouldBe = whatIf({ profiles: profiles.rows, early: rows, later: laterRows, now: (now || Date.now)() });
+    const gaps = (list, value) => `${count(list.length)} (RM${money(list.reduce((sum, one) => sum + value(one), 0))})`, size = new Set([...database, ...rows.map((row) => row.case_id)]).size;
+    const lines = [
+      `To import: ${show(sumOf([...totals(rows.map((row) => ({ source: row.source, cents: centsOf(row.amount) })), months).values()]))}`,
+      `Daily check, all ${count(profiles.rows.length)} profile rows: Total Claim lower than the claims since July: ${count(wouldBe.before)}. Only because of April to June: ${gaps(wouldBe.fresh, ({ gap }) => gap)}. Lower than before: ${gaps(wouldBe.bigger, ({ gap, was }) => gap - was)}. In the list of today's check: ${count(wouldBe.checked)}`,
+      `Players without a profile row: ${count(wouldBe.noRow.players)} (RM${money(wouldBe.noRow.cents)}), ${count(wouldBe.only.players)} of them (RM${money(wouldBe.only.cents)}) have claims from April to June only`,
+      `Not for the Player Profile (no username, or a brand without a profile table): ${count(wouldBe.noPlayer.rows)} rows (RM${money(wouldBe.noPlayer.cents)})`,
+    ];
+    for (const line of lines) log(line);
+    if (profiles.bad) log(`Total Claim cannot be read in ${count(profiles.bad)} profile rows: left out here.`);
+    if (wouldBe.fresh.length) log(`  Profile rows, only because of April to June: ${some(wouldBe.fresh.map((one) => `${one.recordId} RM${money(one.gap)}`))}`);
+    if (wouldBe.bigger.length) log(`  Profile rows, lower than before: ${some(wouldBe.bigger.map((one) => `${one.recordId} RM${money(one.gap - one.was)}`))}`);
+    log(`The tab "Old Claims 1" would have ${count(size)} lines. With ${TAB_COLUMNS} columns it can have about ${count(Math.floor(TAB_CELLS / TAB_COLUMNS))}.`);
+    return { lines, wouldBe };
+  };
+  const report = ({ all: before, rows: left, found }) => {
+    const rows = before || left;
     const mine = totals(rows.map((row) => ({ source: row.source, cents: centsOf(row.amount) })), months), lines = [];
     log("\n              found (rows / with amount / RM)      expected");
     for (const month of months) lines.push(`${month.name.padEnd(10)} ${show(mine.get(month.name)).padEnd(36)} ${show(month).padEnd(30)} ${same(mine.get(month.name), month) ? "OK" : "DIFFERENT"}`);
@@ -179,7 +254,9 @@ export async function oldClaims({ env, mode = "dry-run", months = MONTHS, fetche
     return { matches, lines };
   };
   const compare = async (rows) => {
-    const database = await pages("oldlist", "", "after"), sheet = await pages("oldcompare", 2, "from");
+    // April to June and the other months do not see each other. A line nobody can place is always shown.
+    const everything = await pages("oldlist", "", "after"), sourceOf = new Map(everything.map(({ id, source }) => [id, source]));
+    const database = everything.filter(({ source }) => !others.has(source)), sheet = (await pages("oldcompare", 2, "from")).filter(({ id, source }) => !others.has(sourceOf.has(id) ? sourceOf.get(id) : source));
     const here = new Map(rows.map((row) => [row.case_id, row])), saved = new Map(database.map((row) => [row.id, row])), seen = new Set(), problems = [];
     for (const row of rows) { const mine = saved.get(row.case_id); if (!mine) problems.push(`${row.case_id}: not in the database`); else if (mine.cents !== centsOf(row.amount) || mine.at !== row.at || mine.source !== row.source) problems.push(`${row.case_id}: the monthly table now says something else than the database`); }
     const gone = database.filter(({ id }) => !here.has(id)), left = sumOf([...totals(gone, months).values()]);
@@ -201,10 +278,32 @@ export async function oldClaims({ env, mode = "dry-run", months = MONTHS, fetche
     return matches;
   };
 
-  const check = goLiveCheck({ part: "old-claims-2", /* 2: a dry run from before the PIC rule does not count */ url: address, tables: months.map((month) => month.table), dryRuns, question, now, log });
+  // The way back. A Player Profile total that began with these claims stays as it is.
+  const remove = async () => {
+    const mine = async () => totals((await pages("oldlist", "", "after")).filter(({ source }) => names.has(source)), months), before = await mine();
+    for (const { name } of months) log(`  ${name.padEnd(10)} ${show(before.get(name))}`);
+    if (sumOf([...before.values()]).rows) {
+      log("\nThese rows are taken out of the claim database. All other months stay. The tables in Lark are not changed.");
+      if (String(await (question || askPerson)("Type YES to go on: ")).trim() !== "YES") throw new Error("Not confirmed. Nothing was removed.");
+      for (const { name } of months) await ask("oldremove", { source: name });
+    }
+    const left = sumOf([...(await mine()).values()]).rows, lines = (await pages("oldcompare", 2, "from")).filter(({ source }) => names.has(source)).length;
+    log(`\nIn the database now: ${count(left)} rows of these months.`);
+    if (lines) log(`In the tab "Old Claims 1": still ${count(lines)} lines. Take them out by hand: filter "Source Table" on ${months.map(({ name }) => name).join(", ")} and delete these lines.`);
+    return { matches: !left && !lines, left, lines };
+  };
+
+  const check = goLiveCheck({ part: early ? "old-claims-april-june-1" : "old-claims-2", /* 2: a dry run from before the PIC rule does not count */ url: address, tables: months.map((month) => month.table), dryRuns, question, now, log });
   const dryRun = mode === "import" ? check.dryRun() : null;
-  if (mode === "import") { const { sheet } = await ask("oldsetup"); if (sheet !== "ok") throw new Error(`The Worker cannot use the tab for the old claims: ${sheet}`); }
+  if (mode === "import" || mode === "remove") {
+    const { sheet, early: known } = await ask("oldsetup");
+    // An older Worker would put these months into the dates of the last claims.
+    if (early && JSON.stringify(known) !== JSON.stringify(EARLY.map(({ name }) => name))) throw new Error("The claim Worker does not know April, May and June yet: deploy it again first. Nothing was written.");
+    if (mode === "import" && sheet !== "ok") throw new Error(`The Worker cannot use the tab for the old claims: ${sheet}`);
+  }
+  if (mode === "remove") return remove();
   const read = await readAll(), { matches, lines } = report(read);
+  if (early && mode !== "check") { const more = await reportEarly(read); lines.push(...more.lines); read.wouldBe = more.wouldBe; }
   if (mode === "dry-run") {
     log(`\nDRY RUN: nothing was written.${matches ? " All numbers are as expected." : " SOME NUMBERS ARE NOT AS EXPECTED. Send this text to Claude before you import."}`);
     check.remember(lines);
@@ -223,7 +322,7 @@ export async function oldClaims({ env, mode = "dry-run", months = MONTHS, fetche
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   console.warn = () => {}; // the Lark client's own remarks
-  const [option = "--dry-run"] = process.argv.slice(2);
-  try { const { matches, ok } = await oldClaims({ env: process.env, mode: option.replace(/^--/, "") }); if (!(matches ?? ok)) process.exitCode = 1; }
+  const early = process.argv.includes("--april-june"), [option = "--dry-run", ...rest] = process.argv.slice(2).filter((one) => one !== "--april-june");
+  try { if (rest.length) throw new Error("Only one option at a time."); const { matches, ok } = await oldClaims({ env: process.env, early, mode: option.replace(/^--/, "") }); if (!(matches ?? ok)) process.exitCode = 1; }
   catch (error) { console.error(error.message); process.exitCode = 1; }
 }
