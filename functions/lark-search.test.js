@@ -361,7 +361,7 @@ test("lookup completes the first pass for every bonus table, then retries only f
   }
 });
 
-test("promotions select the oldest eligible row whatever its age or expiry, and exclude future inspections", async () => {
+test("promotions select the oldest eligible row that has not expired, whatever its age, and exclude future inspections", async () => {
   initEnv({
     LARK_TABLE_SPECIAL_RELOAD: "reload-table", LARK_TABLE_BONUS_CONFIG: "config-table",
     LARK_APP_ID: "app-id", LARK_APP_SECRET: "app-secret", LARK_BASE_APP_TOKEN: "base-token",
@@ -400,10 +400,10 @@ test("promotions select the oldest eligible row whatever its age or expiry, and 
   try {
     const result = await handler({ body: JSON.stringify({ username: "inspect-user", brand: "PP", preview: true }) });
     const row = JSON.parse(result.body).row;
-    assert.equal(row["custom-pass"], "Pass RM10", "a custom bonus with a passed expiry date is shown too");
+    assert.equal(row["custom-pass"], "Eligible", "a custom bonus: the row without an expiry date goes before the expired one");
     assert.equal(row.topPnl, "Pass RM58", "an earlier day's Pass with no expiry is shown");
     assert.equal(row.ltvTest, "Pass RM18", "the oldest Pass is shown first");
-    assert.equal(row.gracePeriod, "Pass - 88", "Grace Period: a row that has not expired goes before an older expired one");
+    assert.equal(row.gracePeriod, "Pass - 88", "a row that has not expired goes before an older expired one");
     assert.equal(row.riskPlayer, "7D 20% Reload", "Risk Player eligibility remains visible");
     assert.equal(row.vipBooster, "", "future inspection is not eligible yet");
     assert.deepEqual(row.specialReload, { recordId: "reload-table-0", status: "Pass RM28" });
