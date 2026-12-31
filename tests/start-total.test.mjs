@@ -42,6 +42,12 @@ test("old claims, the claim log and capital letters in the old username: each cl
   w.oldClaim(7, { thread: "" }); w.oldClaim(7, { thread: "" }); // nothing says these two are the same
   await claim(w); assert.equal(total(w), -(20 + 30 + 40 + 15 + 7 + 7 + 18));
 });
+test("a claim that only the claim log has, on a case with other capital letters or a space in the username; not a longer name", async (t) => {
+  for (const [name, all] of [["Player1", 148], ["player1 ", 148], ["player10", 118]]) { const w = await start(t); w.oldClaim(100); logged(w, 30, { Username: name }); await claim(w); assert.equal(total(w), -all, name); }
+});
+test("a very short username that is part of more than 5,000 others: the exact name is searched, and the row is made", async (t) => {
+  const w = await start(t); for (let i = 0; i < 5_001; i++) w.openCase({ Username: `other-player1-${i}` }); w.oldClaim(100); logged(w, 30); await claim(w); assert.equal(total(w), -148);
+});
 test("undone in the claim log, or partly undone: only what stayed open", async (t) => {
   const w = await start(t), at = Date.now() - HOUR; w.oldClaim(100);
   const gone = logged(w, 30, {}, { at }); w.claimLine(gone, -30, { program: "undo:ltvTest", at: at + MIN });
@@ -87,6 +93,20 @@ test("a report that waited while the profile server was down: the old claim is c
 test("a claim of the last minutes that has not reported itself is left out, and counts with its own report", async (t) => {
   const w = await start(t); w.oldClaim(100); const x = w.openCase(); w.claimLine(x, 30, { at: Date.now() - MIN }); await claim(w); assert.equal(total(w), -118);
   await claim(w, { inquiry: ["TOP LTV"], releasedAmount: "RM30" }, x); assert.deepEqual([total(w), row(w)["Total Bonuses Claimed"]], [-148, 3]);
+});
+// The claim log has the change already, the report comes after another claim made the row.
+const change = async (t, amount) => {
+  const w = await start(t); w.oldClaim(100); const x = logged(w, 30), at = Date.now() - 2 * MIN; w.claimLine(x, -30, { program: "undo:ltvTest", at }); if (amount) w.claimLine(x, amount, { at });
+  await claim(w); assert.equal(total(w), -118); assert.equal((await ledger(w).known({ caseIds: [x] }))[x].state, "new"); w.ledgerFor(PLAYER.key, { restart: true });
+  const after = amount ? { cents: amount * 100, counter: "TOP LTV" } : null, report = { player: PLAYER, was: PLAYER, caseId: x, before: { cents: 3000, counter: "TOP LTV" }, after, at, from: at, until: at };
+  await w.api("claim", report); await w.api("claim", report); await w.pass(HOUR); return { w, x };
+};
+test("an old claim was edited a moment before the row was made, its report comes later: the new amount, once, not listed", async (t) => {
+  const { w } = await change(t, 50); assert.deepEqual([total(w), row(w)["Total Bonuses Claimed"], row(w)["TOP LTV"], await codes(w)], [-168, 3, 1, []]);
+});
+test("an old claim was undone a moment before the row was made, its report comes later: not listed, and a later claim on it counts", async (t) => {
+  const { w, x } = await change(t, 0); assert.deepEqual([total(w), await codes(w)], [-118, []]);
+  await claim(w, { inquiry: ["TOP LTV"], releasedAmount: "RM5" }, x); await w.pass(HOUR); assert.deepEqual([total(w), row(w)["Total Bonuses Claimed"], await codes(w)], [-123, 3, []]);
 });
 test("two claims at the same moment: one row, the old claims once, both new ones", async (t) => {
   const w = await start(t); w.oldClaim(100); const cases = [w.openCase(), w.openCase(), w.openCase()];
@@ -220,7 +240,11 @@ test("100 made-up days: the total is always the sum of the claims that are open,
     for (let step = 0; step < 5; step++) {
       w.offset += 1_000;
       const old = random(3) === 0 && cases.length, id = old ? cases[random(cases.length)] : w.openCase(), amount = 1 + random(50); if (!old) cases.push(id);
-      if (open.has(id) && random(2)) { await w.undo(id); open.delete(id); } else { await w.save(id, { inquiry: ["TOP LTV"], releasedAmount: `RM${amount}` }); open.set(id, amount); }
+      const was = open.get(id), undone = was && random(2);
+      // The claim log has the click at once. Sometimes another claim is saved before this one is.
+      if (was) w.claimLine(id, -was, { program: "undo:ltvTest", at: Date.now() - 1 }); if (!undone) w.claimLine(id, amount, { at: Date.now() });
+      if (random(3) === 0) { const between = w.openCase(); cases.push(between); open.set(between, 3); await w.save(between, { inquiry: ["TOP LTV"], releasedAmount: "RM3" }); w.claimLine(between, 3, { at: Date.now() }); await w.settle(); w.offset += 1_000; }
+      if (undone) { await w.undo(id); open.delete(id); } else { await w.save(id, { inquiry: ["TOP LTV"], releasedAmount: `RM${amount}` }); open.set(id, amount); }
       if (random(2)) await w.settle(); if (random(3) === 0) await w.pass(random(30) * MIN); if (step === 3) w.claimDown = false;
     }
     w.offset += 1_000; await claim(w, { releasedAmount: "RM1" }); await w.pass(3 * HOUR); const sum = 1 + [...open.values()].reduce((all, amount) => all + amount, 0);

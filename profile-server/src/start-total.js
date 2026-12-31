@@ -27,9 +27,9 @@ const sum = (claims) => claims.reduce((all, { cents }) => all + cents, 0);
 //   base            -> an old claim: in the total, with the amount the ledger has
 //   all others      -> not in the total. A claim that waits is written by itself; an undone one is gone
 //   not in there    -> what the claim database says. A claim of the last 10 minutes is left out: its own report is on its way
-// Answer: cents (a plus number), cases: [{ caseId, cents, counter, counted }], waiting: the cases left out because they are
-// written by themselves, lastAt: the newest claim with a date,
-// known: everything the app knows of, also what still waits, for the comparison with P&L.
+// Answer: cents (a plus number), cases: [{ caseId, cents, counter, counted }], waiting: the cases left out because their own
+// report writes them (it waits here, or it is on its way: a claim or an undo of the last 10 minutes), lastAt: the newest claim
+// with a date, known: everything the app knows of, also what still waits, for the comparison with P&L.
 export function startOf({ player, cases, lines, old, now }) {
   const { open, known } = openClaims(lines, { now }), about = new Map();
   for (const row of old) about.set(row.caseId, row);
@@ -51,10 +51,10 @@ export function startOf({ player, cases, lines, old, now }) {
     const one = byCase.get(caseId) || { caseId, cents: 0, counter: "" };
     byCase.set(caseId, { caseId, cents: one.cents + cents, counter: one.counter || counter });
   }
-  const fresh = lines.filter((line) => line.cents > 0 && !cases.has(line.caseId) && isFresh(line, now));
+  const fresh = lines.filter((line) => line.caseId && !cases.has(line.caseId) && isFresh(line, now));
   return {
-    cents: sum(claims), lastAt: Math.max(0, ...claims.map(({ at }) => at || 0)), known: sum(claims) + sum(waiting) + sum(fresh),
-    waiting: waiting.map(({ caseId }) => caseId),
+    cents: sum(claims), lastAt: Math.max(0, ...claims.map(({ at }) => at || 0)), known: sum(claims) + sum(waiting) + sum(fresh.filter(({ cents }) => cents > 0)),
+    waiting: [...new Set([...[...cases].filter(([, { want }]) => want).map(([caseId]) => caseId), ...fresh.map(({ caseId }) => caseId)])],
     // Counted like a claim of the app: one for each case, by the first bonus that has a counter.
     cases: [...byCase.values()].map((one) => ({ ...one, counted: !!one.counter && one.cents > 0 })),
   };

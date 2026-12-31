@@ -44,14 +44,16 @@ export function profileLark(env) {
       try { monthly = centsIn(f[MONTHLY]) || null; } catch (_) { }
       return { found: true, wallet, monthly: monthly === null ? null : monthly - wallet, username: toDisplay(f.Username).trim(), name: cleanName(toDisplay(f["Title name"]) || toDisplay(f["Tittle name"])) };
     }),
-    // The record IDs of the player's rows in Customer Approaching (the tables of the daily check).
+    // The record IDs of the player's rows in Customer Approaching (the tables of the daily check). "contains": a name with other
+    // capital letters or a space is the same player. A very short name can be in too many other names: then the exact name.
     casesOf: (player) => call(async () => {
       const ids = [];
       for (const table of String(env.DAILY_CHECK_TABLES || "").split(",").map((name) => name.trim()).filter(Boolean)) {
-        const rows = await searchRecords(table, [
-          { field_name: "Username", operator: "is", value: [player.username] },
+        const read = (operator) => searchRecords(table, [
+          { field_name: "Username", operator, value: [player.username] },
           { field_name: "Brand", operator: "is", value: [player.brand] },
         ], undefined, { fieldNames: ["Username", "Brand"], timeoutMs: TIMEOUT_MS });
+        const rows = await read("contains").catch((error) => { if (!/refusing to return a partial result/.test(error?.message)) throw error; return read("is"); });
         ids.push(...rows.filter((row) => playerOf(toDisplay(row.fields?.Username), toDisplay(row.fields?.Brand))?.key === player.key).map((row) => row.record_id));
       }
       return ids;

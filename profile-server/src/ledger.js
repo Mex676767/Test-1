@@ -474,8 +474,9 @@ export class PlayerLedger {
     const changes = { ...next, write: null };
     // The old claims in the total are "already applied" from now on. One that was changed while the row was written keeps its turn.
     for (const { caseId: id, cents, counter, counted } of old) { const latest = this.cases.get(id); changes[`case:${id}`] = { at: 0, ...latest, state: "base", cents, counter, counted, changedAt: this.now() }; }
-    // An old claim that was edited before the row was there: left out of the total, so it is added like a new one.
-    for (const id of waiting) { const latest = this.cases.get(id); if (latest?.state === "unknown" && latest.want) changes[`case:${id}`] = { ...latest, state: "new", tries: 0, nextAt: this.now(), problem: null }; }
+    // Left out of the total: an old claim that was edited or undone before the row was there. Its report counts like a new claim,
+    // also when it has not come yet.
+    for (const id of waiting) { const latest = this.cases.get(id); if (!latest) changes[`case:${id}`] = { state: "new", at: 0, changedAt: this.now() }; else if (latest.state === "unknown" && latest.want) changes[`case:${id}`] = { ...latest, state: "new", tries: 0, nextAt: this.now(), problem: null }; }
     // `told` is from now, not from when the write began: it may have come onto the problem list since.
     if (caseId) changes[`case:${caseId}`] = { ...this.withNewer(caseId, next[`case:${caseId}`], wantAt), told: this.cases.get(caseId)?.told };
     if (create) { changes.row = { recordId: row.recordId, ours: true, ...(claims ? { claims } : {}), startAt, startEnd }; changes.checkAt = this.now() + DUPLICATE_CHECK_MS; }
