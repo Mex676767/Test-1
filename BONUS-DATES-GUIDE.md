@@ -54,11 +54,11 @@ node "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\bonus-date
 It takes a few minutes, writes nothing, and shows numbers only. At the top it says if the 18 columns are right in both tables, and names each one that is missing or not of the type Date. **Send me the whole output.** Look at the lines
 - "from 01/12/2026 or later": these claims have only a day. They get the time of their case when it is on the same day. When "Not known" is not 0, the script says STOP, and we decide first.
 - "not in the December table any more": for these cases the username and brand come from the two December backup tables. "Still without a player" should be about 2.
-- "open in the claim log, but the row has no tick": when an agent undoes a claim that **another** agent made on the same case, the claim log keeps it open. Such a claim would get a date, and the bonus would look claimed.
+- "open in the claim log, but the row has no tick": when an agent undoes a claim that **another** agent made on the same case, the claim log keeps it open. When its row is in the December table, the script leaves it out, so "Claimed" stays what that table says. When the row is only in a backup, it gets a date, because the copy can be older than the claim.
 - "open in the claim log, but the row is ticked for another bonus": the same, when another bonus was claimed on the case after that.
 - "Grace Period activations that are not in the December table any more": from five backups of that table, about 656. The line below it says how many of them are something else in a newer backup: claimed since then, or undone. They are counted.
 
-**No `--save` before you have decided** when one of these three is not 0: the row has no tick, the row is ticked for another bonus, and "not claimed" of the Grace Period activations. The script counts them all and does not stop by itself. The three numbers are shown again before you type YES.
+**No `--save` before you have decided** when one of these is not 0: "in a backup" of the two lines above, and "not claimed" of the Grace Period activations. The script counts these and does not stop by itself. The three numbers are shown again before you type YES.
 
 **Known and left out:** 299 removed December rows were ticked by hand and are not in the claim database (178 Reload - Ang Pao, 121 Redeem Code, none with an amount, nearly all from 01/12 to 04/12/2026). They get no date. Counted in Lark on 31/12/2026.
 

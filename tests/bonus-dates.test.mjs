@@ -331,7 +331,10 @@ test("the script: a claim that another agent undid stays open in the claim log: 
   const dry = await script(w, "dry"), said = w.said.join("\n"); assert.deepEqual([dry.unticked, dry.otherBonus, dry.undoneGone, dry.left.noRow], [{ december: 1, backup: 1 }, { december: 1, backup: 1 }, 1, 3]);
   assert.match(said, /LOOK: claims that are open in the claim log, but the row has no tick at Claim Secret: 1 in the December table, 1 in a backup\nLOOK: claims that are open in the claim log, but the row is ticked for another bonus: 1 in the December table, 1 in a backup\n[\s\S]*every claim undone that are not in the December table any more: 1\n/);
   await script(w, "save", { question: async () => "no" }).catch(() => {}); assert.match(w.said.join("\n"), /not ticked in the row: 2, ticked for another bonus: 2\n.*not claimed: 0\n/, "shown again before YES");
-  assert.ok(id && dry.counts.get("ZYRA|19D").exact === 7, "still counted: the owner decides");
+  assert.ok(id && dry.counts.get("ZYRA|19D").exact === 5, "left out when the December row does not have it, counted when only a backup says so");
+  // --save writes no date for them, and one that is saved in its row later comes in with the next --save.
+  await script(w, "save"); await w.pass(5 * MIN); assert.equal(dates(w, id)["Last 19D"], AT - 7 * HOUR);
+  Object.assign(w.tables[T.ca].get(next).fields, { Inquiry: ["19D", "24D"] }); await script(w, "dry"); await script(w, "save"); await w.pass(5 * MIN); assert.equal(dates(w, id)["Last 19D"], AT - 5 * HOUR);
 });
 test("the script: says why a ticked case without a line in the claim log is or is not ticked by hand", async (t) => {
   const { w } = await filledWorld(t), tick = (inquiry, day, over = {}) => w.openCase({ Inquiry: [inquiry], "Claim Secret": true, ...over }, { createdAt: ms(`2026-12-${day}T10:00:00`) });
@@ -417,7 +420,7 @@ test("the daily check: before --save, or with the setting off, no dates are comp
 });
 test("the daily check: a claim on another site is in the database but not in the profile: listed, and --save repairs it", async (t) => {
   const { w, id } = await filledWorld(t); await script(w, "dry"); await script(w, "save"); await w.pass(5 * MIN);
-  const c = w.openCase(); w.claimLine(c, 18, { program: "riskPlayer", inquiry: "24D", at: AT - HOUR }); assert.equal((await day(w)).differ, 1); assert.match((await listed(w))[0].reason, /Last 24D: profile empty/);
+  const c = w.openCase({ Inquiry: ["24D"], "Claim Secret": true }); w.claimLine(c, 18, { program: "riskPlayer", inquiry: "24D", at: AT - HOUR }); assert.equal((await day(w)).differ, 1); assert.match((await listed(w))[0].reason, /Last 24D: profile empty/);
   await script(w, "dry"); await script(w, "save"); await w.pass(5 * MIN); assert.equal(dates(w, id)["Last 24D"], AT - HOUR); assert.equal((await day(w)).differ, 0);
 });
 test("the daily check: a claim of a moment ago is still on its way and is not listed", async (t) => {

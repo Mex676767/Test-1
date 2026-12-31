@@ -14,7 +14,10 @@
 //                       A case of the claim log whose row is no longer in the December table: the username and brand (nothing
 //                       else) come from the two backups of that table. The December table always goes first.
 //                       The claim log takes a claim back only when the same agent undoes it. So a claim that is open there, while
-//                       its row has no tick at Claim Secret, or a tick for another bonus, can be an undo of another agent: counted, and shown.
+//                       its row has no tick at Claim Secret, or a tick for another bonus, can be an undo of another agent. Its row in the December table is there:
+//                       left out, so "Claimed" stays what that table says. A claim that the row does not have yet comes by itself (the
+//                       app tells the profile Worker), or with a later --save. Its row is only in a backup: counted, and shown, because
+//                       the copy can be older than the claim.
 //   ticked by hand      cases of the December table with a bonus and a tick at Claim Secret, but no open claim in the claim
 //                       database: the time of the case.
 //   Grace Activated     cases with the status "Activated": the time of the case. Not from September and October, where the tables
@@ -159,8 +162,9 @@ export async function bonusDates({ url, secret, mode = "dry", dayOnlyOk = false,
     for (const { inquiry, at } of list) {
       const [bonus] = bonusesIn([inquiry]);
       if (!bonus) { other([inquiry || "(no inquiry)"]); continue; }
-      const where = cases.has(caseId) ? "december" : "backup";
-      if (!row.claimSecret) unticked[where] += 1; else if (!bonusesIn(row.inquiry).includes(bonus)) otherBonus[where] += 1;
+      const where = cases.has(caseId) ? "december" : "backup", off = !row.claimSecret ? unticked : !bonusesIn(row.inquiry).includes(bonus) ? otherBonus : null;
+      if (off) off[where] += 1;
+      if (off && where === "december") continue;
       const mine = entry(player, caseId);
       mine.log[bonus] = Math.max(mine.log[bonus] || 0, at);
       count(player.group, bonus, "exact");
@@ -251,7 +255,7 @@ export async function bonusDates({ url, secret, mode = "dry", dayOnlyOk = false,
   if (noColumn.size) log(`Claims of something without a date column, left out: ${[...noColumn].sort((a, b) => b[1] - a[1]).map(([name, amount]) => `${name} ${n(amount)}`).join(", ")}`);
   log(`${unticked.december + unticked.backup ? "LOOK: claims" : "Claims"} that are open in the claim log, but the row has no tick at Claim Secret: ${n(unticked.december)} in the December table, ${n(unticked.backup)} in a backup`);
   log(`${otherBonus.december + otherBonus.backup ? "LOOK: claims" : "Claims"} that are open in the claim log, but the row is ticked for another bonus: ${n(otherBonus.december)} in the December table, ${n(otherBonus.backup)} in a backup`);
-  log("  (both: undone by another agent, changed by hand, or not saved in the row). They are counted and get a date");
+  log("  (both: undone by another agent, changed by hand, or not saved in the row). Those in the December table are left out, those in a backup are counted and get a date");
   log(`Cases of the claim log with every claim undone that are not in the December table any more: ${n(undoneGone)}`);
   log(`Cases of the claim log that are not in the December table any more: ${n(left.noRow)}. Username and brand found in`);
   for (const { name, found } of owners) log(`  "${name}": ${n(found)}`);
