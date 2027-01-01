@@ -32,7 +32,7 @@
   }
   document.addEventListener("click", (event) => {
     const go = event.target.closest("[data-go]"), tab = event.target.closest(".ad-tabs > button");
-    if (go) { event.preventDefault(); show(go.dataset.go); if (go.dataset.openTab) openTab(go.dataset.openTab); if (!document.body.classList.contains("embedded")) scrollTo(0, 0); }
+    if (go) { event.preventDefault(); show(go.dataset.go); if (go.dataset.openTab) openTab(go.dataset.openTab); scrollTo(0, 0); }
     if (tab) openTab(tab.getAttribute("aria-controls"));
   });
   el("adMenu").addEventListener("click", () => el("adMenu").setAttribute("aria-expanded", String(el("adSide").classList.toggle("open"))));

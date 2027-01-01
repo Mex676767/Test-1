@@ -70,9 +70,6 @@
 .tc-warn, .tc-bad { color: var(--danger); font-size: 12px; line-height: 1.5; }
 .tc-check { margin-top: 16px; }
 .tc-probe { max-height: 380px; overflow: auto; white-space: pre-wrap; }
-.bonus-admin-page.embedded { min-height: 0; background: transparent; }
-.bonus-admin-page.embedded .bonus-admin-shell { width: 100%; margin: 0; padding: 14px; box-sizing: border-box; }
-.bonus-admin-page.embedded .bonus-admin-head { display: none; }
 .bonus-group-logins { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
 .bonus-admin-card h3 { margin: 14px 0 6px; font: 600 13px "Space Grotesk", sans-serif; }
 .bonus-admin-card h3 small { color: var(--text-faint); font-weight: 400; }
@@ -152,12 +149,10 @@
 .adc { --ad-display: "Segoe UI Variable Display", "Segoe UI", Inter, system-ui, sans-serif;
   display: block; font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", Inter, system-ui, -apple-system, sans-serif; }
 .adc .bonus-admin-shell { display: grid; grid-template-columns: 248px minmax(0, 1fr); width: 100%; min-height: 100vh; margin: 0; }
-.adc.embedded .bonus-admin-shell { min-height: 0; padding: 0; }
 .adc [hidden], .adc .hidden { display: none !important; }
 
 /* ---- the menu ---- */
 .adc .ad-side { position: sticky; top: 0; display: flex; flex-direction: column; height: 100vh; padding: 22px 14px 16px; overflow-y: auto; background: var(--ad-side); color: var(--ad-side-text); }
-.adc.embedded .ad-side { position: static; height: auto; }
 .adc .ad-brand { margin: 0 0 18px; padding: 0 10px; }
 .adc .ad-brand span { display: block; color: var(--ad-side-muted); font-size: 12.5px; }
 .adc .ad-brand strong { display: block; font: 600 22px/1.2 var(--ad-display); }
@@ -171,9 +166,8 @@
 .adc .ad-side a:focus-visible, .adc .ad-side button:focus-visible { outline: 2px solid var(--ad-mark); outline-offset: 1px; }
 .adc .ad-badge { min-width: 22px; padding: 0 7px; border-radius: 10px; background: #d8453c; color: #fff; font-size: 12px; font-weight: 700; line-height: 20px; text-align: center; }
 .adc .ad-foot { display: flex; flex-direction: column; gap: 2px; margin-top: auto; padding-top: 18px; }
-.adc .ad-foot a, .adc .ad-foot button { min-height: 34px; padding: 0 14px; border: 0; border-radius: 4px; background: none; color: var(--ad-side-muted); font: inherit; text-align: left; text-decoration: none; line-height: 34px; cursor: pointer; }
-.adc .ad-foot a:hover, .adc .ad-foot button:hover { background: rgba(255, 255, 255, .07); color: var(--ad-side-text); }
-.adc.embedded .ad-foot a { display: none; }
+.adc .ad-foot button { min-height: 34px; padding: 0 14px; border: 0; border-radius: 4px; background: none; color: var(--ad-side-muted); font: inherit; text-align: left; text-decoration: none; line-height: 34px; cursor: pointer; }
+.adc .ad-foot button:hover { background: rgba(255, 255, 255, .07); color: var(--ad-side-text); }
 
 /* ---- the page ---- */
 .adc .ad-main { min-width: 0; padding: 26px 40px 72px; }
@@ -328,7 +322,7 @@
 .adc .ad-shelf .off .ticket { opacity: .45; }
 .adc #bnShelf + .bonus-admin-card { margin-bottom: 0; padding-bottom: 4px; border-bottom: 0; border-radius: 10px 10px 0 0; }
 .adc #listSection { padding-top: 8px; border-top: 0; border-radius: 0 0 10px 10px; } .adc #listSection > .bonus-admin-section-head, .adc #listSection h2, .adc #adminStatus.success { display: none; }
-.adc .ad-foot a, .adc .ad-foot button { padding: 0 10px; }
+.adc .ad-foot button { padding: 0 10px; }
 
 .adc .ad-demo { display: grid; grid-template-columns: minmax(260px, 380px) minmax(0, 1fr); gap: 36px; align-items: start; } .adc .ad-demo h3 { margin: 22px 0 8px; font: 600 15px/1.3 var(--ad-display); }
 .adc .ad-jump { display: flex; flex-wrap: wrap; gap: 6px; } .adc .ad-jump button, .adc .ad-states button { min-height: 32px; padding: 0 11px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); color: var(--text); font: 13.5px var(--ad-display); cursor: pointer; }
@@ -343,5 +337,3 @@
 @media (max-width: 1080px) { .adc .ad-demo { grid-template-columns: minmax(0, 1fr); } .adc .ad-demo-stage { position: static; max-width: 100%; } .adc .ad-demo-stage:not(.big) iframe { width: 100%; } }
 @media (max-width: 900px) { .adc .ad-side { border-right: 0; } .adc .ad-menu { border-color: var(--border); } .adc .ad-main { padding: 18px 14px 48px; } .adc .ad-look li { grid-template-columns: 60px minmax(0, 1fr); } .adc .ad-look li time { grid-column: 2; } }
 /* In a frame that is as tall as its content, a height taken from the window would grow with itself. */
-.adc.embedded .ad-demo-stage { position: static; height: 760px; }
-.adc.embedded { background: var(--bg); } /* its own day or night, whatever the page around it has */

@@ -48,7 +48,7 @@ test('every menu line has its page and every page its menu line; the new scripts
 const inline = index.match(/<script>([\s\S]*?)<\/script>\n/)[1];
 function head(search) {
   const written = [], window = {};
-  vm.runInNewContext(inline, { window, URLSearchParams, location: { search, origin: 'https://site.test' }, document: { write: (html) => written.push(html) } });
+  vm.runInNewContext(inline, { window, URLSearchParams, location: { search, origin: 'https://site.test', replace() { } }, document: { write: (html) => written.push(html) } });
   return { window, written: written.join('') };
 }
 
