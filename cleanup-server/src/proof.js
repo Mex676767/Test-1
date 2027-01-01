@@ -91,7 +91,10 @@ export function prove(rows, { profiles, hub, ledger, lines, undos, old, oldCases
 
     if (noMoney(row)) {
       const entry = ledger[row.id], bonuses = bonusesIn(names);
-      if (entry) return entry.pending ? "ledger" : "claim";
+      // The app keeps an entry for every tick, also of RM0 (and --save-old did for the old rows). RM0 and the same bonus as on the
+      // row: nothing of it is in Total Claim. Anything else in the ledger keeps the row.
+      if (entry?.pending) return "ledger";
+      if (entry && !(claim && ["applied", "base"].includes(entry.state) && entry.cents === 0 && entry.counter === claim.counter)) return "claim";
       if (facts.player && facts.player !== player.key) return "owner";
       // The tick is what the "Claimed" column reads, whatever the Status says. So its bonus needs its date in the profile.
       if (!bonuses.length) return "nodate";

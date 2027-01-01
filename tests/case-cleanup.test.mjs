@@ -119,7 +119,21 @@ test("ticked without an amount, and no claim anywhere: it goes when its inquiry 
   const done = await w.run("delete", 500);
   assert.equal(done.deleted, 3); assert.deepEqual(w.rowsLeft(), [w.newest]); assert.equal(JSON.parse(w.copyOf(ids[0]).fields)["Claim Secret"], true);
 });
+test("ticked without an amount: an entry of RM0 in the player's ledger is no money, as the app and --save-old keep it", async (t) => {
+  const w = await start(t), total = w.profile(w.profileId)["Total Claim"], saved = await w.goodInquiry("Redeem Code", { status: "Given", claimSecret: true }), before = ticked(w);
+  await w.ledgerFor("RM|player1").seed({ player: PLAYER, claims: [{ caseId: before, cents: 0, counter: "Reload - Ang Pao", at: 1 }] });
+  const known = await w.ledgerFor("RM|player1").known({ caseIds: [saved, before] });
+  assert.deepEqual([saved, before].map((id) => [known[id].state, known[id].cents, known[id].pending]), [["applied", 0, false], ["base", 0, false]]);
+  await old(w); await dry(w);
+  assert.deepEqual([await reason(w, saved), await reason(w, before)], ["free", "free"]);
+  await w.run("delete", 500); assert.deepEqual(w.rowsLeft(), [w.newest]); assert.equal(w.profile(w.profileId)["Total Claim"], total);
+});
+const inLedger = (change) => async (w, id) => { const ledger = w.ledgerFor("RM|player1"); await ledger.seed({ player: PLAYER, claims: [{ caseId: id, cents: 0, counter: "Reload - Ang Pao", at: 1 }] }); ledger.cases.set(id, { ...ledger.cases.get(id), ...change }); };
 const NO_MONEY_KEEPS = {
+  "another bonus in the player's ledger": [inLedger({ counter: "Redeem Code" }), "claim"],
+  "undone in the player's ledger": [inLedger({ state: "undone" }), "claim"],
+  "an old claim that the ledger does not know the amount of": [inLedger({ state: "unknown" }), "claim"],
+  "a claim that still waits in the ledger": [inLedger({ want: { after: null, at: 1 } }), "ledger"],
   "an amount, and no claim for it": [field("Released amount", 18), "claim"],
   "an amount of 0": [field("Released amount", 0), "claim"],
   "an amount that cannot be read": [field("Released amount", "ten"), "unread"],
