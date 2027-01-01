@@ -1,5 +1,5 @@
 const ESCALATION_TICKET_ENABLED = true;
-const IS_EMBEDDED_APP = window.self !== window.top;
+const IS_EMBEDDED_APP = window.self !== window.top && !window.CA_DEMO; // CA_DEMO: the admin page's demo (widget-demo.js)
 const DEPARTMENT_TABS_LIVE = true;
 // Bonus ticket migration: disabled for live AND preview. See CLAUDE.md; do not re-enable without approval.
 const AUTO_TICKET_LIVE = false;
@@ -7345,7 +7345,7 @@ async function openPgTicket(chatId, button) {
     };
     popup = PgFeatures.openQuickTicket({
       chatId, player, amount, defaultMarket,
-      note: previewMode ? "Admin preview: no ticket is created here. Use Test new features on this page." : "",
+      note: previewMode ? "Admin preview: no ticket is created here. Use Banner and ticket test on the admin page." : "",
       options: { queries: options("queries"), gateways: options("paymentGateway"), statuses: options("status"), levels: options("vipLevel"), brands: options("brand"), departments: ticketConfigLive.departments, markets: ticketConfigLive.markets },
       statusDefault: PgFeatures.fieldDefault(field("status")),
       required: ["paymentGateway", "amount"].filter((key) => field(key)?.required || field(key)?.isRequired),
