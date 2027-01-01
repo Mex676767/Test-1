@@ -578,6 +578,21 @@ test('pictures: a comment shows its pictures as thumbnails (the ticket system\'s
   assert.ok(!html.includes('data-ticket-image="2026-10/17/a.pdf"'), 'a PDF is not shown as a picture');
 });
 
+test('pictures: a ticket picture pops out into its own window that fits the screen, and a blocked popup is reported', () => {
+  const w = commentWorld();
+  const opened = [];
+  let written = '';
+  w.run(fn('popOutTicketImage'));
+  w.context.screen = { availWidth: 1000, availHeight: 1000 };
+  w.context.window = { open: (...args) => { opened.push(args); return { document: { write: (html) => { written += html; }, close() {} } }; } };
+  assert.equal(w.run(`popOutTicketImage('blob:https://app.test/1', 'slip "<b>".png', 1000, 2000)`), true);
+  assert.deepEqual(opened, [['', '_blank', 'popup=yes,width=425,height=850']]);
+  assert.match(written, /<img src="blob:https:\/\/app\.test\/1"/);
+  assert.ok(!written.includes('<b>'), 'the file name is escaped');
+  w.context.window = { open: () => null };
+  assert.equal(w.run(`popOutTicketImage('blob:https://app.test/1', 'slip.png', 1000, 2000)`), false);
+});
+
 test('pictures: only this site\'s picture links are turned into pictures, never a link someone typed', () => {
   const w = commentWorld();
   const html = w.run(`renderTicketComment(${JSON.stringify({ id: 1, author: { name: 'X' }, body: 'see https://evil.test/track.png and https://evil.test/page' })}, 'chat')`);
