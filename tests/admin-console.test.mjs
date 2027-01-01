@@ -32,7 +32,7 @@ test('nothing of the old page is lost: every id is still there, once', () => {
 
 test('every menu line has its page and every page its menu line; the new scripts find what they use', () => {
   const pages = [...page.matchAll(/data-page="(\w+)"/g)].map((match) => match[1]);
-  const links = [...page.match(/<nav id="adLinks"[\s\S]*?<\/nav>/)[0].matchAll(/data-go="(\w+)"/g)].map((match) => match[1]);
+  const links = [...page.match(/<nav id="cpLinks"[\s\S]*?<\/nav>/)[0].matchAll(/data-go="(\w+)"/g)].map((match) => match[1]);
   assert.deepEqual([...pages].sort(), [...links].sort());
   assert.equal(pages.length, 13);
   const ids = new Set(idsOf(page));
@@ -42,6 +42,15 @@ test('every menu line has its page and every page its menu line; the new scripts
     assert.deepEqual(used.filter((id) => !ids.has(id)), [], file);
   }
   for (const [, id] of page.matchAll(/aria-controls="(\w+)"/g)) assert.ok(ids.has(id), id);
+});
+
+test('no id or class looks like an advert: ad blockers hide those, and the page is empty', () => {
+  const files = ['bonus-admin.html', 'bonus-admin.css', 'admin-nav.js', 'admin-bonuses.js', 'bonus-admin.js', 'pg-admin.js', 'profile-admin.js', 'inquiry-admin.js', 'index.html', 'app.js', 'style.css', 'widget-demo.js', 'pg-features.js', 'pg-features.css'];
+  for (const file of files) {
+    const text = read(file), names = [...text.matchAll(/\b(?:id|class|className)\s*=\s*["'`]([^"'`<>]*)/g)].flatMap((match) => match[1].split(/\s+/));
+    if (file.endsWith('.css')) names.push(...[...text.matchAll(/[.#]([a-zA-Z][\w-]*)/g)].map((match) => match[1]));
+    assert.deepEqual(names.filter((name) => /^(ads?|adverts?|advertisement|sponsor(ed)?)([-_A-Z]|$)/.test(name)), [], file);
+  }
 });
 
 // ---- the demo ----

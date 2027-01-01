@@ -33,10 +33,10 @@
     const shown = list();
     el("bnStatus").hidden = !!cards;
     el("bnShelf").innerHTML = shown.filter((b) => !kind || b.kind === kind).map((b) => `<article class="${b.off ? "off" : ""}"><div class="ticket bonus-tone-${className(b.tone)}"><div class="ticket-main"><div class="ticket-icon" aria-hidden="true">${esc(b.mark)}</div><div class="ticket-body"><div class="ticket-name">${esc(b.name)}</div><div class="ticket-meta${b.code ? " mono code" : ""}">${b.value.map(([text, look]) => `<span class="${className(look)}">${esc(text)}</span>`).join("")}</div></div></div><div class="ticket-btns"><span class="claim-btn">${esc(b.button)}</span></div></div>
-      <p>${esc(b.how || HOW[b.key] || (b.kind === "added" ? "Added on this page, below." : ""))}</p><div class="ad-under"><span>Inquiry: ${esc(b.inquiry || "not set")}${b.off ? ` (${b.off})` : ""}</span>${!b.off ? `<button type="button" class="ad-link" data-demo="${esc(b.key)}">Show in the demo</button>` : b.edit === undefined ? "" : `<button type="button" class="ad-link" data-edit-config="${b.edit}">Edit</button>`}</div></article>`).join("");
+      <p>${esc(b.how || HOW[b.key] || (b.kind === "added" ? "Added on this page, below." : ""))}</p><div class="cp-under"><span>Inquiry: ${esc(b.inquiry || "not set")}${b.off ? ` (${b.off})` : ""}</span>${!b.off ? `<button type="button" class="cp-link" data-demo="${esc(b.key)}">Show in the demo</button>` : b.edit === undefined ? "" : `<button type="button" class="cp-link" data-edit-config="${b.edit}">Edit</button>`}</div></article>`).join("");
     const on = shown.filter((b) => !b.off);
-    el("adChips").className = "ad-chips ca-bonus-section";
-    el("adChips").innerHTML = on.map((b) => `<button type="button" class="bonus-tone-${className(b.tone)}" data-demo="${esc(b.key)}">${esc(b.name)}</button>`).join("") || '<span class="bonus-admin-help">Loading…</span>';
+    el("cpChips").className = "cp-chips ca-bonus-section";
+    el("cpChips").innerHTML = on.map((b) => `<button type="button" class="bonus-tone-${className(b.tone)}" data-demo="${esc(b.key)}">${esc(b.name)}</button>`).join("") || '<span class="bonus-admin-help">Loading…</span>';
     el("dmJump").innerHTML = on.map((b) => `<button type="button" data-demo="${esc(b.key)}">${esc(b.name)}</button>`).join("");
   }
   el("bnFilter").addEventListener("click", (event) => { const b = event.target.closest("[data-kind]"); if (!b) return; kind = b.dataset.kind; for (const x of el("bnFilter").children) x.setAttribute("aria-pressed", String(x === b)); draw(); });
