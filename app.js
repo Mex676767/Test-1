@@ -1723,28 +1723,9 @@ function syncMainTabs() {
     const frame = unknownChatsView?.querySelector("iframe[data-src]");
     if (frame && !frame.src) frame.src = frame.dataset.src + (previewMode ? "?preview=1" : "");
   }
-  showBonusAdmin();
   const needsAttention = document.getElementById("needsAttentionPanel");
   if (needsAttention) needsAttention.style.display = activeMainTab === "customer" ? "" : "none";
   renderArchivedFollowUp();
-}
-
-// Bonus setup, on the admin page only: below the test card, outside #chatList, so that redrawing the card never reloads it.
-// The frame is as tall as its content, so the whole page scrolls as one.
-function showBonusAdmin() {
-  const view = document.getElementById("bonusAdminView");
-  if (!view) return;
-  view.hidden = !previewMode || activeMainTab !== "customer";
-  const frame = view.querySelector("iframe[data-src]");
-  if (view.hidden || !frame || frame.src) return;
-  frame.addEventListener("load", () => {
-    const content = frame.contentDocument?.querySelector(".bonus-admin-shell");
-    if (!content) return;
-    const fit = () => { if (content.offsetHeight) frame.style.height = `${content.offsetHeight}px`; };
-    fit();
-    new ResizeObserver(fit).observe(content);
-  });
-  frame.src = frame.dataset.src;
 }
 
 function chatFromProfile(profile) {
@@ -9872,7 +9853,7 @@ function setBlastLoggingLock(active) {
   renderChats(activeChats);
 }
 
-window.addEventListener("message", async (event) => {
+window.addEventListener("message", (event) => {
   if (event.origin !== window.location.origin) return;
   if (event.data?.type === "blast-run-state") {
     if (event.source !== document.querySelector('#blastView iframe')?.contentWindow) return;
@@ -9880,11 +9861,7 @@ window.addEventListener("message", async (event) => {
     syncMainTabs();
     if (blastRunInProgress) { try { sessionStorage.setItem(MAIN_TAB_SESSION_KEY, "blast"); } catch (_) {} }
     setBlastLoggingLock(Boolean(event.data.active));
-    return;
   }
-  if (event.data?.type !== "bonus-config-changed") return;
-  await fetchConfiguredBonusPrograms();
-  renderChats(activeChats);
 });
 
 function runWhenIdle(task, timeout = 1500) {

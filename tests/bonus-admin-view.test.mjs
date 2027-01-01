@@ -1,45 +1,35 @@
-// Bonus setup on the admin page: always open below the test card, never in the agents' widget, never reloaded by a redraw.
+// In a normal browser the site is the admin page, whatever the address says; the old page with the test card is not online any more. Agents in LiveChat are never sent away.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
-import { app, fn } from './login-code.mjs';
 
-const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8').replace(/\r/g, '');
+const html = read('index.html'), app = read('app.js'), admin = read('bonus-admin.html');
+const inline = html.match(/<script>([\s\S]*?)<\/script>\n/)[1];
 
-function page({ previewMode, activeMainTab = 'customer' }) {
-  const content = { offsetHeight: 2400 };
-  const frame = { src: '', loads: [], style: {}, dataset: { src: '/bonus-admin.html?embedded=1' }, addEventListener: (_type, run) => frame.loads.push(run), contentDocument: { querySelector: (sel) => (sel === '.bonus-admin-shell' ? content : null) } };
-  const view = { hidden: true, querySelector: () => frame };
-  const observers = [];
-  const context = vm.createContext({ previewMode, activeMainTab, document: { getElementById: (id) => (id === 'bonusAdminView' ? view : null) }, ResizeObserver: class { constructor(run) { observers.push(run); } observe() { } } });
-  vm.runInContext(fn('showBonusAdmin'), context);
-  return { view, frame, content, observers, show: (tab) => { if (tab) context.activeMainTab = tab; vm.runInContext('showBonusAdmin()', context); } };
+function open(search, { inLiveChat = false } = {}) {
+  const went = [], window = {};
+  window.self = window; window.top = inLiveChat ? {} : window;
+  vm.runInNewContext(inline, { window, URLSearchParams, location: { search, origin: 'https://site.test', replace: (to) => went.push(to) }, document: { write() { } } });
+  return went;
 }
 
-test('admin page: open without a click, as tall as its content, and loaded once', () => {
-  const p = page({ previewMode: true });
-  p.show();
-  assert.deepEqual([p.view.hidden, p.frame.src], [false, '/bonus-admin.html?embedded=1']);
-  p.frame.loads[0]();
-  assert.equal(p.frame.style.height, '2400px');
-  p.content.offsetHeight = 3100; p.observers[0]();
-  assert.equal(p.frame.style.height, '3100px', 'a longer list makes the page longer');
-  p.show('blast');
-  assert.equal(p.view.hidden, true, 'only under the Retention tab');
-  p.content.offsetHeight = 0; p.observers[0]();
-  assert.equal(p.frame.style.height, '3100px', 'a hidden page keeps its height');
-  p.show('customer');
-  assert.deepEqual([p.view.hidden, p.frame.loads.length], [false, 1], 'coming back does not reload it');
+test('a browser always gets the admin page: no address opens the old page with the test card', () => {
+  for (const search of ['', '?preview=1', '?ticketDemo=1', '?department=qa', '?account=lc1', '?agentLogin=0', '?demo=0', '?demo=1x']) assert.deepEqual(open(search), ['/bonus-admin.html'], search);
+  assert.doesNotMatch(admin, /href="\/|>Test preview</);
 });
 
-test('the agents\' widget never shows or loads it', () => {
-  const p = page({ previewMode: false });
-  p.show();
-  assert.deepEqual([p.view.hidden, p.frame.src], [true, '']);
+test('inside LiveChat the widget always stays, whatever its address', () => {
+  for (const search of ['', '?account=lc1', '?account=lc2&agentLogin=0', '?preview=1']) assert.deepEqual(open(search, { inLiveChat: true }), [], search);
 });
 
-test('it is outside the chat list, starts hidden, and the dropdown is gone', () => {
-  assert.match(html, /<main id="chatList"[^>]*><\/main>\s*<section id="bonusAdminView"[^>]* hidden>/);
-  assert.doesNotMatch(app, /<details class="bonus-admin-embed"|Bonus Setup Admin/);
+test('the demo for agents stays', () => {
+  assert.deepEqual(open('?demo=1&ticketDemo=1'), []);
+});
+
+test('the two pages are apart: the admin page is nowhere inside the widget, and it runs before anything else of the widget', () => {
+  assert.doesNotMatch(html.replace(inline, ''), /bonus-admin/);
+  assert.doesNotMatch(app, /bonus-admin\.html|bonusAdminView|showBonusAdmin/);
+  assert.ok(html.indexOf('location.replace') < html.indexOf('<link') && html.indexOf('location.replace') < html.indexOf('<script src="vendor/'));
 });
