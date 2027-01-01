@@ -21,6 +21,7 @@ import { pathToFileURL } from "node:url";
 import { claimAddress } from "../functions/_lib/claim-server.js";
 import { initEnv, listFields, searchPage, toDisplay } from "../functions/_lib/lark.js";
 import { centsIn } from "../functions/_lib/player-profile.js";
+import { stopWhenCleaned } from "./case-tables.mjs";
 import { askPerson, goLiveCheck } from "./go-live-check.mjs";
 import { centsOfRows, EARLY, PROFILE_TABLES, twins, whatIf } from "./old-claims-early.mjs";
 
@@ -303,6 +304,8 @@ export async function oldClaims({ env, mode = "dry-run", early = false, months =
     return { matches: !left && !lines, left, lines };
   };
 
+  // Taking the old claims out again does not need the table.
+  if (mode !== "remove") await stopWhenCleaned({ url: address, secret, fetcher, pause });
   const check = goLiveCheck({ part: early ? "old-claims-april-june-2" : "old-claims-2", /* 2: a dry run from before the PIC rule does not count */ url: address, tables: months.map((month) => month.table), dryRuns, question, now, log });
   const dryRun = mode === "import" ? check.dryRun() : null;
   if (mode === "import" || mode === "remove") {

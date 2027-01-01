@@ -10,6 +10,8 @@
 	"durable_objects": {
 		"bindings": [
 			{ "name": "CLAIM_LOG", "class_name": "ClaimLogObject" },
+			// The copies of deleted cases, for the site's lists. So the clean-up Worker must be deployed before this one.
+			{ "name": "CASE_CLEANUP_OBJECT", "class_name": "CaseCleanupObject", "script_name": "rtn-case-cleanup" },
 			// The shared Lark queue (claude-lookup-review/worker-v2-deploy), so these calls wait their turn with all the others.
 			{ "name": "LARK_SEARCH_QUEUE", "class_name": "MyDurableObject", "script_name": "rtn-lark-rate-queue" }
 		]

@@ -126,6 +126,8 @@ export function world(t, { tabRows, atlColumn = true } = {}) {
   w.restart = () => { w.book = new ClaimBookWithOld({ storage, base: claimBase(w.workerEnv), sheet: claimSheet(w.workerEnv), oldSheet: claimSheet(w.workerEnv, OLD_COLUMNS), ...(tabRows ? { tabRows } : {}) }); };
   w.restart();
   w.workerEnv.CLAIM_LOG = { idFromName: (name) => name, get: () => ({ ask: async (what, input) => structuredClone(await answer(w.book, what, input)) }) };
+  // The clean-up Worker: nothing was deleted yet.
+  w.workerEnv.CASE_CLEANUP_OBJECT = { idFromName: (name) => name, get: () => ({ ask: async () => ({ ok: true, rows: [], next: "" }) }) };
   globalThis.fetch = async (url, options = {}) => {
     url = String(url);
     const body = options.body ? JSON.parse(options.body) : null;

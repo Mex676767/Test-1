@@ -13,7 +13,7 @@
 // $env:CA_TABLES = "tblAAA,tblBBB" (the table in use first). A case that is also in a backup copy counts once.
 // It prints brands, case IDs, inquiries and numbers, never player names.
 import { pathToFileURL } from "node:url";
-import { readCaseTables } from "./case-tables.mjs";
+import { readCaseTables, stopWhenCleaned } from "./case-tables.mjs";
 import { goLiveCheck } from "./go-live-check.mjs";
 import { inquiriesOf } from "../functions/_lib/inquiry-groups.js";
 import { playerOf } from "../functions/_lib/player-profile.js";
@@ -76,6 +76,7 @@ export async function inquiryImport({ url, secret, tables = [CA_TABLE], mode = "
     return { ready: copy && right, lines: old.length, count };
   }
 
+  await stopWhenCleaned({ url, secret, fetcher, pause });
   const readAll = async (label, body) => {
     const rows = [];
     let pageToken = "";

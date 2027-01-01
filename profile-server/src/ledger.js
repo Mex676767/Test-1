@@ -187,6 +187,12 @@ export class PlayerLedger {
     }));
   }
 
+  // For the clean-up of Customer Approaching: these claims, and every case this player is known to have.
+  async caseFacts({ caseIds }) {
+    const claims = await this.known({ caseIds });
+    return { claims, cases: [...new Set([...this.cases.keys(), ...[...(this.dates?.cases || [])].filter(([, entry]) => !entry.moved).map(([caseId]) => caseId)])] };
+  }
+
   // ---- the date of the last claim of each bonus (bonus-dates.js) ----
   // event: from the claim log; saved: a case was saved; out, take: a case that moved to another brand.
   async date({ player, what, ...input }) {

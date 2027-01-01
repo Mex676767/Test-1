@@ -51,7 +51,7 @@ test("it only reads, a second run says the same, and no player name or record ID
   const before = state(), from = w.calls.length, sheetFrom = w.sheet.calls.length, sent = w.sent.length; await w.run(); const first = [...w.said]; await w.run();
   assert.equal(state(), before); assert.deepEqual(w.said, first);
   assert.ok(w.calls.slice(from).every(({ kind }) => ["search", "fields"].includes(kind))); assert.ok(w.sheet.calls.slice(sheetFrom).every(({ method }) => method === "GET"));
-  assert.deepEqual([...new Set(w.sent.slice(sent).map(({ what }) => what))].sort(), ["inquirycompare", "inquiryleftout", "inquirylines", "inquirystatus", "inquirytabs", "scan"]);
+  assert.deepEqual([...new Set(w.sent.slice(sent).map(({ what }) => what))].sort(), ["casescleaned", "inquirycompare", "inquiryleftout", "inquirylines", "inquirystatus", "inquirytabs", "scan"]);
   assert.ok(w.sent.slice(sent).every(({ body }) => !body.mode || body.mode === "check"));
   assert.doesNotMatch(first.join("\n"), /late1|player1|rec\d/i);
 });

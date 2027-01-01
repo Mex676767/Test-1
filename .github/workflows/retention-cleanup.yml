@@ -1,8 +1,9 @@
 name: retention cleanup
 
 # Deletes app records older than 90 days (RETENTION_DAYS in functions/_lib/case-context.js) by calling the deployed
-# site's protected POST /qa-retention through scripts/qa-maintenance.mjs: Customer Approaching rows, the app's
-# KV logs, Blast audit entries and ticket images. Deletion cannot be undone. The Bonus Claim Log is never deleted.
+# site's protected POST /qa-retention through scripts/qa-maintenance.mjs: the app's KV logs, Blast
+# audit entries and ticket images. Deletion cannot be undone. Rows of Customer Approaching (the clean-up Worker,
+# cleanup-server/, does that) and of the Bonus Claim Log are never deleted here.
 #
 # Needs one repository secret: SCAN_KEY (the same value as the Pages variable SCAN_KEY). Without it the run fails
 # and deletes nothing. The script prints only counts, never the key.

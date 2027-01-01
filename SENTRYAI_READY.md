@@ -223,6 +223,10 @@ Code: `functions/_lib/ticket-timeline.js`. GET calls only, with the server's rea
 
 ## Retention and recovery
 
+**Changed 1 January 2027: this clean-up deletes no cases any more.** It handles the logs, the Blast audit log and the pictures. Old rows of Customer Approaching are deleted only by the clean-up Worker, after they are proven to be saved (`AUTO-CLEAN-GUIDE.md`); `/qa-export` goes on giving them from the copy.
+
+**For the reader of `/qa-export`: the record ID (`recordId`) is the key.** The cases come from the table first and then from the copies. A row that is deleted between two pages can come twice, with the same record ID. Keep one line for each record ID: a second one replaces the first. Never count both.
+
 **Changed 29 December 2026 (user decision): the Bonus Claim Log is kept for good.** The cleanup no longer reads or deletes any of its rows; what is said about claims below is history. Everything else stays at 90 days.
 
 **Changed 19 December 2026 (user decision): retention is 90 days, not 45, and deletion is automatic.** `RETENTION_DAYS` in `functions/_lib/case-context.js` is the one setting (the Blast audit log and the widget's local cache use the same 90 days). `.github/workflows/retention-cleanup.yml` runs `node scripts/qa-maintenance.mjs --apply` every day at 04:00 Malaysia time (20:00 UTC) against the production site, for all five scopes: Customer Approaching rows, Bonus Claim Log rows, KV logs, Blast audit entries and ticket images. Deletion cannot be undone.

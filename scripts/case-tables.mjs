@@ -2,6 +2,26 @@
 // (a new table for a new month). A backup copy has other record IDs, so a case that is in two tables is recognised by its
 // created time, brand and username, and used once: the row of the table that comes first in the list. The inquiry is not part
 // of it on purpose: a case that was edited after the copy was made is still the same case.
+// A script that needs every row asks this first. Once the automatic clean-up (cleanup-server/) has deleted rows of Customer
+// Approaching, its numbers would be wrong: it stops before it reads or writes anything. Both Workers know it: url and secret are
+// the ones the script uses. 404 = a Worker from before the clean-up: then nothing was deleted either.
+export async function stopWhenCleaned({ url, secret, fetcher = fetch, pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
+  for (let attempt = 0; ; attempt++) {
+    let response, data;
+    try {
+      response = await fetcher(`${String(url).replace(/\/+$/, "")}/casescleaned`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${secret}` }, body: "{}", signal: AbortSignal.timeout(30_000) });
+      data = await response.json();
+    } catch (_) { /* asked again */ }
+    if (response?.status === 401) return; // the script says itself that the secret is wrong
+    if (response?.status === 404) return;
+    if (response?.ok && data?.ok) {
+      if (!data.at) return;
+      throw new Error(`STOPPED: the automatic clean-up has deleted rows of Customer Approaching since ${new Date(data.at + 8 * 3_600_000).toISOString().slice(0, 16).replace("T", " ")}. This script needs every row, so its numbers would be wrong. Nothing was read and nothing was written. Ask Claude before you go on.`);
+    }
+    if (attempt >= 3) throw new Error("There was no answer to the question if rows of Customer Approaching were deleted. Nothing was written. Try again.");
+    await pause(2_000 * (attempt + 1));
+  }
+}
 export const COPY_ROWS_A_MINUTE = 100;
 const nameOf = (row) => `${row.brand}|${row.username}`.toLowerCase();
 

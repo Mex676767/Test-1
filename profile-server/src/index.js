@@ -10,6 +10,7 @@ import { inquirySheet, inquiryTable } from "./lark-inquiry.js";
 import { dailyOf } from "./daily-check.js";
 import { claimSource } from "./start-total.js";
 import { datesOn } from "./date-check.js";
+import { caseLark } from "./lark-cases.js";
 import { askInside, handleRequest, hubOf, ledgerOf } from "./routes.js";
 import { larkInside } from "./inside.js";
 
@@ -47,6 +48,10 @@ export class ProfileHubObject extends DurableObject {
   only(player, recordId) { return this.hub.only(player, recordId); }
   knowCases(player, ids) { return this.hub.knowCases(player, ids); }
   datesFilled(input) { return this.hub.datesFilled(input); }
+  lastUser(input) { return this.hub.lastUser(input); }
+  cleanupFacts(cases) { return this.hub.cleanupFacts(cases); }
+  cleaned(input) { return this.hub.cleaned(input); }
+  casesCleaned() { return this.hub.casesCleaned(); }
   keepRow(player, row, how) { return this.hub.keepRow(player, row, how); }
   players(query) { return this.hub.players(query); }
   player(id) { return this.hub.player(id); }
@@ -63,6 +68,15 @@ export class ProfileHubObject extends DurableObject {
   inquiryDetail(query, how) { return this.hub.detail(query, how); }
   inquiryOptions() { return this.hub.options(); }
   alarm() { return this.hub.alarm(); }
+}
+
+// For the clean-up Worker only, which has no Lark keys (lark-cases.js). Not on the internet.
+export class LarkCases extends WorkerEntrypoint {
+  count() { return caseLark(this.env).count(); }
+  list(pageToken) { return caseLark(this.env).list(pageToken); }
+  get(ids) { return caseLark(this.env).get(ids); }
+  profiles(group, ids) { return caseLark(this.env).profiles(group, ids); }
+  remove(ids) { return caseLark(this.env).remove(ids); }
 }
 
 // Only for the jobs Worker (jobs-server/), through its service binding: there is no address for it. Take it out with that Worker.

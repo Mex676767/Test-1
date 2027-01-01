@@ -1,14 +1,15 @@
-// Deletes app records past the retention period (90 days) through POST /qa-retention, never the Bonus Claim Log. Dry-run unless --apply is supplied.
+// Deletes app records past the retention period (90 days) through POST /qa-retention: logs and pictures, never a row of Customer
+// Approaching (cleanup-server/ does that) or of the Bonus Claim Log. Dry-run unless --apply is supplied.
 // Run every day at 04:00 Malaysia time by .github/workflows/retention-cleanup.yml.
 // Credentials and the app origin come only from the scheduler environment.
 import { pathToFileURL } from 'node:url';
 // A run that reaches its page budget is not an error: it reports what it counted or deleted and which scopes are
-// unfinished. Deleted Lark rows are gone, so the next day's run carries on from there.
+// unfinished. What was deleted is gone, so the next day's run carries on from there.
 export async function maintain({ origin, key, apply = false, fetcher = fetch, maxPages = 300, pause = ms => new Promise(r => setTimeout(r, ms)) }) {
   if (!origin || !key) throw Error('QA_APP_BASE_URL and SCAN_KEY are required.');
   const url = new URL('/qa-retention', origin);
   if (url.protocol !== 'https:' && url.hostname !== '127.0.0.1' && url.hostname !== 'localhost') throw Error('Use HTTPS for maintenance.');
-  let scopes = ['cases', 'logs', 'blast', 'images'];
+  let scopes = ['logs', 'blast', 'images'];
   let cursor = {};
   const counts = {};
   let pages = 0;

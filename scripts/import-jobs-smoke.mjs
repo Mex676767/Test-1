@@ -14,7 +14,7 @@ const clock = new Date(Date.now() + 8 * 3_600_000).toISOString().slice(11, 16), 
 const state = mkdtempSync(join(tmpdir(), "jobs-smoke-"));
 const useShell = process.platform === "win32";
 // "grace": its first question goes through the private entry of the profile Worker into that Worker's database, and the next one needs Lark.
-const child = spawn(useShell ? "npx.cmd" : "npx", ["--yes", `wrangler@${WRANGLER}`, "dev", "--config", "jobs-server/wrangler.jsonc", "--config", "profile-server/wrangler.jsonc", "--config", "claim-server/wrangler.jsonc", "--config", "claude-lookup-review/worker-v2-deploy/wrangler.jsonc", "--port", String(PORT), "--ip", "127.0.0.1",
+const child = spawn(useShell ? "npx.cmd" : "npx", ["--yes", `wrangler@${WRANGLER}`, "dev", "--config", "jobs-server/wrangler.jsonc", "--config", "profile-server/wrangler.jsonc", "--config", "claim-server/wrangler.jsonc", "--config", "cleanup-server/wrangler.jsonc", "--config", "claude-lookup-review/worker-v2-deploy/wrangler.jsonc", "--port", String(PORT), "--ip", "127.0.0.1",
   "--test-scheduled", "--compatibility-date", "2024-09-23", "--persist-to", `"${state}"`, "--var", useShell ? "\"RUN_JOB:grace dry 1\"" : "RUN_JOB:grace dry 1"].map((arg) => (useShell ? arg : arg.replace(/^"|"$/g, ""))),
   { stdio: ["ignore", "pipe", "pipe"], shell: useShell, env: { ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false", NO_COLOR: "1" } });
 let log = ""; let exited = null;

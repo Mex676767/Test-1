@@ -339,7 +339,7 @@ test("script: the dry run writes nothing and shows claims, RM and the undecided 
   assert.deepEqual(result.table, [{ Brand: "RM", "Old claims to save": 1, "Old RM": 18, "Claims to add": 2, "RM to add": 27, "Edits/undos": 0, "New rows": 0, Problems: 3 }]);
   assert.deepEqual(result.problems.map((p) => [p.caseId, p.why]).sort(), [[edited, "changed"], [undone, "changed"], [unclear, "unclear"]].sort());
   assert.equal(result.withoutId, 1);
-  assert.ok(w.calls.every((c) => ["search", "get"].includes(c.kind))); assert.ok(w.sent.every((s) => ["scan", "known", "switches"].includes(s.what)));
+  assert.ok(w.calls.every((c) => ["search", "get"].includes(c.kind))); assert.ok(w.sent.every((s) => ["casescleaned", "scan", "known", "switches"].includes(s.what)));
   assert.ok(!JSON.stringify(result).includes("player1"), "no player names");
 });
 test("script: go-live in order: old claims (that turns everything ON), top-up; a second run adds nothing, an old case then only moves the difference", async (t) => {

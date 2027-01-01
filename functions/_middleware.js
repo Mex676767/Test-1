@@ -1,5 +1,5 @@
 const HIDDEN_PREFIXES = [
-  "/claude-lookup-review", "/tests", "/scripts", "/mockups", "/output", "/functions", "/node_modules", "/greet-server", "/profile-server", "/claim-server", "/jobs-server",
+  "/claude-lookup-review", "/tests", "/scripts", "/mockups", "/output", "/functions", "/node_modules", "/greet-server", "/profile-server", "/claim-server", "/cleanup-server", "/jobs-server",
   "/.claude", "/.git", "/.wrangler", "/.playwright-cli",
   "/widget-release.json",
 ];

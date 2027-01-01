@@ -6,6 +6,7 @@ import { searchPage, searchRecords, searchAllRecords, createRecord, toDisplay, T
 import { canUseQaTab, readRoles } from "./_lib/agent-role.js";
 import { CA, CA_SUMMARY_FIELDS, linkUrl, parseChatLink, summarizeRow } from "./_lib/ca-row.js";
 import { agentWroteIn } from "./livechat-agent-wrote.js";
+import { askCleanupServer, cleanupServerOn, copiesCursor, copiesPage, nextCopies } from "./_lib/cleanup-server.js";
 import { findLastUsername } from "./lark-last-username.js";
 import { UNREC } from "./_lib/unrecorded.js";
 
@@ -122,7 +123,14 @@ export async function handler(event) {
     if (!isAdmin && (body.step === "existing" || body.step === "write")) return reply(403, { ok: false, error: "QA and Leaders can only read." });
 
     if (body.step === "recorded") {
-      const fromMs = Number(body.fromMs) || 0;
+      const fromMs = Number(body.fromMs) || 0, more = cleanupServerOn(event.env);
+      // After the table: the rows the clean-up deleted from it.
+      const copies = more ? copiesCursor(clean(body.pageToken)) : null;
+      if (copies !== null) {
+        const { rows, next } = await copiesPage(event.env, { from: fromMs, to: Number.MAX_SAFE_INTEGER, after: copies, limit: 5_000, slim: true });
+        const mine = rows.filter((row) => row.thread);
+        return reply(200, { ok: true, threads: [...new Set(mine.map((row) => row.thread))], pairs: [...new Set(mine.filter((row) => clean(row.agent)).map((row) => `${row.thread}|${clean(row.agent).toLowerCase()}`))], next: next ? nextCopies(next) : "", rows: rows.length });
+      }
       const page = await searchPage(TABLE_CUSTOMER_APPROACHING, [], { pageSize: 500, pageToken: clean(body.pageToken), automaticFields: true, fieldNames: [CA.link, CA.agentName] });
       const threads = new Set();
       const pairs = new Set();
@@ -134,7 +142,7 @@ export async function handler(event) {
         const agent = clean(toDisplay(item.fields?.[CA.agentName])).toLowerCase();
         if (agent) pairs.add(`${threadId}|${agent}`);
       }
-      return reply(200, { ok: true, threads: [...threads], pairs: [...pairs], next: page.next, rows: page.items.length });
+      return reply(200, { ok: true, threads: [...threads], pairs: [...pairs], next: page.next || (more ? nextCopies() : page.next), rows: page.items.length });
     }
 
     if (body.step === "chatlog") {
@@ -146,11 +154,15 @@ export async function handler(event) {
       } catch (_) {
         items = await searchAllRecords(TABLE_CUSTOMER_APPROACHING, [], { maxPages: 30, automaticFields: true, fieldNames: CA_SUMMARY_FIELDS });
       }
-      const rows = items
+      const copies = cleanupServerOn(event.env) ? await askCleanupServer(event.env, "thread", { threadId }) : { rows: [] };
+      const have = new Set(items.map((item) => item.record_id));
+      const rows = [...items, ...(copies?.rows || []).filter((item) => !have.has(item.record_id))]
         .map(summarizeRow)
         .filter((row) => row.threadId === threadId)
         .sort((a, b) => a.createdAt - b.createdAt)
         .map((row) => ({ recordId: row.recordId, createdAt: row.createdAt, agent: row.agent, username: row.username, brand: row.brand, inquiry: row.inquiry, status: row.status, amount: row.amount, claimSecret: row.claimSecret, telegram: row.telegram, link: row.link, threadId: row.threadId, ...(row.customerGaveId ? { customerGaveId: row.customerGaveId } : {}) }));
+      // "No record" must not be said of a case that may only be in the copies.
+      if (!copies && !rows.length) return reply(200, { ok: false, error: "The copies of deleted cases could not be read. Try again." });
       const kv = event.env?.UNKNOWN_TICKS;
       const listed = kv ? await kv.list({ prefix: `t:${threadId}:`, limit: 100 }) : { keys: [] };
       const ticks = listed.keys.map((key) => key.metadata).filter((meta) => meta && meta.agent);
@@ -168,7 +180,7 @@ export async function handler(event) {
       const chatId = clean(body.chatId);
       if (!chatId || chatId.length > 80) return reply(400, { ok: false, error: "chatId is required." });
       try {
-        const match = await findLastUsername(chatId);
+        const match = await findLastUsername(chatId, "", event.env);
         return reply(200, { ok: true, found: Boolean(match), username: match?.username || "", brand: match?.brand || "" });
       } catch (error) {
         return reply(200, { ok: false, error: error.message });
