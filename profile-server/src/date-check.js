@@ -1,6 +1,6 @@
 // The dates of the last claim of each bonus, seen from outside the player's ledger (bonus-dates.js): the setting, what
 // scripts/bonus-dates.mjs asks for, and the daily check's comparison with the claim database. Nothing here corrects a date.
-import { bonusesIn, DATE_COLUMNS, DATED, dateColumn, playerOf, sameTime, timeIn } from "../../functions/_lib/player-profile.js";
+import { bonusesIn, DATE_COLUMNS, DATED, dateColumn, GRACE_ACTIVATED, playerOf, sameTime, timeIn } from "../../functions/_lib/player-profile.js";
 import { replacedRows, SETTLES_MS } from "./claim-totals.js";
 import { parts } from "./inquiry-cells.js";
 
@@ -67,7 +67,10 @@ export const dateText = ({ recordId, columns }) => `The date of the last claim i
 //   undone  -> dates that are right without the claims that their row in Customer Approaching does not have: no tick at Claim
 //              Secret, or a tick for another bonus. The claim log keeps a claim open when another agent undid it.
 //   waiting -> players whose dates are still on their way (what cannot be written is on the problem list by itself)
-export async function checkDates({ hub, claims, caseOf, rowNow = (id) => id, now }) {
+//   woken   -> false when a player with a new profile row could not be asked: the next check begins at the same time again
+// newRows: profile rows made after this time. An activation is not in the claim database, so nothing differs for a player who
+// has only that one. Its ledger waits for a row (the script found none) and is told here that there is one now.
+export async function checkDates({ hub, claims, caseOf, rowNow = (id) => id, now, newRows = now }) {
   const last = new Map(), inRow = new Map(), known = new Set(), fresh = new Set(); // inRow: the same without the claims their row does not have
   const newer = (all, player, bonus, at) => { const mine = all.get(player) || new Map(); if (at > (mine.get(bonus) || 0)) mine.set(bonus, at); all.set(player, mine); };
   const put = (player, bonus, at, has = true) => { newer(last, player, bonus, at); if (has) newer(inRow, player, bonus, at); };
@@ -92,17 +95,19 @@ export async function checkDates({ hub, claims, caseOf, rowNow = (id) => id, now
     }
     after = page.next; more = !!after;
   }
-  const found = { differ: [], hand: 0, gone: 0, undone: 0, waiting: 0, profiles: 0 }, doubtful = [];
+  const found = { differ: [], hand: 0, gone: 0, undone: 0, waiting: 0, profiles: 0, woken: true }, doubtful = [], added = [];
   for (let after = "", more = true; more;) {
-    const rows = hub.all("SELECT record_id, player, brand, username, gone_at, fields FROM rows WHERE record_id > ? ORDER BY record_id LIMIT 500", after);
-    for (const { record_id: recordId, player: key, brand, username, gone_at: gone, fields: kept } of rows) {
+    const rows = hub.all("SELECT record_id, player, brand, username, created_at, gone_at, fields FROM rows WHERE record_id > ? ORDER BY record_id LIMIT 500", after);
+    for (const { record_id: recordId, player: key, brand, username, created_at: made, gone_at: gone, fields: kept } of rows) {
       if (gone) continue;
       found.profiles += 1;
       const fields = JSON.parse(kept), mine = last.get(key), columns = differing(fields, mine);
       if (columns.length && !fresh.has(key)) doubtful.push({ recordId, key, brand, username, mine, fields });
+      else if (made > newRows && !timeIn(fields[GRACE_ACTIVATED])) added.push({ username, brand });
     }
     after = rows.at(-1)?.record_id || ""; more = rows.length === 500;
   }
+  for (const group of parts(added, 25)) for (const { status } of await Promise.allSettled(group.map(async ({ username, brand }) => hub.datesOf(playerOf(username, brand))))) if (status === "rejected") found.woken = false;
   // Only for these players: what their ledger knows, and the row as it is in Lark now (the copy can be an hour old).
   for (const group of parts(doubtful, 25)) for (const one of await Promise.all(group.map(async (item) => ({ ...item, answer: await hub.datesOf(playerOf(item.username, item.brand)) })))) {
     const { answer, mine } = one, rows = inRow.get(one.key);

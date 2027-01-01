@@ -32,3 +32,5 @@ jobs:
         run: node scripts/inquiry-runtime-check.mjs
       - name: Bonus Claim Log server in the real Workers runtime (without Lark keys)
         run: node scripts/claim-server-smoke.mjs
+      - name: Import jobs with the Workers they need in the real Workers runtime (without Lark keys)
+        run: node scripts/import-jobs-smoke.mjs

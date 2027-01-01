@@ -26,7 +26,7 @@ const HOUR = 3_600_000;
 export const AT = Date.parse("2026-12-30T10:00:00+08:00");
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
-class Storage {
+export class Storage {
   constructor() {
     this.map = new Map(); this.alarmAt = null; this.sqlWrites = 0;
     // A Durable Object's SQL is SQLite; so is this one.
@@ -197,6 +197,7 @@ export async function world(t, { write = true, read = false, seeded = true, serv
     : (...args) => w.hub[name](...args)) });
   Object.assign(workerEnv, { PROFILE_HUB: { idFromName: (n) => n, get: () => hubStub }, PROFILE_PLAYER: { idFromName: (n) => n, get: (key) => ({ ask: async (what, input) => structuredClone(await ledgerFor(key)[what](input)) }) } });
 
+  w.workerEnv = workerEnv;
   w.livechat = null; w.alarmCalls = null; w.mostCalls = 0;
   globalThis.fetch = async (url, options = {}) => {
     url = String(url);

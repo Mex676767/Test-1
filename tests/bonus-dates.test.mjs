@@ -429,6 +429,24 @@ test("the script: a player without a profile row is kept, and written when the r
   const { w } = await filledWorld(t); w.oldClaim(50, { username: "later1", inquiry: "7D", at: AT - 30 * DAY }); await script(w, "dry"); const got = await script(w, "save"); assert.equal(got.saved.noRow, 1);
   const id = w.player({ fields: { Username: "later1" } }), f = await start2(w); await w.pass(f + 10 * MIN); assert.equal(dates(w, id)["Last 7D"], AT - 30 * DAY);
 });
+test("the script: a player with only an activation and no profile row: written by the daily check when the row is there", async (t) => {
+  const { w } = await filledWorld(t); w.row(JULY, { Username: "later2", Brand: "RM", Inquiry: ["Grace Period"], Status: "Activated", "Created on": "2026/07/10 15:00" });
+  await script(w, "dry"); const got = await script(w, "save"); assert.equal(got.saved.noRow, 1);
+  await w.pass(await start2(w) + 5 * MIN); // one check before the row is there
+  const id = w.player({ fields: { Username: "later2" }, createdAt: Date.now() }); await w.pass(2 * HOUR); assert.deepEqual(dates(w, id), {});
+  const last = await day(w); await w.pass(10 * MIN); assert.deepEqual([dates(w, id), last.differ, await listed(w)], [{ "Grace Activated": ms("2026-07-10T15:00:00") }, 0, []]);
+});
+test("the daily check: only new profile rows are asked about an activation; one that does not answer is asked again the next day", async (t) => {
+  const { w } = await filledWorld(t); w.row(JULY, { Username: "later2", Brand: "RM", Inquiry: ["Grace Period"], Status: "Activated", "Created on": "2026/07/10 15:00" });
+  w.player({ fields: { Username: "old1" } }); await w.pass(2 * HOUR); await script(w, "dry"); await script(w, "save"); await w.pass(5 * MIN);
+  const check = async (fails) => { const wait = await start2(w), { datesOf } = w.hub, asked = []; w.hub.datesOf = async (player) => { if (player.username !== "player2") asked.push(player.username); /* player2: a date ticked by hand, always asked */ if (fails && player.username === "later2") throw new Error("away"); return datesOf(player); }; await w.pass(wait + 15 * MIN); return asked; };
+  const id = w.player({ fields: { Username: "later2" }, createdAt: Date.now() + HOUR }); await w.pass(2 * HOUR);
+  assert.deepEqual([await check(true), (await w.hub.overview()).daily.last.dates.differ, dates(w, id)], [["later2"], 0, {}]);
+  await w.pass(3 * DAY); // nobody looked for some days: it is not forgotten
+  assert.deepEqual([await check(false), dates(w, id)], [["later2"], { "Grace Activated": ms("2026-07-10T15:00:00") }]);
+  w.player({ fields: { Username: "later3" }, createdAt: Date.now() }); await w.pass(2 * HOUR); assert.deepEqual(await check(false), ["later3"]);
+  await w.pass(2 * DAY); assert.deepEqual(await check(false), [], "without an activation: not asked every day");
+});
 const start2 = async (w) => { w.dailyOn = true; w.restart(); await w.hub.plan(); return nextCheck(Date.now()) - Date.now(); };
 
 // ---- the daily check ----
