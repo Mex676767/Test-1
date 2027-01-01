@@ -23,7 +23,7 @@
 import { toDisplay } from "../../functions/_lib/lark.js";
 import { parseChatLink, linkUrl } from "../../functions/_lib/ca-row.js";
 import { playerOf } from "../../functions/_lib/player-profile.js";
-import { ownerOf, prove, REASONS } from "./proof.js";
+import { ownerOf, prove, reasonText } from "./proof.js";
 
 const MINUTE_MS = 60_000, HOUR_MS = 60 * MINUTE_MS, DAY_MS = 24 * HOUR_MS, GMT8 = 8 * HOUR_MS;
 export const KEEP_ROWS = 8_000, RUN_ROWS = 11_000, HAND_ROWS = 500; // the newest rows that always stay; the most rows of one run
@@ -377,7 +377,7 @@ export class CaseCleanup {
   staysOf(id) {
     const all = {};
     for (const { stays } of this.all("SELECT stays FROM batches WHERE run = ? ORDER BY n", id)) for (const [reason, ids] of Object.entries(JSON.parse(stays))) all[reason] = [...(all[reason] || []), ...ids];
-    return Object.entries(all).map(([code, ids]) => ({ code, reason: REASONS[code] || code, rows: ids.length, ids: ids.slice(0, LISTED) })).sort((a, b) => b.rows - a.rows);
+    return Object.entries(all).map(([code, ids]) => ({ code, reason: reasonText(code), rows: ids.length, ids: ids.slice(0, LISTED) })).sort((a, b) => b.rows - a.rows);
   }
   warnings({ run, last, count }) {
     if (this.mode === "off") return [];
