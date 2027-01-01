@@ -120,8 +120,15 @@ export class DailyCheck {
   }
   // What goes wrong here does not take the other two parts with it.
   async checkDates(cases) {
-    if (!this.dates || !(await this.storage.get("datesFilled"))) return {};
-    try { return { dates: await checkDates({ hub: this.hub, claims: this.claims, rowNow: this.rowNow, now: this.now(), caseOf: (id) => cases.get(id) }) }; }
+    const filled = await this.storage.get("datesFilled"), now = this.now();
+    if (!this.dates || !filled) return {};
+    try {
+      // A day more: the copy of the tables can be behind, and a row can be older than its place in it.
+      const newRows = ((await this.storage.get("datesWoken")) || filled.at) - DAY_MS;
+      const { woken, ...dates } = await checkDates({ hub: this.hub, claims: this.claims, rowNow: this.rowNow, now, newRows, caseOf: (id) => cases.get(id) });
+      if (woken) await this.storage.put("datesWoken", now);
+      return { dates };
+    }
     catch (error) { return { dates: { error: String(error?.message || error).slice(0, 160) } }; }
   }
   // Cases with an inquiry that counts, a player with a Player Profile row, and nothing saved.
