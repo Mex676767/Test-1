@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <script>
-    // Demo for agents (admin page): /?demo=1. The browser is told to block every request before anything else runs.
+    // Demo for agents (admin page): /?demo=1&ticketDemo=1. The browser is told to block every request before anything else runs.
     if (new URLSearchParams(location.search).get("demo") === "1") {
       window.CA_DEMO = window.__AUTO_GREET_NO_BOOT = true;
       document.write(`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${location.origin} 'unsafe-inline'; style-src ${location.origin} 'unsafe-inline'; img-src data: blob:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'"><script src="widget-demo.js?v=20270101-3"><\/script>`);

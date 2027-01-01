@@ -1,4 +1,4 @@
-// The widget as a demo: /?demo=1, used by the admin page ("Demo for agents" and the cards of "All bonuses").
+// The widget as a demo: /?demo=1&ticketDemo=1, used by the admin page ("Demo for agents" and the cards of "All bonuses").
 // It is the real widget with an example player. Three things keep it apart from real data:
 //   1. index.html tells the browser to block every request of the page (Content-Security-Policy) before anything runs;
 //   2. this file answers the widget's own fetch() with samples, so nothing even tries to leave;
@@ -78,6 +78,8 @@
       const brand = document.querySelector(".brand-name");
       if (brand && brand.textContent !== "Customer Approaching") brand.textContent = "Customer Approaching";
       for (const line of all(TEXTS)) if (/^(Test mode|Admin preview|Preview only|This preview)/.test(line.textContent.trim())) line.textContent = "Demo: nothing is saved.";
+      // This line also holds the Remove button, so only its words change.
+      for (const line of all(".birthday-file-name")) if (/^Admin preview/.test(line.firstChild?.data?.trim() || "")) line.firstChild.data = "Demo: nothing is saved. ";
     };
     plain();
     new MutationObserver(() => { plain(); sendStates(); }).observe(document.body, { childList: true, subtree: true });
