@@ -36,7 +36,7 @@
   };
 
   // What belongs to the admin preview is not shown to agents; the page appears once the example player is in.
-  document.head.append(Object.assign(document.createElement("style"), { textContent: "html:not(.demo-ready) body { visibility: hidden; } #bonusAdminView, #unknownChatsTab, .hw-preview-switch, .preview-example-control, .preview-readonly-note, .preview-mode-badge, .preview-reset-btn { display: none !important; } .demo-away { margin: 40px 24px; color: var(--text-muted); text-align: center; line-height: 1.6; }" }));
+  document.head.append(Object.assign(document.createElement("style"), { textContent: "html:not(.demo-ready) body { visibility: hidden; } #unknownChatsTab, .hw-preview-switch, .preview-example-control, .preview-readonly-note, .preview-mode-badge, .preview-reset-btn { display: none !important; } .demo-away { margin: 40px 24px; color: var(--text-muted); text-align: center; line-height: 1.6; }" }));
   // The other pages of the app (Blast, Knowledge, QA, this admin page) are never opened inside the demo.
   new MutationObserver(() => {
     for (const frame of document.querySelectorAll("iframe[data-src]")) frame.replaceWith(Object.assign(document.createElement("p"), { className: "demo-away", textContent: "This tab opens in the real app. The demo has Retention and Tickets." }));
@@ -119,7 +119,8 @@
     setTimeout(() => { card.style.outline = card.style.outlineOffset = ""; }, 1600);
   }
   addEventListener("message", async (event) => {
-    if (window.parent === window || event.source !== window.parent || event.data?.source !== "ca-admin") return;
+    // Only our own admin page may speak to the demo: another website could put it in a frame too.
+    if (window.parent === window || event.source !== window.parent || event.origin !== location.origin || event.data?.source !== "ca-admin") return;
     const { type, key, group, option, theme } = event.data;
     if (type === "configs") {
       configs = event.data.configs;

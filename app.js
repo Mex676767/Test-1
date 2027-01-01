@@ -1723,28 +1723,9 @@ function syncMainTabs() {
     const frame = unknownChatsView?.querySelector("iframe[data-src]");
     if (frame && !frame.src) frame.src = frame.dataset.src + (previewMode ? "?preview=1" : "");
   }
-  showBonusAdmin();
   const needsAttention = document.getElementById("needsAttentionPanel");
   if (needsAttention) needsAttention.style.display = activeMainTab === "customer" ? "" : "none";
   renderArchivedFollowUp();
-}
-
-// Bonus setup, on the admin page only: below the test card, outside #chatList, so that redrawing the card never reloads it.
-// The frame is as tall as its content, so the whole page scrolls as one.
-function showBonusAdmin() {
-  const view = document.getElementById("bonusAdminView");
-  if (!view) return;
-  view.hidden = !previewMode || activeMainTab !== "customer";
-  const frame = view.querySelector("iframe[data-src]");
-  if (view.hidden || !frame || frame.src) return;
-  frame.addEventListener("load", () => {
-    const content = frame.contentDocument?.querySelector(".bonus-admin-shell");
-    if (!content) return;
-    const fit = () => { if (content.offsetHeight) frame.style.height = `${content.offsetHeight}px`; };
-    fit();
-    new ResizeObserver(fit).observe(content);
-  });
-  frame.src = frame.dataset.src;
 }
 
 function chatFromProfile(profile) {
@@ -4210,7 +4191,7 @@ function renderTickets(chatId) {
         </div>
       </div>
       <div class="ticket-btns">
-        <button class="claim-btn ${d.kind === "special" ? "special" : ""} ${claimed ? "claimed" : ""}" data-action="${claimed ? "unclaim" : "claim"}" data-program="${d.key}" data-chat="${chatId}" ${claimed ? 'title="Click again to unclaim"' : (!feedbackComplete ? 'title="Fill in both player feedback answers first"' : (!riskComplete ? 'title="Enter the customer reload amount first"' : (!depositComplete ? 'title="Enter the customer deposit amount first"' : (birthdayBlocked ? (birthdayGivenThisYear(s) ? 'title="Birthday bonus already given this year"' : 'title="Attach the ID picture and check the amount first"') : (freeGivenToday ? 'title="This player already got a free bonus today. Click to give another (you will be asked to confirm)."' : "")))))} ${claimDisabled ? "disabled" : ""}>
+        <button class="claim-btn ${d.kind === "special" ? "special" : ""} ${claimed ? "claimed" : ""}" data-action="${claimed ? "unclaim" : "claim"}" data-program="${escapeHtml(d.key)}" data-chat="${chatId}" ${claimed ? 'title="Click again to unclaim"' : (!feedbackComplete ? 'title="Fill in both player feedback answers first"' : (!riskComplete ? 'title="Enter the customer reload amount first"' : (!depositComplete ? 'title="Enter the customer deposit amount first"' : (birthdayBlocked ? (birthdayGivenThisYear(s) ? 'title="Birthday bonus already given this year"' : 'title="Attach the ID picture and check the amount first"') : (freeGivenToday ? 'title="This player already got a free bonus today. Click to give another (you will be asked to confirm)."' : "")))))} ${claimDisabled ? "disabled" : ""}>
           ${claimed ? doneLabel : claimLabel}
         </button>
         ${
@@ -4230,7 +4211,7 @@ function renderTickets(chatId) {
         <div class="reload-deposit-fields">
           <label>
             <span>Deposit amount (RM)</span>
-            <input type="text" inputmode="decimal" class="reload-deposit-input" data-chat="${chatId}" data-program="${d.key}" placeholder="Enter deposit amount" value="${escapeHtml(s.reloadDeposits?.[d.key] || "")}" ${claimed ? "disabled" : ""} />
+            <input type="text" inputmode="decimal" class="reload-deposit-input" data-chat="${chatId}" data-program="${escapeHtml(d.key)}" placeholder="Enter deposit amount" value="${escapeHtml(s.reloadDeposits?.[d.key] || "")}" ${claimed ? "disabled" : ""} />
           </label>
         </div>` : ""}
       ${riskCalculation ? `
@@ -9872,7 +9853,7 @@ function setBlastLoggingLock(active) {
   renderChats(activeChats);
 }
 
-window.addEventListener("message", async (event) => {
+window.addEventListener("message", (event) => {
   if (event.origin !== window.location.origin) return;
   if (event.data?.type === "blast-run-state") {
     if (event.source !== document.querySelector('#blastView iframe')?.contentWindow) return;
@@ -9880,11 +9861,7 @@ window.addEventListener("message", async (event) => {
     syncMainTabs();
     if (blastRunInProgress) { try { sessionStorage.setItem(MAIN_TAB_SESSION_KEY, "blast"); } catch (_) {} }
     setBlastLoggingLock(Boolean(event.data.active));
-    return;
   }
-  if (event.data?.type !== "bonus-config-changed") return;
-  await fetchConfiguredBonusPrograms();
-  renderChats(activeChats);
 });
 
 function runWhenIdle(task, timeout = 1500) {

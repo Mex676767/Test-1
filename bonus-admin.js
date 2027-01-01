@@ -1,7 +1,6 @@
 const $ = (id) => document.getElementById(id);
 const fields = ["recordId", "key", "label", "inquiry", "sourceTableId", "sourceBaseToken", "usernameField", "brandField", "dateField", "displayField", "rule", "ruleValue", "selection", "amountEligible", "active"];
 let configs = [];
-if (new URLSearchParams(location.search).get("embedded") === "1") document.body.classList.add("embedded");
 
 function setStatus(text, kind = "") { $("adminStatus").textContent = text; $("adminStatus").className = `bonus-admin-status ${kind}`; }
 function escapeHtml(value) { return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]); }
@@ -67,7 +66,6 @@ async function saveConfig(config) {
   const data = await res.json();
   if (!data.ok) throw new Error(data.error || "Save failed");
   await loadConfigs();
-  if (window.parent !== window) window.parent.postMessage({ type: "bonus-config-changed" }, location.origin);
   clearForm();
 }
 

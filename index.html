@@ -6,7 +6,10 @@
     // Demo for agents (admin page): /?demo=1&ticketDemo=1. The browser is told to block every request before anything else runs.
     if (new URLSearchParams(location.search).get("demo") === "1") {
       window.CA_DEMO = window.__AUTO_GREET_NO_BOOT = true;
-      document.write(`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${location.origin} 'unsafe-inline'; style-src ${location.origin} 'unsafe-inline'; img-src data: blob:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'"><script src="widget-demo.js?v=20270101-3"><\/script>`);
+      document.write(`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${location.origin} 'unsafe-inline'; style-src ${location.origin} 'unsafe-inline'; img-src data: blob:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'"><script src="widget-demo.js?v=20270101-5"><\/script>`);
+    } else if (window.self === window.top) {
+      // Opened in a browser, not inside LiveChat: always the admin page. The old page with the test card is not online any more (owner, 1 January 2027).
+      location.replace("/bonus-admin.html");
     }
   </script>
   <meta name="widget-release" content="development" />
@@ -15,7 +18,7 @@
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <link rel="stylesheet" href="style.css?v=20270101-2" />
+  <link rel="stylesheet" href="style.css?v=20270101-5" />
   <link rel="stylesheet" href="pg-features.css?v=20261227-7" />
 </head>
 <body>
@@ -59,9 +62,6 @@
 
   <section id="archivedFollowUp" class="archived-followup" aria-label="Follow up from this archived chat" hidden></section>
   <main id="chatList" class="chat-list"></main>
-  <section id="bonusAdminView" class="bonus-admin-embed" aria-label="Bonus setup" hidden>
-    <iframe data-src="/bonus-admin.html?embedded=1" loading="lazy" title="Bonus setup"></iframe>
-  </section>
   <section id="blastView" class="blast-view" hidden>
     <iframe data-src="/blast/index.html?v=20261230-1" loading="lazy" title="LiveChat Engagement"></iframe>
   </section>
@@ -75,7 +75,7 @@
   <script src="vendor/livechat-agentapp-1.16.0.min.js"></script>
   <script src="auto-greet.js?v=20270101-1"></script>
   <script src="pg-features.js?v=20261228-4"></script>
-  <script src="app.js?v=20270101-3"></script>
+  <script src="app.js?v=20270101-5"></script>
   <script src="deployment-refresh.js?v=20261021-1"></script>
 </body>
 </html>

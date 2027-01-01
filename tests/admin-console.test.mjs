@@ -32,7 +32,7 @@ test('nothing of the old page is lost: every id is still there, once', () => {
 
 test('every menu line has its page and every page its menu line; the new scripts find what they use', () => {
   const pages = [...page.matchAll(/data-page="(\w+)"/g)].map((match) => match[1]);
-  const links = [...page.match(/<nav id="adLinks"[\s\S]*?<\/nav>/)[0].matchAll(/data-go="(\w+)"/g)].map((match) => match[1]);
+  const links = [...page.match(/<nav id="cpLinks"[\s\S]*?<\/nav>/)[0].matchAll(/data-go="(\w+)"/g)].map((match) => match[1]);
   assert.deepEqual([...pages].sort(), [...links].sort());
   assert.equal(pages.length, 13);
   const ids = new Set(idsOf(page));
@@ -44,11 +44,20 @@ test('every menu line has its page and every page its menu line; the new scripts
   for (const [, id] of page.matchAll(/aria-controls="(\w+)"/g)) assert.ok(ids.has(id), id);
 });
 
+test('no id or class looks like an advert: ad blockers hide those, and the page is empty', () => {
+  const files = ['bonus-admin.html', 'bonus-admin.css', 'admin-nav.js', 'admin-bonuses.js', 'bonus-admin.js', 'pg-admin.js', 'profile-admin.js', 'inquiry-admin.js', 'index.html', 'app.js', 'style.css', 'widget-demo.js', 'pg-features.js', 'pg-features.css'];
+  for (const file of files) {
+    const text = read(file), names = [...text.matchAll(/\b(?:id|class|className)\s*=\s*["'`]([^"'`<>]*)/g)].flatMap((match) => match[1].split(/\s+/));
+    if (file.endsWith('.css')) names.push(...[...text.matchAll(/[.#]([a-zA-Z][\w-]*)/g)].map((match) => match[1]));
+    assert.deepEqual(names.filter((name) => /^(ads?|adverts?|advertisement|sponsor(ed)?)([-_A-Z]|$)/.test(name)), [], file);
+  }
+});
+
 // ---- the demo ----
 const inline = index.match(/<script>([\s\S]*?)<\/script>\n/)[1];
 function head(search) {
   const written = [], window = {};
-  vm.runInNewContext(inline, { window, URLSearchParams, location: { search, origin: 'https://site.test' }, document: { write: (html) => written.push(html) } });
+  vm.runInNewContext(inline, { window, URLSearchParams, location: { search, origin: 'https://site.test', replace() { } }, document: { write: (html) => written.push(html) } });
   return { window, written: written.join('') };
 }
 
@@ -95,6 +104,21 @@ test('the admin page keeps the demo in a sandbox without its logins, and only li
   assert.match(bonuses, /event\.source !== frame\.contentWindow/);
   assert.match(demo, /event\.source !== window\.parent/);
   assert.doesNotMatch(bonuses, /fetch\(|agentToken|savedLiveChatToken/);
+});
+
+test('the demo listens to our own admin page only: a message of another website that frames it does nothing', async () => {
+  const done = [], parent = {}; let listen;
+  const window = { CA_DEMO: true, parent, applyTheme: (theme) => done.push(theme), fetchConfiguredBonusPrograms: () => { done.push('configs'); return new Promise(() => { }); } };
+  const context = vm.createContext({ window, URL, Response, location: { href: 'https://site.test/?demo=1', origin: 'https://site.test' }, addEventListener: (type, run) => { if (type === 'message') listen = run; },
+    document: { createElement: () => ({}), head: { append() { } }, addEventListener() { } }, MutationObserver: class { observe() { } } });
+  vm.runInContext(demo, context);
+  const messages = [{ source: 'ca-admin', type: 'theme', theme: 'light' }, { source: 'ca-admin', type: 'configs', configs: [{ key: 'x"><img src=x onerror=alert(1)>' }] }];
+  for (const origin of ['https://other.test', 'https://site.test.other.test', 'http://site.test', 'null', '', undefined]) for (const data of messages) listen({ source: parent, origin, data });
+  for (const data of messages) listen({ source: {}, origin: 'https://site.test', data });
+  assert.deepEqual(done, []);
+  for (const data of messages) listen({ source: parent, origin: 'https://site.test', data });
+  assert.deepEqual(done, ['light', 'configs'], 'the admin page still works');
+  assert.doesNotMatch(app, /data-program="\$\{d\.key\}"/, 'a key is never put into the page as it is');
 });
 
 test('all bonuses: every bonus of the widget has its line, and Halloween is over for every brand', () => {
