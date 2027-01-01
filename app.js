@@ -4210,7 +4210,7 @@ function renderTickets(chatId) {
         </div>
       </div>
       <div class="ticket-btns">
-        <button class="claim-btn ${d.kind === "special" ? "special" : ""} ${claimed ? "claimed" : ""}" data-action="${claimed ? "unclaim" : "claim"}" data-program="${d.key}" data-chat="${chatId}" ${claimed ? 'title="Click again to unclaim"' : (!feedbackComplete ? 'title="Fill in both player feedback answers first"' : (!riskComplete ? 'title="Enter the customer reload amount first"' : (!depositComplete ? 'title="Enter the customer deposit amount first"' : (birthdayBlocked ? (birthdayGivenThisYear(s) ? 'title="Birthday bonus already given this year"' : 'title="Attach the ID picture and check the amount first"') : (freeGivenToday ? 'title="This player already got a free bonus today. Click to give another (you will be asked to confirm)."' : "")))))} ${claimDisabled ? "disabled" : ""}>
+        <button class="claim-btn ${d.kind === "special" ? "special" : ""} ${claimed ? "claimed" : ""}" data-action="${claimed ? "unclaim" : "claim"}" data-program="${escapeHtml(d.key)}" data-chat="${chatId}" ${claimed ? 'title="Click again to unclaim"' : (!feedbackComplete ? 'title="Fill in both player feedback answers first"' : (!riskComplete ? 'title="Enter the customer reload amount first"' : (!depositComplete ? 'title="Enter the customer deposit amount first"' : (birthdayBlocked ? (birthdayGivenThisYear(s) ? 'title="Birthday bonus already given this year"' : 'title="Attach the ID picture and check the amount first"') : (freeGivenToday ? 'title="This player already got a free bonus today. Click to give another (you will be asked to confirm)."' : "")))))} ${claimDisabled ? "disabled" : ""}>
           ${claimed ? doneLabel : claimLabel}
         </button>
         ${
@@ -4230,7 +4230,7 @@ function renderTickets(chatId) {
         <div class="reload-deposit-fields">
           <label>
             <span>Deposit amount (RM)</span>
-            <input type="text" inputmode="decimal" class="reload-deposit-input" data-chat="${chatId}" data-program="${d.key}" placeholder="Enter deposit amount" value="${escapeHtml(s.reloadDeposits?.[d.key] || "")}" ${claimed ? "disabled" : ""} />
+            <input type="text" inputmode="decimal" class="reload-deposit-input" data-chat="${chatId}" data-program="${escapeHtml(d.key)}" placeholder="Enter deposit amount" value="${escapeHtml(s.reloadDeposits?.[d.key] || "")}" ${claimed ? "disabled" : ""} />
           </label>
         </div>` : ""}
       ${riskCalculation ? `
