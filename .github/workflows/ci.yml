@@ -32,3 +32,5 @@ jobs:
         run: node scripts/inquiry-runtime-check.mjs
       - name: Bonus Claim Log server in the real Workers runtime (without Lark keys)
         run: node scripts/claim-server-smoke.mjs
+      - name: Clean-up server in the real Workers runtime (without Lark keys)
+        run: node scripts/cleanup-server-smoke.mjs

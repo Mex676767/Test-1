@@ -46,6 +46,10 @@ export class ProfileHubObject extends DurableObject {
   only(player, recordId) { return this.hub.only(player, recordId); }
   knowCases(player, ids) { return this.hub.knowCases(player, ids); }
   datesFilled(input) { return this.hub.datesFilled(input); }
+  lastUser(input) { return this.hub.lastUser(input); }
+  cleanupFacts(cases) { return this.hub.cleanupFacts(cases); }
+  cleaned(input) { return this.hub.cleaned(input); }
+  casesCleaned() { return this.hub.casesCleaned(); }
   keepRow(player, row, how) { return this.hub.keepRow(player, row, how); }
   players(query) { return this.hub.players(query); }
   player(id) { return this.hub.player(id); }

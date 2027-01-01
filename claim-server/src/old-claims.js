@@ -97,6 +97,21 @@ export class ClaimBookWithOld extends ClaimBook {
     return { lines: lines.map(named), old: old.map(named) };
   }
 
+  // For the clean-up of Customer Approaching (cleanup-server/): every line and undo of these cases. Only the indexes are read.
+  async caselines({ cases }) {
+    if (!Array.isArray(cases) || cases.length > 5_000) throw bad("At most 5,000 cases at a time.");
+    if (!(await this.state()).copied) throw bad("The Bonus Claim Log was not copied yet."); // an empty database is no answer
+    const lines = [], undos = [];
+    for (const some of parts([...new Set(cases.map(String))].filter(Boolean), 90)) {
+      for (const { case_id: caseId, amount, ...row } of this.all(`SELECT seq, case_id, thread, brand, program, inquiry, amount, at FROM lines WHERE case_id IN (${marks(some)})`, ...some)) lines.push({ ...row, caseId, cents: cents(amount) });
+      for (const row of this.all(`SELECT case_id, at, done FROM undos WHERE case_id IN (${marks(some)})`, ...some)) undos.push({ caseId: row.case_id, at: row.at, waits: !row.done });
+    }
+    return { lines, undos };
+  }
+  // The clean-up says so before it deletes its first rows. scripts/old-claims.mjs needs the full table, so it asks and stops.
+  async cleaned({ at }) { if (!(await this.state()).cleaned) await this.setState({ cleaned: Number(at) || this.now() }); return {}; }
+  async casescleaned() { return { at: (await this.state()).cleaned || 0 }; }
+
   // For the date of the last claim of each bonus (profile-server/src/date-check.js). 200 cases of the claim log at a time:
   // the open claims of each, and when it last changed.
   async claimdates({ after }) {

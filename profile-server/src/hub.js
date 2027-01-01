@@ -21,6 +21,7 @@ import { toDisplay } from "../../functions/_lib/lark.js";
 import { COUNTED_UNTIL, FIRST_NEW, InquiryBook } from "./inquiries.js";
 import { inquiryDetail, inquiryOptions, inquiryReport } from "./inquiry-report.js";
 import { DailyCheck } from "./daily-check.js";
+import { cleanupFacts } from "./cleanup-facts.js";
 
 export const LINKS_EVERY_MS = 5 * 60_000;
 export const ROWS_WARNING = 18_000;
@@ -206,6 +207,20 @@ export class ProfileHub {
     await this.clear(`two:${player.key}`);
   }
   knowCases(player, ids) { for (const id of ids) this.sql.exec("INSERT INTO case_players (case_id, player) VALUES (?, ?) ON CONFLICT (case_id) DO UPDATE SET player = excluded.player WHERE player <> excluded.player", id, player.key); }
+  // Whose chat is this? From the links the app keeps in the profile (functions/lark-last-username.js).
+  lastUser({ chatId, brand }) {
+    const code = text(brand).toUpperCase();
+    for (const row of this.all("SELECT brand, username, fields FROM rows WHERE gone_at = 0 AND instr(fields, ?) > 0", chatId)) {
+      const fields = JSON.parse(row.fields);
+      if ((!code || row.brand === code) && [PF.lcLink, PF.tgLink].some((name) => JSON.stringify(fields[name] ?? "").includes(chatId))) return { username: row.username, brand: row.brand };
+    }
+    return {};
+  }
+  // ---- the clean-up of Customer Approaching (cleanup-server/) ----
+  cleanupFacts(cases) { return cleanupFacts(this, cases); }
+  // It says so before it deletes its first rows: the scripts that need the full table ask, and stop.
+  async cleaned({ at }) { if (!(await this.storage.get("casesCleaned"))) await this.storage.put("casesCleaned", Number(at) || this.now()); return { noted: true }; }
+  async casesCleaned() { return { at: (await this.storage.get("casesCleaned")) || 0 }; }
   // The end of the script's --save: from now on the daily check compares the dates.
   async datesFilled({ players }) { await this.storage.put("datesFilled", { at: this.now(), players }); return {}; }
   async find(player) {

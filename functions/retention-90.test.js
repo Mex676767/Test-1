@@ -3,24 +3,19 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { initEnv } from './_lib/lark.js';
 import { RETENTION_DAYS, RETENTION_MS, RETENTION_SECONDS } from './_lib/case-context.js';
-import { handler as retention, expiredRecord } from './qa-retention.js';
+import { handler as retention } from './qa-retention.js';
 import { RETENTION_SECONDS as BLAST_RETENTION_SECONDS } from './blast-audit.js';
 import { CLAIM_TTL_SECONDS } from './claim-log.js';
 import { TICK_TTL_SECONDS } from './unknown-tick.js';
 
-// Records are kept 90 days and a daily scheduled run deletes older ones. Fakes only: no Lark, KV, R2 or network.
+// Logs are kept 90 days and a daily scheduled run deletes older ones. Fakes only: no Lark, KV, R2 or network.
 const DAY = 86400000;
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 
-test('one retention period, 90 days, for Lark rows, KV logs and the Blast audit log', () => {
+test('one retention period, 90 days, for KV logs and the Blast audit log', () => {
   assert.equal(RETENTION_DAYS, 90);
   assert.equal(RETENTION_MS, 90 * DAY);
   assert.deepEqual([RETENTION_SECONDS, BLAST_RETENTION_SECONDS, CLAIM_TTL_SECONDS, TICK_TTL_SECONDS], [7776000, 7776000, 7776000, 7776000]);
-});
-
-test('a record 46 or 89 days old is kept; one 90 days old is expired', () => {
-  const now = Date.now();
-  assert.deepEqual([46, 89, 90, 120].map(days => expiredRecord({ created_time: now - days * DAY }, now)), [false, false, true, true]);
 });
 
 test('the widget keeps its local case cache and follow-up list for the same 90 days', () => {
@@ -36,8 +31,10 @@ function fakeLark(t, tables) {
   const env = { LARK_APP_ID: `fake-ret${++serial}`, LARK_APP_SECRET: 'fake', LARK_BASE_APP_TOKEN: `fake-ret-base${serial}`, LARK_TABLE_CUSTOMER_APPROACHING: 'cases', LARK_TABLE_BONUS_CLAIM_LOG: 'claims', QA_EXPORT_CREATED_TIME_FIELD: 'Created Time', SCAN_KEY: 'fake-admin' };
   initEnv(env);
   const deleted = [];
+  let calls = 0;
   const original = globalThis.fetch;
   globalThis.fetch = async (input, options = {}) => {
+    calls += 1;
     const url = new URL(input);
     if (url.pathname.includes('tenant_access_token')) return json({ code: 0, tenant_access_token: 'fake', expire: 1000 });
     const table = url.pathname.includes('/tables/claims/') ? 'claims' : 'cases';
@@ -48,11 +45,11 @@ function fakeLark(t, tables) {
     throw Error(`Unexpected fake request ${url.pathname}`);
   };
   t.after(() => { globalThis.fetch = original; });
-  return { env, deleted };
+  return { env, deleted, calls: () => calls };
 }
 const run = async (env, body) => { const r = await retention({ env, headers: { 'x-scan-key': 'fake-admin' }, httpMethod: 'POST', body: JSON.stringify(body) }); return JSON.parse(r.body); };
 
-test('cleanup deletes only cases older than 90 days, never a row of the Bonus Claim Log, and a preview deletes nothing', async t => {
+test('it never deletes a case or a row of the Bonus Claim Log, however old, and does not even read them', async t => {
   const now = Date.now();
   const row = (id, days, fields = {}) => ({ record_id: id, created_time: now - days * DAY, fields });
   const h = fakeLark(t, {
@@ -60,11 +57,13 @@ test('cleanup deletes only cases older than 90 days, never a row of the Bonus Cl
     claims: [row('claim89', 89, { 'CA Record ID': 'case60' }), row('claim91', 91, { 'CA Record ID': 'case91', 'ATL Approved By': 'Siti' })],
   });
   const preview = await run(h.env, { scopes: ['cases', 'claims'] });
-  assert.deepEqual([preview.ok, preview.dryRun, preview.retentionDays, preview.eligible.cases, preview.eligible.claims], [true, true, 90, 2, 0]);
-  assert.deepEqual(h.deleted, [], 'a preview deletes nothing');
-  const applied = await run(h.env, { apply: true, scopes: ['cases', 'claims'] });
-  assert.deepEqual([applied.dryRun, applied.deleted.cases, applied.deleted.claims], [false, 2, 0]);
-  assert.deepEqual(h.deleted, ['cases:case91', 'cases:case200']);
+  assert.deepEqual([preview.ok, preview.dryRun, preview.retentionDays, preview.eligible.cases, preview.eligible.claims], [true, true, 90, 0, 0]);
+  for (const scopes of [['cases', 'claims'], undefined]) {
+    const applied = await run(h.env, { apply: true, scopes });
+    assert.deepEqual([applied.ok, applied.dryRun, applied.deleted.cases, applied.deleted.claims, applied.next.cases], [true, false, 0, 0, undefined]);
+  }
+  assert.deepEqual([h.deleted, h.calls()], [[], 0]);
+  assert.doesNotMatch(read('./qa-retention.js'), /deleteRecord|TABLE_CUSTOMER_APPROACHING/);
 });
 
 test('the scheduled workflow: daily at 04:00 Malaysia time it deletes, a manual run previews unless apply is ticked, and the key is a secret', () => {
@@ -79,20 +78,14 @@ test('the scheduled workflow: daily at 04:00 Malaysia time it deletes, a manual 
   assert.match(workflow, /concurrency:\n\s+group: retention-cleanup\n\s+cancel-in-progress: false/);
 });
 
-test('the scheduled run asks for every scope but the Bonus Claim Log', () => {
-  assert.match(read('../scripts/qa-maintenance.mjs'), /let scopes = \['cases', 'logs', 'blast', 'images'\];/);
+test('the scheduled run asks for the logs and pictures only', () => {
+  assert.match(read('../scripts/qa-maintenance.mjs'), /let scopes = \['logs', 'blast', 'images'\];/);
 });
 
 test('a preview reads the largest pages (it only counts); applying keeps each request small', async t => {
   const sizes = async (apply) => {
     const h = fakeLark(t, { cases: [], claims: [] });
-    const seen = { lark: [], kv: {}, images: null };
-    const base = globalThis.fetch;
-    globalThis.fetch = async (input, options = {}) => {
-      const url = new URL(input);
-      if (url.pathname.endsWith('/records/search')) seen.lark.push(Number(url.searchParams.get('page_size')));
-      return base(input, options);
-    };
+    const seen = { kv: {}, images: null };
     const kv = { async list({ prefix, limit }) { seen.kv[prefix] = limit; return { keys: [], list_complete: true }; } };
     const images = { async list({ limit }) { seen.images = limit; return { objects: [], truncated: false }; } };
     let cursor = {};
@@ -106,11 +99,9 @@ test('a preview reads the largest pages (it only counts); applying keeps each re
     return seen;
   };
   const preview = await sizes(false);
-  assert.deepEqual(preview.lark, [500]);
   assert.deepEqual(preview.kv, { 't:': 1000, 'claim:': 1000, 'blast-audit:': 1000, 'qa-ticket-link:': 1000, 'qa-claim-warning:': 1000, 'qa-claim-pending:': 1000 });
   assert.equal(preview.images, 1000);
   const applied = await sizes(true);
-  assert.deepEqual(applied.lark, [100]);
   assert.deepEqual(applied.kv, { 't:': 500, 'claim:': 500, 'blast-audit:': 500, 'qa-ticket-link:': 100, 'qa-claim-warning:': 500, 'qa-claim-pending:': 100 });
   assert.equal(applied.images, 100);
 });

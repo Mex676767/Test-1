@@ -2,6 +2,7 @@
 // Worker). Every action is checked here: only a LiveChat admin or a Leader (functions/_lib/profile-access.js).
 import { adapt } from "./_lib/adapt.js";
 import { cleanName, NAME_MAX } from "./_lib/player-profile.js";
+import { askCleanupServer, cleanupServerOn } from "./_lib/cleanup-server.js";
 import { profileAccess } from "./_lib/profile-access.js";
 import { askProfileServer, outboxSize, profileServerOn, sendOutbox } from "./_lib/profile-server.js";
 
@@ -46,7 +47,9 @@ export async function handler(event) {
   }
   if (!answer) return reply(502, { ok: false, error: "The Player Profile server did not answer. Press Refresh to see the current state." });
   if (answer.refused) return reply(400, { ok: false, error: answer.error || "The Player Profile server refused this." });
-  return reply(200, { ...answer, ok: true, you: who.name, waiting: await outboxSize(env) });
+  // The clean-up of Customer Approaching: null = not set up, false = it did not answer. Only shown, nothing can be changed here.
+  const [waiting, cleanup] = await Promise.all([outboxSize(env), cleanupServerOn(env) ? askCleanupServer(env, "status").then((status) => status || false) : null]);
+  return reply(200, { ...answer, ok: true, you: who.name, waiting, cleanup });
 }
 
 export const onRequest = adapt(handler);

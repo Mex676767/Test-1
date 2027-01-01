@@ -10,7 +10,7 @@
 // $env:CA_TABLES = "tblAAA,tblBBB" (the table in use first). A case that is also in a backup copy counts once. It reads Lark through the profile Worker, so no Lark key is needed here.
 // It prints brands, claim IDs and amounts, never player names or links.
 import { pathToFileURL } from "node:url";
-import { readCaseTables } from "./case-tables.mjs";
+import { readCaseTables, stopWhenCleaned } from "./case-tables.mjs";
 import { goLiveCheck, writeThenTurnOn } from "./go-live-check.mjs";
 import { claimedAt, claimOf, FILLED_AT, linesByCase, pickRow, playerOf, sortClaim, startOfRow, toRm } from "../functions/_lib/player-profile.js";
 
@@ -75,6 +75,7 @@ export async function topUp({ url, secret, tables = [CA_TABLE], mode = "dry-run"
   };
   const inGroups = async (items, size, job, gap = 0) => { for (let i = 0; i < items.length; i += size) { await job(items.slice(i, i + size)); if (gap) await pause(gap); } };
 
+  await stopWhenCleaned({ url, secret, fetcher, pause });
   const switches = await ask("switches");
   if (mode === "top-up" && !switches.write) throw new Error("Player Profile is not ON yet. Run --save-old first.");
 

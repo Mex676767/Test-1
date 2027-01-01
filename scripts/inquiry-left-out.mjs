@@ -23,7 +23,7 @@ import { getTenantToken, initEnv, listFields, searchPage, toDisplay } from "../f
 import { inquiriesOf } from "../functions/_lib/inquiry-groups.js";
 import { playerOf } from "../functions/_lib/player-profile.js";
 import { COUNTED_UNTIL } from "../profile-server/src/inquiries.js";
-import { COPY_ROWS_A_MINUTE, madeAtOnce } from "./case-tables.mjs";
+import { COPY_ROWS_A_MINUTE, madeAtOnce, stopWhenCleaned } from "./case-tables.mjs";
 import { dryRunFile, goLiveCheck } from "./go-live-check.mjs";
 import { OLD } from "./inquiry-catchup.mjs";
 import { chatOf, createdOn, MONTHS } from "./old-claims.mjs";
@@ -78,6 +78,7 @@ export async function inquiryLeftOut({ env, mode = "dry", months = LEFT_OUT_MONT
       await pause(2_000 * (attempt + 1)); // everything can safely be asked again: a case is counted once
     }
   };
+  await stopWhenCleaned({ url, secret, fetcher, pause });
   const patient = async (what, read) => {
     for (let attempt = 0; ; attempt++) {
       try { return await read(); }

@@ -1,6 +1,7 @@
 import { listFields, searchPage, runAsBackgroundCall, TABLE_CUSTOMER_APPROACHING } from './lark.js';
 import { parseChatLink } from './ca-row.js';
 import { text } from './case-context.js';
+import { deletedCases } from './cleanup-server.js';
 import { isTrainingTicket } from './followups.js';
 import { isTrainingRecord } from './training.js';
 import { TICKET_CATALOG } from './ticket-catalog.js';
@@ -114,6 +115,13 @@ async function caseLinks(env, q, floor) {
     if (!names.has('Ticket ID')) throw new Error('Ticket ID field is missing');
     const links = new Map();
     let pageToken = '', unreadable = 0, pages = 0;
+    const add = (ticket, { chatId, threadId, account, caRecordId }) => {
+      for (const line of text(ticket).split('\n').map(clean).filter(Boolean)) {
+        const ref = REF.exec(line)?.[0];
+        if (!ref) { unreadable += 1; continue; }
+        if (!links.has(ref)) links.set(ref, { id: /\|\s*(\d+)\s*$/.exec(line)?.[1] || null, chatId: nullable(chatId), threadId: nullable(threadId), account: nullable(account), caRecordId });
+      }
+    };
     do {
       const page = await runAsBackgroundCall(() => searchPage(TABLE_CUSTOMER_APPROACHING, [
         { field_name: dateField, operator: 'isGreater', value: ['ExactDate', String(floor - 86_400_000)] },
@@ -124,14 +132,11 @@ async function caseLinks(env, q, floor) {
         const created = Number(record.created_time);
         if (!(created >= floor && created < q.to) || isTrainingRecord(record.record_id)) continue;
         const f = record.fields || {};
-        for (const line of text(f['Ticket ID']).split('\n').map(clean).filter(Boolean)) {
-          const ref = REF.exec(line)?.[0];
-          if (!ref) { unreadable += 1; continue; }
-          if (!links.has(ref)) links.set(ref, { id: /\|\s*(\d+)\s*$/.exec(line)?.[1] || null, chatId: nullable(text(f['Chat ID'])), threadId: nullable(text(f['Thread ID'])), account: nullable(text(f['LiveChat Account'])), caRecordId: record.record_id });
-        }
+        add(f['Ticket ID'], { chatId: text(f['Chat ID']), threadId: text(f['Thread ID']), account: text(f['LiveChat Account']), caRecordId: record.record_id });
       }
       pageToken = page.next;
     } while (pageToken && ++pages < CASE_PAGES);
+    for (const row of await deletedCases(env, { from: floor, to: q.to })) if (!isTrainingRecord(row.record_id)) add(row.ticket, { chatId: row.chat, threadId: row.thread, account: row.account, caRecordId: row.record_id });
     return { links, unreadable, cut: Boolean(pageToken) };
   });
 }

@@ -253,7 +253,8 @@ async function recordHandler(event) {
       await dropSave(event.env, agentName, recordId);
       return { statusCode: 200, body: JSON.stringify({ ok: true, gone: true }) };
     }
-    if (body?.retry && recordMissing(err)) {
+    // Said at once, also for a first save: sending it again cannot bring the row back.
+    if (recordId && !body.linkOnly && recordMissing(err)) {
       await dropSave(event.env, agentName, recordId);
       return { statusCode: 410, body: JSON.stringify({ ok: false, gone: true, error: "The row in Customer Approaching was deleted." }) };
     }

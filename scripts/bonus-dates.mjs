@@ -35,6 +35,7 @@ import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { DATED, DATE_COLUMNS, dateColumn, bonusesIn, GRACE_ACTIVATED, playerOf } from "../functions/_lib/player-profile.js";
 import { dayOnly, namesOf } from "../profile-server/src/date-check.js";
+import { stopWhenCleaned } from "./case-tables.mjs";
 import { goLiveCheck } from "./go-live-check.mjs";
 import { createdOn, LEFT_OUT_MONTHS } from "./inquiry-left-out.mjs";
 
@@ -84,6 +85,7 @@ export async function bonusDates({ url, secret, mode = "dry", dayOnlyOk = false,
     return { rows, read };
   };
 
+  await stopWhenCleaned({ url: base, secret: key, fetcher, pause });
   // ---- reading ----
   const on = (await ask("switches")).dates === true;
   if (mode === "save" && !on) throw new Error("PROFILE_BONUS_DATES is not \"on\" in the profile Worker. Nothing was written.");

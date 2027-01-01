@@ -21,7 +21,8 @@ export function isBooster(inquiry) {
 // minus amount, for everything that was open of that program. Two bonuses on one case are two claims. The same bonus (program
 // and inquiry) on one case is one claim, however many lines it has: the newest amount, like in Customer Approaching.
 // `known`: every case that has a line, also when nothing is left of it.
-export function openClaims(lines, { now }) {
+// boosters: also the 12hour Boosters, which are not in Total Claim.
+export function openClaims(lines, { now, boosters = false }) {
   const cases = new Map(), open = [];
   for (const line of lines) { const key = line.caseId || `clm${line.seq}`; if (!cases.has(key)) cases.set(key, []); cases.get(key).push(line); }
   for (const [caseId, all] of cases) {
@@ -36,7 +37,7 @@ export function openClaims(lines, { now }) {
         const bonus = word(line.inquiry).toLowerCase(), cents = Math.min(line.cents, left);
         if (bonuses.has(bonus) || cents <= 0) continue;
         bonuses.add(bonus); left -= cents;
-        if (!isBooster(line.inquiry)) open.push({ caseId, brand: line.brand, inquiry: line.inquiry, thread: line.thread, cents, at: line.at });
+        if (boosters || !isBooster(line.inquiry)) open.push({ caseId, brand: line.brand, inquiry: line.inquiry, thread: line.thread, cents, at: line.at });
       }
     }
   }

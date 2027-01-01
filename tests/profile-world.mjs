@@ -26,7 +26,7 @@ const HOUR = 3_600_000;
 export const AT = Date.parse("2026-12-30T10:00:00+08:00");
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
-class Storage {
+export class Storage {
   constructor() {
     this.map = new Map(); this.alarmAt = null; this.sqlWrites = 0;
     // A Durable Object's SQL is SQLite; so is this one.
@@ -121,7 +121,7 @@ export async function world(t, { write = true, read = false, seeded = true, serv
     const [, table, rest = ""] = pathname.match(/tables\/([^/]+)\/(.*)$/);
     const method = options.method || "GET", body = options.body ? JSON.parse(options.body) : {};
     const rows = (w.tables[table] ||= new Map());
-    const call = { table, method, rest, body, kind: rest === "fields" ? "fields" : rest.endsWith("search") ? "search" : method === "PUT" ? "update" : rest.endsWith("batch_update") ? "batch" : rest.endsWith("batch_create") ? "createMany" : method === "POST" ? "create" : "get" };
+    const call = { table, method, rest, body, kind: rest === "fields" ? "fields" : rest.endsWith("search") ? "search" : method === "PUT" ? "update" : rest.endsWith("batch_update") ? "batch" : rest.endsWith("batch_create") ? "createMany" : rest.endsWith("batch_get") ? "getMany" : rest.endsWith("batch_delete") ? "deleteMany" : method === "POST" ? "create" : "get" };
     w.calls.push(call);
     if (w.down) return json({ code: 1255040, msg: "internal server error" }, 500);
     const run = () => {
@@ -129,7 +129,7 @@ export async function world(t, { write = true, read = false, seeded = true, serv
       if (call.kind === "search") {
         const found = [...rows.values()].filter((row) => (body.filter?.conditions || []).every(({ field_name: name, operator, value: [value] }) => (operator === "contains" ? words(row.fields[name]).toLowerCase().includes(value.toLowerCase()) : words(row.fields[name]) === value)));
         const from = Number(searchParams.get("page_token")) || 0, size = Number(searchParams.get("page_size"));
-        return json({ code: 0, data: { items: found.slice(from, from + size).map((row) => shown(table, row)), has_more: found.length > from + size, page_token: String(from + size) } });
+        return json({ code: 0, data: { items: found.slice(from, from + size).map((row) => shown(table, row)), total: found.length, has_more: found.length > from + size, page_token: String(from + size) } });
       }
       if (call.kind === "createMany") {
         const token = searchParams.get("client_token"), again = [...rows.values()].filter((row) => row.token === token);
@@ -144,6 +144,9 @@ export async function world(t, { write = true, read = false, seeded = true, serv
         return json({ code: 0, data: { record: { record_id: id, fields: body.fields } } });
       }
       if (call.kind === "batch") { for (const item of body.records) { if (!rows.has(item.record_id)) return json({ code: 1254043, msg: "RecordIdNotFound" }); } for (const item of body.records) Object.assign(rows.get(item.record_id).fields, item.fields); return json({ code: 0, data: {} }); }
+      if (call.kind === "getMany") return json({ code: 0, data: { records: body.record_ids.filter((id) => rows.has(id)).map((id) => shown(table, rows.get(id))), absent_record_ids: body.record_ids.filter((id) => !rows.has(id)) } });
+      // Like Lark: one row that is not there, and nothing is deleted.
+      if (call.kind === "deleteMany") { if (body.records.length > 500 || body.records.some((id) => !rows.has(id))) return json({ code: 1254043, msg: "RecordIdNotFound" }); for (const id of body.records) rows.delete(id); return json({ code: 0, data: {} }); }
       const row = rows.get(rest.split("/")[1]);
       if (!row) return json({ code: 1254043, msg: "RecordIdNotFound" });
       if (call.kind === "update") { for (const [name, value] of Object.entries(body.fields)) { if (value === null) delete row.fields[name]; else row.fields[name] = value; } row.last_modified_time = clock(); return json({ code: 0, data: { record: row } }); }
@@ -197,6 +200,7 @@ export async function world(t, { write = true, read = false, seeded = true, serv
     : (...args) => w.hub[name](...args)) });
   Object.assign(workerEnv, { PROFILE_HUB: { idFromName: (n) => n, get: () => hubStub }, PROFILE_PLAYER: { idFromName: (n) => n, get: (key) => ({ ask: async (what, input) => structuredClone(await ledgerFor(key)[what](input)) }) } });
 
+  w.workerEnv = workerEnv;
   w.livechat = null; w.alarmCalls = null; w.mostCalls = 0;
   globalThis.fetch = async (url, options = {}) => {
     url = String(url);

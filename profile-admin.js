@@ -67,6 +67,18 @@
     const last = daily.last ? ` Last: ${dateTime(daily.last.at)}, ${daily.last.added} missing case(s) added, ${daily.last.low} player(s) with a Total Claim that is too low${daily.last.empty === undefined ? "" : `, ${daily.last.empty} claim(s) with an empty row, ${daily.last.lost} without a row`}${daily.last.dates ? `. Dates of the last claims: ${daily.last.dates.differ} player(s) with another date than the claim database, ${daily.last.dates.hand} date(s) ticked by hand (OK)${daily.last.dates.undone ? `, ${daily.last.dates.undone} date(s) without a claim that is open in the claim log but not in its row (OK)` : ""}${daily.last.dates.waiting ? `, ${daily.last.dates.waiting} still being written` : ""}` : ""}.` : "";
     return `<p class="bonus-admin-help">Daily check: ${daily.on ? `ON, next ${dateTime(daily.next)}` : "OFF"}.${last}</p>`;
   }
+  // The automatic clean-up of Customer Approaching (cleanup-server/): numbers and record IDs, no buttons.
+  const RUNS = { delete: "clean-up", dry: "dry run", copy: "copying" };
+  function cleanupText(cleanup) {
+    if (cleanup === null || cleanup === undefined) return "";
+    if (!cleanup) return '<p class="bonus-admin-help pp-warning">Clean-up of Customer Approaching: the server did not answer.</p>';
+    const number = (value) => Number(value || 0).toLocaleString("en-US"), mode = { on: "ON", dry: "only test runs, nothing is deleted by itself" }[cleanup.mode] || "OFF", { run, last } = cleanup;
+    const ended = [["delete", last.delete], ["dry", last.dry]].filter(([, one]) => one).map(([kind, one]) => `<p class="bonus-admin-help">Last ${RUNS[kind]}: ${dateTime(one.at)}. ${one.ok ? "" : `Stopped: ${esc(one.problem)} `}${kind === "delete" ? `${number(one.deleted)} rows deleted` : `${number(one.free)} rows can be deleted`}, ${number(one.stayed)} looked at and kept${one.left ? `, ${number(one.left)} rows left in the table` : ""}.</p>`).join("");
+    return `<p class="bonus-admin-help">Clean-up of Customer Approaching: ${mode}. ${cleanup.rows === null ? "The table was not counted yet." : `${number(cleanup.rows)} rows, counted ${dateTime(cleanup.countedAt)}.`} Deleted in all: ${number(cleanup.deleted)}, a copy of each is kept.</p>`
+      + cleanup.warnings.map((text) => `<p class="pp-catchup">${esc(text)}</p>`).join("")
+      + (run ? `<p class="bonus-admin-help">A ${RUNS[run.kind]} is going on since ${dateTime(run.startedAt)}: ${number(run.looked)} rows looked at, ${number(run.deleted)} deleted.${run.waits ? " It waits, because of the setting." : ""}</p>` : "") + ended
+      + (cleanup.stays.length ? `<details class="bonus-admin-help"><summary>Why rows were kept</summary>${cleanup.stays.map((one) => `<p>${esc(one.reason)}: ${number(one.rows)}<br><span class="mono">${one.ids.map(esc).join(" ")}${one.rows > one.ids.length ? " …" : ""}</span></p>`).join("")}</details>` : "");
+  }
   function draw() {
     el("ppBody").hidden = !data;
     if (!data) { list = null; return; }
@@ -75,7 +87,7 @@
       + (data.inquiries?.catchUp ? `<p class="pp-catchup"><strong>Run the inquiry script to catch up.</strong> Inquiries were not saved from ${dateTime(data.inquiries.catchUp.from)} to ${dateTime(data.inquiries.catchUp.to)}. Command: <span class="mono">node scripts/inquiry-import.mjs --add</span></p>` : "");
     el("ppTables").innerHTML = `<p class="bonus-admin-help">Old claims saved as already applied: ${data.seeded ? `${data.seeded.claims}, ${dateTime(data.seeded.at)}` : "not yet"}.</p>
       <p class="bonus-admin-help">Counting of inquiries: ${data.inquiries?.ready ? `ON, ${data.inquiries.rows.toLocaleString("en-US")} new ones saved` : "not ON yet"}.${data.inquiries?.waiting ? ` ${data.inquiries.waiting.toLocaleString("en-US")} change(s) wait for the next batch (every 5 minutes).` : ""}${oldText(data.inquiries)}</p>
-      ${dailyText(data.daily)}`
+      ${dailyText(data.daily)}${cleanupText(data.cleanup)}`
       // "Left Secret Wallet" in P&L only takes off what is in the profile, so a claim that is not there yet is shown in red.
       + (data.unwritten ? `<p class="bonus-admin-help pp-warning">${data.unwritten} claim(s) are not written to the Player Profile yet, so "Left Secret Wallet" is too high for these players. The app keeps trying; see Problems.</p>` : "")
       + (data.waiting ? `<p class="bonus-admin-help pp-warning">${data.waiting}${data.waiting >= 100 ? " or more" : ""} change(s) could not be sent to the profile server yet. They are sent again with the next saves and lookups.</p>` : "")

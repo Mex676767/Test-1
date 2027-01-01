@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { initEnv } from './_lib/lark.js';
 import { saveCaseContext, vipSnapshot, RETENTION_MS, CONTEXT_FIELDS } from './_lib/case-context.js';
 import { handler as exportHandler, exportRow, exportQuery, selectTexts, resetExportCache } from './qa-export.js';
-import { handler as retention, expiredRecord } from './qa-retention.js';
+import { handler as retention } from './qa-retention.js';
 import { appendClaim, stableClaimToken, persistClaimHistory, CLAIM_FIELDS } from './_lib/claim-history.js';
 import { putRetained } from './_lib/retained-kv.js';
 import { loggedIssues } from '../qa/scan.js';
@@ -286,18 +286,15 @@ for (const setup of [{ inquiryFailure: true }, { inquiryOptions: [] }, { missing
   });
 }
 
-test('90-day expiry uses immutable record creation time, not case completeness', async t => {
+test('the 90-day clean-up needs the admin key and never deletes a case', async t => {
   const now = Date.now();
-  assert.equal(expiredRecord({ created_time: now - RETENTION_MS }, now), true);
-  assert.equal(expiredRecord({ created_time: now - RETENTION_MS + 1 }, now), false);
-  assert.equal(expiredRecord({ fields: { 'Created on': '2000-01-01' } }, now), false);
   const h = fake(t, { rows: [{ record_id: 'old', created_time: now - RETENTION_MS - 1000, fields: {} }], records: { old: { record_id: 'old', created_time: now - RETENTION_MS - 1000, fields: {} } } });
   const denied = await result(retention({ env: h.env, headers: { 'x-export-key': 'fake-export' }, httpMethod: 'POST', body: '{"apply":true}' }));
   assert.equal(denied.status, 401);
   const preview = await result(retention({ env: h.env, headers: { 'x-scan-key': 'fake-admin' }, httpMethod: 'POST', body: '{}' }));
-  assert.equal(preview.body.eligible.cases, 1); assert.equal(writes(h.calls).length, 0);
+  assert.equal(preview.body.eligible.cases, 0); assert.equal(writes(h.calls).length, 0);
   await retention({ env: h.env, headers: { 'x-scan-key': 'fake-admin' }, httpMethod: 'POST', body: '{"apply":true}' });
-  assert.equal(writes(h.calls).filter(c => c.method === 'DELETE').length, 1);
+  assert.equal(writes(h.calls).length, 0);
 });
 
 function memoryKv() {
@@ -363,18 +360,6 @@ test('explicit no-ID records do not receive missing inquiry/status QA issues', (
   assert.ok(!loggedIssues(row).includes('No inquiry'));
   assert.ok(!loggedIssues(row).includes('No status'));
   assert.ok(loggedIssues({ ...row, customerGaveId: 'Yes' }).includes('No inquiry'));
-});
-
-test('retention skips training records and rechecks creation metadata before deletion', async t => {
-  const at = Date.now() - RETENTION_MS - 1000;
-  const h = fake(t, { rows: [
-    { record_id: 'rectraining1', created_time: at, fields: {} },
-    { record_id: 'training-name', created_time: at, fields: { Username: 'edwintest' } },
-    { record_id: 'changed', created_time: at, fields: {} },
-  ], records: { changed: { record_id: 'changed', created_time: Date.now(), fields: {} } } });
-  await retention({ env: h.env, httpMethod: 'POST', headers: { 'x-scan-key': 'fake-admin' }, body: JSON.stringify({ apply: true, scopes: ['cases'] }) });
-  assert.equal(writes(h.calls).length, 0);
-  assert.ok(h.calls.find(c => c.url.pathname.endsWith('/changed')).url.searchParams.get('automatic_fields'));
 });
 
 test('image retention only removes expired objects owned by this app', async t => {

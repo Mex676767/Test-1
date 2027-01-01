@@ -118,8 +118,9 @@ async function caseRow(ref, ticketText) {
     { field_name: "Ticket ID", operator: "contains", value: [ref] },
     ...(thread ? [{ field_name: "Thread ID", operator: "is", value: [thread] }] : []),
   ], { conjunction: "or", pageSize: 20 });
-  // Several cases can share a chat: without the ticket number on one of them, none is guessed.
-  return page.items.find((item) => refsIn(text(item.fields?.["Ticket ID"])).includes(ref)) || (page.items.length === 1 ? page.items[0] : null);
+  // Several cases can share a chat: without the ticket number on one of them, none is guessed. Also not when the ticket names
+  // its case and that row is gone (cleaned up): the one that is left is another case.
+  return page.items.find((item) => refsIn(text(item.fields?.["Ticket ID"])).includes(ref)) || (!id && page.items.length === 1 ? page.items[0] : null);
 }
 
 async function addLine(table, recordId, line, known) {

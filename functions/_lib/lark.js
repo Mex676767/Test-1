@@ -290,7 +290,7 @@ async function larkFetch(url, init = {}) {
     }
   }
   const permitKind = String(url).includes("tenant_access_token") ? "token"
-    : String(fetchInit.method || "GET").toUpperCase() === "GET" || String(url).includes("/records/search") ? "read" : "write";
+    : String(fetchInit.method || "GET").toUpperCase() === "GET" || /\/records\/(search|batch_get)/.test(String(url)) ? "read" : "write";
   const permit = await acquireSharedLarkPermit(queueSignal || fetchInit.signal, permitKind, labelFor(url, fetchInit.method));
   let upstreamTimer;
   let upstreamController;
@@ -792,6 +792,38 @@ export function batchUpdateRecords(tableId, records) {
       { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify({ records }) });
     const data = await res.json();
     if (data.code !== 0) throw larkApiError(`Lark batch update failed on table ${tableId}: ${data.msg}`, res, data);
+  });
+}
+
+// ---- for the clean-up Worker (cleanup-server/) only ----
+// Up to 100 rows by their record IDs, as they are in Lark now. gone: the ones that are not in the table any more.
+export function batchGetRecords(tableId, ids) {
+  return withToken(async (token) => {
+    const res = await larkFetch(`https://open.larksuite.com/open-apis/bitable/v1/apps/${BASE_APP_TOKEN}/tables/${tableId}/records/batch_get`,
+      { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify({ record_ids: ids, automatic_fields: true }) });
+    const data = await res.json();
+    if (data.code !== 0) throw larkApiError(`Lark batch get failed on table ${tableId}: ${data.msg}`, res, data);
+    return { records: data.data?.records || [], gone: data.data?.absent_record_ids || [] };
+  });
+}
+// How many rows a table has.
+export function countRecords(tableId) {
+  return withToken(async (token) => {
+    const res = await larkFetch(`https://open.larksuite.com/open-apis/bitable/v1/apps/${BASE_APP_TOKEN}/tables/${tableId}/records/search?page_size=1`,
+      { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify({ filter: { conjunction: "and", conditions: [] } }) });
+    const data = await res.json();
+    if (data.code !== 0) throw larkApiError(`Lark count failed on table ${tableId}: ${data.msg}`, res, data);
+    if (!Number.isSafeInteger(data.data?.total)) throw new Error("Lark did not say how many rows the table has.");
+    return data.data.total;
+  });
+}
+// Deletes up to 100 rows in one call. Only the clean-up Worker calls this, after every row was copied and proven.
+export function batchDeleteRecords(tableId, ids) {
+  return withToken(async (token) => {
+    const res = await larkFetch(`https://open.larksuite.com/open-apis/bitable/v1/apps/${BASE_APP_TOKEN}/tables/${tableId}/records/batch_delete`,
+      { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify({ records: ids }) });
+    const data = await res.json();
+    if (data.code !== 0) throw larkApiError(`Lark batch delete failed on table ${tableId}: ${data.msg}`, res, data);
   });
 }
 

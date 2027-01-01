@@ -64,6 +64,8 @@ const routes = {
     return fillDates({ lark: profileLark(env), ledger: (player) => ledgerOf(env, player), check: mode === "check", players: players.map(({ player, cases }) => ({ player: who(player), cases: cases.map((item) => ({ ...item, caseId: caseIdOf(item.caseId) })) })) });
   },
   datesfilled: (env, { players }) => hubOf(env).datesFilled({ players: Number(players) || 0 }),
+  // Were rows of Customer Approaching deleted by the clean-up (cleanup-server/)? For the scripts that need the full table.
+  casescleaned: (env) => hubOf(env).casesCleaned(),
   async name(env, { player, name }) {
     const clean = cleanName(name);
     if (!clean) throw bad("Enter a name between 1 and 60 characters on one line.");
@@ -72,6 +74,7 @@ const routes = {
   },
   // The copy of a player's row on this server.
   find: async (env, { player }) => ({ row: await hubOf(env).find(who(player)) }),
+  lastuser: (env, { chatId, brand }) => { if (!/^[A-Za-z0-9_-]{6,80}$/.test(chatId || "")) throw bad("A chat ID is missing."); return hubOf(env).lastUser({ chatId, brand: String(brand || "") }); },
   // A lookup: the row it read goes into the backup copy, and the chat's link is noted.
   async looked(env, { player, row, link }) {
     const hub = hubOf(env);

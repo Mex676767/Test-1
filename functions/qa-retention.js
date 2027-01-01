@@ -1,7 +1,6 @@
 import { timingSafeEqual } from 'node:crypto';
 import { adapt } from './_lib/adapt.js';
-import { searchPage, getRecord, deleteRecord, TABLE_CUSTOMER_APPROACHING } from './_lib/lark.js';
-import { RETENTION_MS, RETENTION_DAYS, text, saveCaseContext } from './_lib/case-context.js';
+import { RETENTION_MS, RETENTION_DAYS, saveCaseContext } from './_lib/case-context.js';
 import { isTrainingWrite, isTrainingRecord } from './_lib/training.js';
 import { persistClaimHistory } from './_lib/claim-history.js';
 import { IMAGE_KEY } from './_lib/ticket-images.js';
@@ -31,9 +30,6 @@ async function nextLogPage(kv, cursor, apply = true) {
 }
 
 const reply = (statusCode, body) => ({ statusCode, headers: { 'Cache-Control': 'no-store' }, body: JSON.stringify(body) });
-export function expiredRecord(record, now = Date.now()) {
-  return Number(record.created_time) > 0 && Number(record.created_time) <= now - RETENTION_MS;
-}
 function authorized(event) {
   const key = event.env?.SCAN_KEY;
   const value = Object.entries(event.headers || {}).find(([key]) => key.toLowerCase() === 'x-scan-key')?.[1];
@@ -55,31 +51,14 @@ export async function handler(event) {
   if (!Array.isArray(scopes) || scopes.some(s => !['cases', 'claims', 'logs', 'blast', 'images'].includes(s))) return reply(400, { ok: false, error: 'Invalid maintenance scopes' });
   const now = Date.now();
   const cutoff = now - RETENTION_MS;
-  // claims stays 0: the Bonus Claim Log is kept for good (owner decision, 29/12/2026). The scope is still accepted, and does nothing.
+  // claims stays 0: the Bonus Claim Log is kept for good (owner decision, 29/12/2026). cases stays 0 too: only the clean-up
+  // Worker (cleanup-server/) deletes rows of Customer Approaching, after it has copied and proven each one. Both scopes are
+  // still accepted, and do nothing.
   const deleted = { cases: 0, claims: 0, kv: 0 };
   const eligible = { cases: 0, claims: 0, kv: 0 };
   const warnings = [];
   const next = {};
   try {
-    const tables = [
-      ['cases', TABLE_CUSTOMER_APPROACHING, env.QA_EXPORT_CREATED_TIME_FIELD],
-    ];
-    for (const [kind, table, dateField] of tables) {
-      if (!scopes.includes(kind)) continue;
-      if (!table || !dateField) { warnings.push(`${kind}: table/date field missing; not deleted.`); continue; }
-      // Claim event times may precede creation. Re-read and check native created_time before ANY deletion.
-      const page = await searchPage(table, [{ field_name: dateField, operator: 'isLess', value: ['ExactDate', String(cutoff + 86400000)] }], { pageSize: apply ? 100 : 500, pageToken: String(body.cursor?.[kind] || ''), automaticFields: true, fieldNames: kind === 'cases' ? ['Username'] : ['CA Record ID'] });
-      next[kind] = page.next || null;
-      for (const item of page.items) {
-        if (!expiredRecord(item, now) || isTrainingRecord(text(item.fields?.['CA Record ID'])) || isTrainingWrite({ recordId: item.record_id, username: text(item.fields?.Username) })) continue;
-        eligible[kind]++;
-        if (!apply) continue;
-        const record = await getRecord(table, item.record_id, { automaticFields: true });
-        if (!expiredRecord(record, now) || isTrainingRecord(text(record.fields?.['CA Record ID'])) || isTrainingWrite({ recordId: record.record_id, username: text(record.fields?.Username) })) continue;
-        await deleteRecord(table, item.record_id);
-        deleted[kind]++;
-      }
-    }
     const stores = [['logs', env.UNKNOWN_TICKS], ['blast', env.BLAST_AUDIT]];
     for (const [name, kv] of stores) {
       if (!scopes.includes(name)) continue;

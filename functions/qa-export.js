@@ -4,6 +4,7 @@ import { listFields, getFieldOptionMap, searchPage, runAsBackgroundCall as runWi
 import { text, RETENTION_MS, RETENTION_DAYS } from './_lib/case-context.js';
 import { CLAIM_FIELDS, claimWarningKey } from './_lib/claim-history.js';
 import { askClaimServer, claimServerOn } from './_lib/claim-server.js';
+import { cleanupServerOn, copiesCursor, copiesPage, deletedCases, nextCopies } from './_lib/cleanup-server.js';
 import { CLAIM_ATL_FIELD, overAtlLimit } from './_lib/atl.js';
 import { EXCLUSION_PREFIX, exclusionItem, mytDay } from './_lib/exclusions.js';
 import { caseRowsOf, inBatches, sameChat, searchAny } from './_lib/case-chats.js';
@@ -100,10 +101,11 @@ export async function listExclusions(kv, q, floor) {
 }
 // Safety net: a chat with a case in the same range and account is not an exclusion. The cases are searched by the chats
 // on this page, because a case can be on any page of the case list.
-async function dropExcludedCases(list, q, floor) {
+async function dropExcludedCases(env, list, q, floor) {
   if (!list.exclusions?.length || !TABLE_CUSTOMER_APPROACHING) return list;
   try {
-    const cases = (await caseRowsOf(list.exclusions)).filter((row) => row.createdTime >= floor && row.createdTime < q.to && (q.account === 'all' || row.account === q.account));
+    const deleted = (await deletedCases(env, { from: floor, to: q.to })).map((row) => ({ createdTime: row.created, chatId: row.chat, threadId: row.thread, account: row.account }));
+    const cases = [...await caseRowsOf(list.exclusions), ...deleted].filter((row) => row.createdTime >= floor && row.createdTime < q.to && (q.account === 'all' || row.account === q.account));
     const exclusions = list.exclusions.filter((item) => !cases.some((row) => sameChat(row, item)));
     const dropped = list.exclusions.length - exclusions.length;
     return dropped ? { ...list, exclusions, warnings: [...list.warnings, `${dropped} exclusion(s) left out: the chat also has a case in this range.`] } : list;
@@ -222,7 +224,7 @@ export async function handler(event) {
     const floor = Math.max(q.from, Date.now() - RETENTION_MS);
     // Exclusion-only and follow-up-only pages are KV reads (exclusions plus a few small case searches), so no lease.
     if (!withCases && q.part !== 'tickets') {
-      const list = q.part === 'followUps' ? await listFollowUps(kv, q, floor) : await dropExcludedCases(await listExclusions(kv, q, floor), q, floor);
+      const list = q.part === 'followUps' ? await listFollowUps(kv, q, floor) : await dropExcludedCases(env, await listExclusions(kv, q, floor), q, floor);
       const body = { ok: true, ...list, retentionDays: RETENTION_DAYS };
       if (!(list.exclusionsIncomplete || list.followUpsIncomplete)) {
         if (cache.size >= 8) cache.delete(cache.keys().next().value);
@@ -258,7 +260,16 @@ export async function handler(event) {
       { field_name: dateField, operator: 'isLess', value: ['ExactDate', String(q.to)] },
       ...(q.account === 'all' ? [] : [{ field_name: 'LiveChat Account', operator: 'is', value: [q.account] }]),
     ];
-    const page = await runWithRequestStart(() => searchPage(TABLE_CUSTOMER_APPROACHING, conditions, { pageSize: q.size, pageToken: q.cursor, automaticFields: true, fieldNames: [...actual.values()] }));
+    // First the table, then the rows the clean-up deleted from it. A row that is deleted between two pages can be in both.
+    const copies = cleanupServerOn(env) ? copiesCursor(q.cursor) : null;
+    const page = copies === null
+      ? await runWithRequestStart(() => searchPage(TABLE_CUSTOMER_APPROACHING, conditions, { pageSize: q.size, pageToken: q.cursor, automaticFields: true, fieldNames: [...actual.values()] }))
+      : await copiesPage(env, { from: floor, to: q.to, after: copies, limit: q.size }).then(({ rows, next }) => ({ items: rows, next: next && nextCopies(next) }));
+    if (copies === null && !page.next && cleanupServerOn(env)) {
+      // No answer: the next page asks again, so the list never ends without them.
+      const some = await copiesPage(env, { from: floor, to: q.to, limit: 1, slim: true }).catch(() => null);
+      if (!some || some.rows.length) page.next = nextCopies();
+    }
     const claimTable = env.LARK_TABLE_BONUS_CLAIM_LOG;
     const rows = [];
     for (const record of page.items) {
@@ -308,7 +319,7 @@ export async function handler(event) {
     if (unresolvedOptions) body.warnings.push(`${unresolvedOptions} Inquiry/Status option(s) could not be turned into text and were left out.`);
     if (withLists) {
       // Chats deliberately kept out of the CA table (Non-VVIP / No ID); paged separately with exclusionsCursor.
-      const { warnings, ...excl } = await dropExcludedCases(await listExclusions(kv, q, floor), q, floor);
+      const { warnings, ...excl } = await dropExcludedCases(env, await listExclusions(kv, q, floor), q, floor);
       Object.assign(body, excl);
       body.warnings.push(...warnings);
       // Ticket follow-up chats need no case either; paged separately with followUpsCursor.

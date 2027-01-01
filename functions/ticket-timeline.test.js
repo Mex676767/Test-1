@@ -76,6 +76,20 @@ function world(t, { tickets = [], cases = [], histories = {}, fail = () => null,
   return { env, calls, state, read, all };
 }
 
+test('a ticket on a case that the clean-up deleted keeps its case; without an answer the list says it is incomplete', async (t) => {
+  const w = world(t, { tickets: [ticket(1), ticket(2)], cases: [row(1, `${ref(1)} | 1001`)], env: { CLEANUP_SERVER_URL: 'https://cleanup.test', CLEANUP_SECRET: 'fake-cleanup-secret' } });
+  const lark = globalThis.fetch; let down = false, asked = [];
+  globalThis.fetch = async (input, options) => {
+    if (!String(input).startsWith('https://cleanup.test/')) return lark(input, options);
+    asked.push(JSON.parse(options.body));
+    return down ? new Response('{}', { status: 502 }) : new Response(JSON.stringify({ ok: true, rows: [{ record_id: 'recGone', created: NOW - 7_200_000, agent: 'Alice', chat: 'CHAT2', thread: 'THREAD2', account: 'lc1', ticket: `${ref(2)} | 1002` }], next: '' }));
+  };
+  const { items } = await w.all();
+  assert.deepEqual(items.map((item) => [item.ref, item.caRecordId, item.chatId, item.threadId, item.account]), [[ref(1), 'rec1', 'CHAT1', 'THREAD1', 'lc1'], [ref(2), 'recGone', 'CHAT2', 'THREAD2', 'lc1']]);
+  assert.equal(asked[0].slim, true);
+  resetExportCache(); down = true; const { body } = await w.read(); assert.deepEqual([body.tickets, body.ticketsIncomplete], [null, true]);
+});
+
 test('a ticket on a case carries its times, status history, comment times and the case it belongs to', async (t) => {
   const comments = [
     { id: 1, author: { id: 40, name: 'Sorin' }, body: 'secret words', createdAt: iso(380), deleted: false, replies: [{ id: 2, author: { id: 12, name: '96 Alice' }, body: 'secret reply', createdAt: iso(370), deleted: false }] },
