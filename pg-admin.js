@@ -1,4 +1,4 @@
-// Admin page: PG Maintenance and the "Test new features" area.
+// Admin page: PG Maintenance and the "Banner and ticket test" area.
 // Uses the page's LiveChat sign-in (savedLiveChatToken, connectLiveChat, GROUP_LICENSES in bonus-admin.js). The server
 // checks that sign-in on every request; hiding the sections here is only for show.
 (() => {

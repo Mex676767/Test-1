@@ -1,5 +1,5 @@
 const ESCALATION_TICKET_ENABLED = true;
-const IS_EMBEDDED_APP = window.self !== window.top;
+const IS_EMBEDDED_APP = window.self !== window.top && !window.CA_DEMO; // CA_DEMO: the admin page's demo (widget-demo.js)
 const DEPARTMENT_TABS_LIVE = true;
 // Bonus ticket migration: disabled for live AND preview. See CLAUDE.md; do not re-enable without approval.
 const AUTO_TICKET_LIVE = false;
@@ -4210,7 +4210,7 @@ function renderTickets(chatId) {
         </div>
       </div>
       <div class="ticket-btns">
-        <button class="claim-btn ${d.kind === "special" ? "special" : ""} ${claimed ? "claimed" : ""}" data-action="${claimed ? "unclaim" : "claim"}" data-program="${d.key}" data-chat="${chatId}" ${claimed ? 'title="Click again to unclaim"' : (!feedbackComplete ? 'title="Fill in both player feedback answers first"' : (!riskComplete ? 'title="Enter the customer reload amount first"' : (!depositComplete ? 'title="Enter the customer deposit amount first"' : (birthdayBlocked ? (birthdayGivenThisYear(s) ? 'title="Birthday bonus already given this year"' : 'title="Attach the ID picture and check the amount first"') : (freeGivenToday ? 'title="This player already got a free bonus today. Click to give another (you will be asked to confirm)."' : "")))))} ${claimDisabled ? "disabled" : ""}>
+        <button class="claim-btn ${d.kind === "special" ? "special" : ""} ${claimed ? "claimed" : ""}" data-action="${claimed ? "unclaim" : "claim"}" data-program="${escapeHtml(d.key)}" data-chat="${chatId}" ${claimed ? 'title="Click again to unclaim"' : (!feedbackComplete ? 'title="Fill in both player feedback answers first"' : (!riskComplete ? 'title="Enter the customer reload amount first"' : (!depositComplete ? 'title="Enter the customer deposit amount first"' : (birthdayBlocked ? (birthdayGivenThisYear(s) ? 'title="Birthday bonus already given this year"' : 'title="Attach the ID picture and check the amount first"') : (freeGivenToday ? 'title="This player already got a free bonus today. Click to give another (you will be asked to confirm)."' : "")))))} ${claimDisabled ? "disabled" : ""}>
           ${claimed ? doneLabel : claimLabel}
         </button>
         ${
@@ -4230,7 +4230,7 @@ function renderTickets(chatId) {
         <div class="reload-deposit-fields">
           <label>
             <span>Deposit amount (RM)</span>
-            <input type="text" inputmode="decimal" class="reload-deposit-input" data-chat="${chatId}" data-program="${d.key}" placeholder="Enter deposit amount" value="${escapeHtml(s.reloadDeposits?.[d.key] || "")}" ${claimed ? "disabled" : ""} />
+            <input type="text" inputmode="decimal" class="reload-deposit-input" data-chat="${chatId}" data-program="${escapeHtml(d.key)}" placeholder="Enter deposit amount" value="${escapeHtml(s.reloadDeposits?.[d.key] || "")}" ${claimed ? "disabled" : ""} />
           </label>
         </div>` : ""}
       ${riskCalculation ? `
@@ -7345,7 +7345,7 @@ async function openPgTicket(chatId, button) {
     };
     popup = PgFeatures.openQuickTicket({
       chatId, player, amount, defaultMarket,
-      note: previewMode ? "Admin preview: no ticket is created here. Use Test new features on this page." : "",
+      note: previewMode ? "Admin preview: no ticket is created here. Use Banner and ticket test on the admin page." : "",
       options: { queries: options("queries"), gateways: options("paymentGateway"), statuses: options("status"), levels: options("vipLevel"), brands: options("brand"), departments: ticketConfigLive.departments, markets: ticketConfigLive.markets },
       statusDefault: PgFeatures.fieldDefault(field("status")),
       required: ["paymentGateway", "amount"].filter((key) => field(key)?.required || field(key)?.isRequired),

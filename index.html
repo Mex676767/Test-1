@@ -2,6 +2,13 @@
 <html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8" />
+  <script>
+    // Demo for agents (admin page): /?demo=1&ticketDemo=1. The browser is told to block every request before anything else runs.
+    if (new URLSearchParams(location.search).get("demo") === "1") {
+      window.CA_DEMO = window.__AUTO_GREET_NO_BOOT = true;
+      document.write(`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${location.origin} 'unsafe-inline'; style-src ${location.origin} 'unsafe-inline'; img-src data: blob:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'"><script src="widget-demo.js?v=20270101-4"><\/script>`);
+    }
+  </script>
   <meta name="widget-release" content="development" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Customer Approaching Admin Page</title>
@@ -68,7 +75,7 @@
   <script src="vendor/livechat-agentapp-1.16.0.min.js"></script>
   <script src="auto-greet.js?v=20270101-1"></script>
   <script src="pg-features.js?v=20261228-4"></script>
-  <script src="app.js?v=20270101-2"></script>
+  <script src="app.js?v=20270101-4"></script>
   <script src="deployment-refresh.js?v=20261021-1"></script>
 </body>
 </html>
