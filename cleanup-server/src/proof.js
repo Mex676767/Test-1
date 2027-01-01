@@ -56,12 +56,15 @@ export function rowReason(row, now) {
 //   profiles -> player -> [{ recordId, fields }], live; hub -> case -> { player, inquiry } (cleanup-facts.js)
 //   ledger -> case -> { state, cents, pending }; lines, undos -> the claim log of every case of these players
 //   old -> the old claims of these players [{ caseId, player, inquiry, thread, cents, at }]; ownerOfCase -> case -> player
+//   oldCases -> every case of the old claims, of every player and also without an amount (a Set)
 // Answer: case -> '' (may go) or why it stays.
-export function prove(rows, { profiles, hub, ledger, lines, undos, old, ownerOfCase }, now) {
+export function prove(rows, { profiles, hub, ledger, lines, undos, old, oldCases, ownerOfCase }, now) {
   const { open } = openClaims(lines, { now, boosters: true }), openOn = new Map(), newest = new Map(), waits = new Set(), logged = new Set(lines.map(({ caseId }) => caseId)), oldOn = new Map(old.map((one) => [one.caseId, one]));
   for (const claim of open) openOn.set(claim.caseId, [...(openOn.get(claim.caseId) || []), claim]);
   for (const { caseId, at } of [...lines, ...undos]) newest.set(caseId, Math.max(newest.get(caseId) || 0, at));
   for (const undo of undos) if (undo.waits) waits.add(undo.caseId);
+  // Claim Secret ticked by hand, without money: nothing at all in the amount, and the claim database has no line, no undo (newest) and no old claim of this case.
+  const noMoney = (row) => row.fields["Claim Secret"] === true && !isSet(row.fields["Released amount"]) && !newest.has(row.id) && !oldCases.has(row.id);
   const one = (player) => profiles.get(player.key)?.length === 1 ? profiles.get(player.key)[0] : null;
   const totals = []; // of the players with one row
   for (const [key, mine] of profiles) if (mine.length === 1) { let cents = null; try { cents = centsIn(mine[0].fields[PF.total]) ?? 0; } catch (_) { } totals.push({ recordId: mine[0].recordId, player: key, brand: "", cents: cents ?? 0, unread: cents === null }); }
@@ -86,7 +89,17 @@ export function prove(rows, { profiles, hub, ledger, lines, undos, old, ownerOfC
     if (!profile) return "twoprofiles";
     const hasDate = (bonus, at) => timeIn(profile.fields[dateColumn(bonus)]) >= Math.max(1, at - MINUTE_MS);
 
-    if (hasClaim) {
+    if (noMoney(row)) {
+      const entry = ledger[row.id], bonuses = bonusesIn(names);
+      // The app keeps an entry for every tick, also of RM0 (and --save-old did for the old rows). RM0 and the same bonus as on the
+      // row: nothing of it is in Total Claim. Anything else in the ledger keeps the row.
+      if (entry?.pending) return "ledger";
+      if (entry && !(claim && ["applied", "base"].includes(entry.state) && entry.cents === 0 && entry.counter === claim.counter)) return "claim";
+      if (facts.player && facts.player !== player.key) return "owner";
+      // The tick is what the "Claimed" column reads, whatever the Status says. So its bonus needs its date in the profile.
+      if (!bonuses.length) return "nodate";
+      if (!bonuses.every((bonus) => hasDate(bonus, row.createdAt))) return "date";
+    } else if (hasClaim) {
       // The table and the claim database say the same: the amount, and every claimed bonus is on the row.
       const inRow = new Set(normalizeInquiries(names).map((name) => name.toLowerCase())), sum = claims.reduce((all, { cents }) => all + cents, 0);
       if (!ticked || !claims.length || sum !== (amount ?? 0)) return "claim";

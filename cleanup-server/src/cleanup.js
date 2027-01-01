@@ -252,18 +252,18 @@ export class CaseCleanup {
       const wanted = [...keys.keys()].flatMap((key) => (facts.profiles[key] || []).filter((row) => row.group === group).map(({ recordId }) => ({ key, recordId })));
       for (const some of parts(wanted, BATCH)) { const live = await this.lark.profiles(group, some.map(({ recordId }) => recordId)); for (const { key, recordId } of some) { const row = live.get(recordId); if (row && ownerOf(row)?.key === key) profiles.get(key).push({ recordId, fields: row.fields }); } }
     }
-    return prove(rows, { profiles, hub: facts.cases, ledger, lines, undos, old, ownerOfCase: (id) => ownerOfCase.get(id) }, this.now());
+    return prove(rows, { profiles, hub: facts.cases, ledger, lines, undos, old, oldCases: this.oldClaims.cases, ownerOfCase: (id) => ownerOfCase.get(id) }, this.now());
   }
   // The old claims never change, so they are read once for a run.
   async loadOld(run) {
     if (this.oldClaims?.run === run.id) return;
-    const byPlayer = new Map();
+    const byPlayer = new Map(), cases = new Set(); // cases: all of them, also without an amount
     for (let after = "", more = true; more;) {
       const page = await this.claims("oldclaims", { after });
-      for (const { id, username, brand, thread, inquiry, cents, at } of page.rows) { const player = playerOf(username, brand)?.key; if (player && cents > 0) byPlayer.set(player, [...(byPlayer.get(player) || []), { caseId: this.rowNow(id), player, brand, inquiry, thread, cents, at }]); }
+      for (const { id, username, brand, thread, inquiry, cents, at } of page.rows) { cases.add(this.rowNow(id)); const player = playerOf(username, brand)?.key; if (player && cents > 0) byPlayer.set(player, [...(byPlayer.get(player) || []), { caseId: this.rowNow(id), player, brand, inquiry, thread, cents, at }]); }
       after = page.next; more = !!after;
     }
-    this.oldClaims = { run: run.id, byPlayer };
+    this.oldClaims = { run: run.id, byPlayer, cases };
   }
 
   // ---- the copy ----
