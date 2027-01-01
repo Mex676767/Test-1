@@ -1,5 +1,5 @@
 // Auto greeting (Auto FRT) on the server: one of these per LiveChat account. LiveChat's webhooks say when a chat reaches
-// an agent; 2 s later the chat is read once and the agent's saved greeting is sent with the agent's own LiveChat login,
+// an agent; 4 s later the chat is read once and the agent's saved greeting is sent with the agent's own LiveChat login,
 // so the agent's computer does not matter. What to send, and when not to, is decided by the widget's own code
 // (auto-greet.js), so the two can never disagree.
 // The widget is the safety net for a webhook that never came: it asks claim() before it sends, so only one of them does.
@@ -242,7 +242,9 @@ export class AccountGreeter {
       const chat = await this.call(token, "get_chat", { chat_id: chatId, thread_id: threadId });
       const job = latest();
       const { settings } = agent();
-      if (!settings.enabled || core.leftChat(chat, myIds)) return this.drop(key);
+      if (!settings.enabled) return this.drop(key);
+      // Not this agent's (any more, or only supervised), unless it was transferred to them while it was being read.
+      if (core.leftChat(chat, myIds)) return job.reason !== first.reason ? this.plan(key, job, 1000) : this.drop(key);
       if (chat?.thread?.active === false) return this.finish(key, job);
       if (core.openedByAgent(chat)) {
         await this.finish(key, job);

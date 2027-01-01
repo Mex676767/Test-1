@@ -377,7 +377,7 @@ test('greetings: a login refused in the middle of a greeting is renewed and the 
   w.access.delete(tab.token());
   await w.greeter.hook('incoming_chat', { chat });
   const [key] = [...w.greeter.jobs.keys()];
-  w.advance(2000); await w.greeter.run(key); await settle(); await w.greeter.run(key); await settle();
+  w.advance(4000); await w.greeter.run(key); await settle(); await w.greeter.run(key); await settle();
   assert.deepEqual(sent, [['agent-1', 'NEW']]);
   assert.notEqual(await w.greeter.tokenOf('agent-1'), tab.token());
   // The widget still has the refused login; the next sync with either one is the same agent, connected.

@@ -78,13 +78,14 @@
   // Pings are answered, so a live connection this long without a word is dead even if the browser still calls it open.
   const LIVE_SILENCE_MS = 35_000;
   // The same for every agent: the greeting goes out this long after the chat reaches them. Not adjustable.
-  // 2 s (was 1 s, user's decision 24 Dec 2026): gives LiveChat's own screen time to open the chat before a message lands.
-  const SEND_DELAY_MS = 2000;
+  // 4 s (1 s, then 2 s until 1 Jan 2027, user's decision): gives LiveChat's own screen time to open the chat before a message lands.
+  const SEND_DELAY_MS = 4000;
   // The greeting server (greet-server/) greets by itself when LiveChat tells it about a chat, so a slow computer does not
   // matter. This page is then the safety net: it looks less often, and only greets a chat nobody has greeted after this long.
   const BACKUP_AFTER_MS = 20_000;
   const BACKUP_LIST_MS = 30_000;
   const CLAIM_ASK_AGAIN_MS = 4000;
+  const CLAIM_RETRY_MS = 500;
   // Names this browser to the greeting server. Its tabs and reloads share it: between them the mark below decides.
   const BROWSER_KEY = "ca-autogreet-browser";
   const LOG_LIMIT = 60;
@@ -146,7 +147,11 @@
 
   // Only YOUR messages count: a chat transferred to you still gets your greeting even though the previous agent
   // (or a bot) already wrote in it, exactly like the extension, which greeted every chat that newly reached you.
-  const writtenByMe = (event, myIds) => MESSAGE_TYPES.has(event?.type) && myIds.has(lower(event?.author_id));
+  // A private note, or a whisper while supervising, is not a reply to the customer.
+  const writtenByMe = (event, myIds) => MESSAGE_TYPES.has(event?.type) && event?.visibility !== "agents" && myIds.has(lower(event?.author_id));
+  // An agent who only supervises a chat is in it too, hidden (visibility "agents"): LiveChat refuses their messages to the
+  // customer. It is not their chat until they take it over or it is transferred to them.
+  const canWrite = (user) => user?.present !== false && user?.visibility !== "agents";
 
   // When the chat reached this agent: the last transfer if there was one, otherwise when the thread started.
   // LiveChat keeps the transfer time on the thread (routing.last_transfer_timestamp, in seconds).
@@ -218,7 +223,7 @@
       if (!chat?.id || !thread?.id || thread.active === false) continue;
       const users = Array.isArray(chat.users) ? chat.users : [];
       const me = users.find((user) => isMe(user, myIds));
-      if (!me || me.present === false) continue;
+      if (!me || !canWrite(me)) continue;
       const customerIds = new Set(users.filter((user) => user?.type === "customer").map((user) => lower(user.id)));
       const fromCustomer = Object.values(chat.last_event_per_type || {}).some((entry) => entry?.thread_id === thread.id
         && entry.event?.type !== "system_message" && customerIds.has(lower(entry.event?.author_id)));
@@ -248,10 +253,10 @@
     return author?.type === "agent";
   }
 
-  // True when the chat has meanwhile gone from this agent to someone else.
+  // True when the chat has meanwhile gone from this agent to someone else, or they only supervise it.
   function leftChat(chat, myIds) {
     const me = (Array.isArray(chat?.users) ? chat.users : []).filter((user) => isMe(user, myIds));
-    return me.length > 0 && me.every((user) => user.present === false);
+    return me.length > 0 && me.every((user) => !canWrite(user));
   }
 
   // A chat the customer started has something from the customer in it (a message, a file, the pre-chat form). A chat an
@@ -480,10 +485,14 @@
     // the chat is read once more before sending anyway.
     async function askServer(account, token, chatId, threadId) {
       if (!greetServer(account)) return "go";
-      try {
+      const ask = async () => {
         const data = await askSettings({ op: "claim", accountKey: account, agentToken: token, chatId, threadId, by: browserId });
         return data.go ? "go" : data.done ? "done" : "wait";
-      } catch (_) { return "go"; }
+      };
+      // One lost answer says nothing about the server, which may be greeting this very moment: ask once more.
+      try { return await ask(); } catch (_) { }
+      await sleep(CLAIM_RETRY_MS);
+      try { return await ask(); } catch (_) { return "go"; }
     }
 
     function readLog() { const items = readJson(local, LOG_KEY, []); return Array.isArray(items) ? items : []; }
@@ -673,7 +682,8 @@
         if (!keepClaim(threadId)) return "claimed-elsewhere";
         if (!customerStarted(chat) && heard.delete(threadId)) chat = await api(token, "get_chat", { chat_id: chatId, thread_id: threadId });
         if (chat?.thread?.active === false) { settled.set(threadId, "closed"); return "closed"; }
-        if (leftChat(chat, myIds)) return "left";
+        // Looked at once more: it may have become this agent's while it was being read.
+        if (leftChat(chat, myIds)) { again.set(threadId, now() + POLL_MS); return "left"; }
         if (openedByAgent(chat)) {
           settled.set(threadId, "opened-by-agent");
           log(`Skipped ${chatId}: opened by an agent (Blast or by hand). Not greeted, also not if the customer replies.`, "info");
@@ -714,7 +724,7 @@
         if (!backup && !(await mayGreet())) return "server";
         const latest = await api(token, "get_chat", { chat_id: chatId, thread_id: threadId });
         if (latest?.thread?.active === false) { settled.set(threadId, "closed"); return "closed"; }
-        if (leftChat(latest, myIds)) return "left";
+        if (leftChat(latest, myIds)) { again.set(threadId, now() + POLL_MS); return "left"; }
         if (threadAnswered(latest, threadId, myIds)) {
           noticeOtherDevice(latest, threadId, myIds);
           settled.set(threadId, "answered");

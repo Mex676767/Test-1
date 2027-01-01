@@ -116,11 +116,18 @@ function world(seed) {
     const chat = w.chats.get(id);
     for (const user of chat.users) if (user.type === 'agent') user.present = false;
     const target = chat.users.find((u) => u.id === to);
-    if (target) target.present = true; else chat.users.push({ id: to, type: 'agent', present: true });
+    if (target) Object.assign(target, { present: true, visibility: 'all' }); else chat.users.push({ id: to, type: 'agent', present: true });
     chat.thread.properties.routing.last_transfer_timestamp = Math.floor(time / 1000);
     chat.thread.events.push({ type: 'system_message', author_id: 'system', text, created_at: iso() });
     push('chat_transferred', { chat_id: id, thread_id: chat.thread.id, reason, transferred_to: { agent_ids: [to] } });
     if (to === ME) push('user_added_to_chat', { chat_id: id, thread_id: chat.thread.id, user: { id: ME, type: 'agent', present: true } });
+  };
+  // The agent watches a colleague's chat: in it, but hidden from the customer.
+  w.supervise = (id) => {
+    const chat = w.chats.get(id);
+    const user = { id: ME, type: 'agent', present: true, visibility: 'agents' };
+    chat.users.push(user);
+    push('user_added_to_chat', { chat_id: id, thread_id: chat.thread.id, user });
   };
   w.assign = (id) => {
     const chat = w.chats.get(id);
@@ -151,6 +158,7 @@ function world(seed) {
     if (action === 'get_chat') return { id: chat.id, users: chat.users, thread: chat.thread };
     if (action === 'send_event') {
       if (!chat.thread.active) return { status: 422, error: { type: 'chat_inactive', message: 'Chat is inactive' } };
+      if (chat.users.some((u) => u.id === ME && u.visibility === 'agents')) { w.hidden = (w.hidden || 0) + 1; return { status: 403, error: { type: 'authorization', message: 'Requester visible to `agents` cannot send events visible to `all`' } }; }
       w.sends.push({ chatId: chat.id, threadId: chat.thread.id, text: body.event.text, at: time, mine: inChat(chat, ME) });
       return { event_id: w.say(chat.id, ME, body.event.text, { custom_id: body.event.custom_id }).id };
     }
@@ -279,7 +287,7 @@ const scenario = (name, play, { seconds = 60, server = 0 } = {}) => MODES.forEac
 }));
 
 const ready = async (w, settings) => { const page = w.page(w.browser(settings)); await w.run(5000 + w.between(0, 16_000)); w.mark = w.now(); return page; };
-const FAST = 5; // 2 s delay + up to 0.6 s stagger + network
+const FAST = 7; // 4 s delay + up to 0.6 s stagger + network
 
 // ---- ordinary chats ----
 scenario('new customer', async (w) => { await ready(w); w.open('A'); return { A: ['NEW', FAST] }; });
@@ -312,6 +320,22 @@ scenario('transferred to me, no live connection', async (w) => { w.rtm.refuse = 
 scenario('transferred to me, only the transfer reply is filled in', async (w) => { await ready(w, { ...SETTINGS, messageNew: '', messageReturning: '' }); await amys(w); w.transfer('A'); return { A: ['TRANSFER', FAST] }; });
 scenario('transferred to me and straight on to someone else', async (w) => {
   await ready(w); await amys(w); w.transfer('A'); await w.run(w.between(100, 900)); w.transfer('A', { to: AMY }); return { A: null };
+});
+
+// ---- supervising a colleague's chat ----
+const noTries = (w) => w.at(50_000, () => assert.equal(w.hidden || 0, 0, 'LiveChat never had to refuse a hidden message'));
+scenario('I supervise a colleague\'s chat: left alone', async (w) => { await ready(w); await amys(w); w.supervise('A'); noTries(w); return { A: null }; });
+scenario('I supervise a brand-new chat: left alone', async (w) => { await ready(w); w.open('A', { agent: AMY }); w.at(w.between(0, 6000), () => w.supervise('A')); noTries(w); return { A: null }; });
+for (const after of [0.5, 2, 3.9, 4.1, 30, 112]) scenario(`I supervise a chat and it is transferred to me ${after} s later`, async (w) => {
+  await ready(w); await amys(w); w.supervise('A'); w.say('A', ME, 'try this', { visibility: 'agents' });
+  await w.run(after * 1000); w.mark = w.now(); w.transfer('A'); return { A: ['TRANSFER', FAST] };
+}, { server: 1 }); // arriving while the server reads the chat: read again a second later
+scenario('I supervise a chat and take it over, and LiveChat reports nothing', async (w) => {
+  await ready(w); await amys(w); w.supervise('A'); await w.run(30_000); w.mark = w.now(); w.deafen();
+  w.chats.get('A').users.find((u) => u.id === ME).visibility = 'all'; return { A: ['NEW', 20 + FAST] };
+}, { server: 50 });
+scenario('the widget is reloaded while I supervise, then the chat is mine', async (w) => {
+  const p = await ready(w); await amys(w); w.supervise('A'); await w.run(8000); w.reload(p); await w.run(8000); w.mark = w.now(); w.transfer('A'); return { A: ['TRANSFER', FAST + 1] };
 });
 
 // ---- a spike: LiveChat limits requests and has hundreds of closed chats ----
@@ -372,10 +396,10 @@ scenario('live connection just went dead', async (w) => { await ready(w); w.deaf
 
 // ---- network trouble ----
 function failing(w, action, times, fault) { let left = times; w.net.fail = (a) => { if (a === action && left > 0) { left -= 1; return fault; } return undefined; }; }
-for (const [action, limit] of [['get_chat', 9], ['send_event', 9]]) {
+for (const [action, limit] of [['get_chat', 11], ['send_event', 11]]) {
   scenario(`${action} fails once (500)`, async (w) => { await ready(w); failing(w, action, 1, 500); w.open('A'); return { A: ['NEW', limit] }; });
   scenario(`${action} fails twice (no network)`, async (w) => { await ready(w); failing(w, action, 2, 'offline'); w.open('A'); return { A: ['NEW', limit + 3] }; });
-  scenario(`${action} is told to slow down (429)`, async (w) => { await ready(w); failing(w, action, 1, 429); w.open('A'); return { A: ['NEW', 17] }; });
+  scenario(`${action} is told to slow down (429)`, async (w) => { await ready(w); failing(w, action, 1, 429); w.open('A'); return { A: ['NEW', 19] }; });
   scenario(`${action} never answers`, async (w) => { await ready(w); failing(w, action, 1, 'hang'); w.open('A'); return { A: ['NEW', 20] }; });
 }
 scenario('list_chats never answers (no live connection)', async (w) => { w.rtm.refuse = 'login'; await ready(w); failing(w, 'list_chats', 1, 'hang'); await w.run(1500); w.mark = w.now(); w.open('A'); return { A: ['NEW', 20] }; });
@@ -455,18 +479,18 @@ const greeted = (w, id, text, within) => {
 };
 const connect = (w, extra = {}) => w.greet.sync({ login: ME, ids: [ME], token: 'token', settings: SETTINGS, at: w.now(), ...extra });
 
-only('the computer sleeps, freezes or is closed: ten chats at once are greeted in 3 s, with two requests each', async (w) => {
+only('the computer sleeps, freezes or is closed: ten chats at once are greeted in 5 s, with two requests each', async (w) => {
   const p = await ready(w); p.kill(false); w.serverRequests = 0;
   for (let i = 0; i < 10; i += 1) w.open(`C${i}`);
   await w.run(60_000);
-  for (let i = 0; i < 10; i += 1) greeted(w, `C${i}`, 'NEW', 3);
+  for (let i = 0; i < 10; i += 1) greeted(w, `C${i}`, 'NEW', 5);
   assert.equal(w.serverRequests, 20);
 });
-only('timers that go off a few milliseconds early: still greeted in 3 s, not by the alarm 10 s later', async (w) => {
+only('timers that go off a few milliseconds early: still greeted in 5 s, not by the alarm 10 s later', async (w) => {
   w.earlyTimers = true; await connect(w); await w.run(1000); w.serverRequests = 0; w.mark = w.now();
   for (let i = 0; i < 5; i += 1) w.open(`C${i}`);
   await w.run(60_000);
-  for (let i = 0; i < 5; i += 1) greeted(w, `C${i}`, 'NEW', 3);
+  for (let i = 0; i < 5; i += 1) greeted(w, `C${i}`, 'NEW', 5);
   assert.equal(w.serverRequests, 10);
 });
 only('Cloudflare restarts it while a chat is waiting: greeted once', async (w) => {
@@ -480,7 +504,7 @@ only('Cloudflare restarts it and only the alarm wakes it: greeted once', async (
   w.startServer({ storage: w.greetStorage.data }); await w.greet.alarm(); await w.greet.tokenOf(ME);
   await w.run(60_000); greeted(w, 'A', 'NEW', 14);
 });
-for (const [what, fault, within] of [['a LiveChat fault (500)', 500, 5], ['no network', 'offline', 5], ['no answer', 'hang', 13], ['a request limit (429)', 429, 16], ['an answer that got lost', 'lost-answer', 5]]) {
+for (const [what, fault, within] of [['a LiveChat fault (500)', 500, 7], ['no network', 'offline', 7], ['no answer', 'hang', 15], ['a request limit (429)', 429, 18], ['an answer that got lost', 'lost-answer', 7]]) {
   for (const action of ['get_chat', 'send_event']) {
     only(`${action} meets ${what}: greeted once`, async (w) => {
       await connect(w); await w.run(1000); let left = 1; w.serverFail = (a) => (a === action && left-- > 0 ? fault : undefined);
@@ -506,7 +530,7 @@ only('the newest settings win; an older copy does not undo them', async (w) => {
   await connect(w, { at: 2000, settings: { ...SETTINGS, messageNew: 'NEWER' } });
   const got = await connect(w, { at: 1000 });
   assert.deepEqual([got.settings.messageNew, got.at], ['NEWER', 2000]);
-  w.mark = w.now(); w.open('A'); await w.run(30_000); greeted(w, 'A', 'NEWER', 3);
+  w.mark = w.now(); w.open('A'); await w.run(30_000); greeted(w, 'A', 'NEWER', 5);
 });
 only('the login is kept encrypted, and another secret cannot read it', async (w) => {
   await connect(w, { token: 'very-secret-login' });
