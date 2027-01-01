@@ -2,7 +2,7 @@
 // Every widget server must use this one Worker, or a claim could be counted twice.
 //   GET  /health   is it running? No player data.
 //   POST /<what>   the widget's server only (Authorization: Bearer <PROFILE_SECRET>)
-import { DurableObject } from "cloudflare:workers";
+import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { PlayerLedger } from "./ledger.js";
 import { ProfileHub } from "./hub.js";
 import { profileLark } from "./lark-profile.js";
@@ -10,7 +10,8 @@ import { inquirySheet, inquiryTable } from "./lark-inquiry.js";
 import { dailyOf } from "./daily-check.js";
 import { claimSource } from "./start-total.js";
 import { datesOn } from "./date-check.js";
-import { handleRequest, hubOf, ledgerOf } from "./routes.js";
+import { askInside, handleRequest, hubOf, ledgerOf } from "./routes.js";
+import { larkInside } from "./inside.js";
 
 export class ProfilePlayer extends DurableObject {
   constructor(ctx, env) {
@@ -62,6 +63,13 @@ export class ProfileHubObject extends DurableObject {
   inquiryDetail(query, how) { return this.hub.detail(query, how); }
   inquiryOptions() { return this.hub.options(); }
   alarm() { return this.hub.alarm(); }
+}
+
+// Only for the jobs Worker (jobs-server/), through its service binding: there is no address for it. Take it out with that Worker.
+export class InsideJobs extends WorkerEntrypoint {
+  ask(what, input) { return askInside(this.env, what, input); }
+  fields(table) { return larkInside(this.env).fields(table); }
+  page(table, query) { return larkInside(this.env).page(table, query); }
 }
 
 export default { fetch: handleRequest };

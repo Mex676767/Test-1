@@ -302,6 +302,16 @@ Go-live and the way back, with every command: `BONUS-DATES-GUIDE.md`. The script
 - **Daily check:** after `--save` it compares every date with the last open claim of the claim database (`date-check.js`), lists each row that differs (`dates:<record id>`) and never changes one. "Ticked by hand" is counted, not listed. So is a claim that is open in the claim log while its row in Customer Approaching has no tick, or a tick for another bonus (`undone`; the claim log takes a claim back only when the same agent undoes it), when the date is right without it. A difference is usually a claim on a site that does not tell this Worker: `bonus-dates.mjs --save` adds it. It does not take back a claim that was undone on such a site after it was added here.
 - **Deleted rows of Customer Approaching:** whose claim it was is kept in the hub (`case_players`), so the totals and the dates still work. What does need the rows: the lookup (previous cases, a free bonus today, Birthday once a year), editing a case, the needs-attention list, QA export, `profile-topup.mjs` and `bonus-dates.mjs`.
 
+## 19. Import jobs inside Cloudflare (temporary)
+
+Worker `rtn-import-jobs` (`jobs-server/`), every command in `IMPORT-JOBS-GUIDE.md`. It runs three scripts that QA checked before, with their own code: April to June claims, the inquiries of players who got a profile row later, and the dry run of Grace Activated.
+
+- **No keys:** it has no secrets and no address. Lark and the profile questions go through `InsideJobs` (`profile-server/src/inside.js`, `askInside` in `routes.js`), a private entry only another Worker of this account can use; it only offers what the scripts ask. The claim database is asked through its Durable Object.
+- **Turns** (`src/runner.js`): a script needs longer than one alarm may take. Every answer is written down; the next turn starts the script from the top with the same answers and goes on where it was. The notes have player names and are deleted at the end of a run.
+- **Safety:** during a dry run every question that writes is refused. An import starts only with the number of the last good dry run (60 minutes), not between 13:30 and 17:30, and only when the script reads the same again. Nothing runs between 14:30 and 17:30.
+- **Memory:** June alone has 19,000 rows. Cells are made smaller before they are kept (`lean`). Measured with full-size made-up tables: 60 to 70 MB of the 128 MB.
+- **Take it out:** the last step of the guide.
+
 ## 10b. Claims and inquiries Lark did not take
 
 A save is always for the row and the player it was made for, and it never makes a row (updates by record ID only). `UNSAVED-CLAIMS-GUIDE.md` has the go-live steps.

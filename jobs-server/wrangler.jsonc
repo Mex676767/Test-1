@@ -1,0 +1,30 @@
+{
+	// Runs three scripts inside Cloudflare, so nobody has to type a key (IMPORT-JOBS-GUIDE.md). Only for a few days: take it out when
+	// the jobs are done. Deploy: npx wrangler deploy (from this folder), after the Player Profile Worker.
+	// It has NO secrets and no address on the internet. It reads Lark through the Player Profile Worker.
+	"name": "rtn-import-jobs",
+	"main": "src/index.js",
+	"compatibility_date": "2026-10-01",
+	"compatibility_flags": ["nodejs_compat"],
+	"workers_dev": false,
+	"preview_urls": false,
+	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["ImportJobs"] }],
+	"triggers": { "crons": ["*/5 * * * *"] },
+	"durable_objects": {
+		"bindings": [
+			{ "name": "IMPORT_JOBS", "class_name": "ImportJobs" },
+			{ "name": "CLAIM_LOG", "class_name": "ClaimLogObject", "script_name": "rtn-claim-log" }
+		]
+	},
+	"services": [{ "binding": "PROFILE", "service": "rtn-player-profile", "entrypoint": "InsideJobs" }],
+	"limits": { "cpu_ms": 300000 },
+	"vars": {
+		// "off", or ONE run. Each text runs once only; for another dry run use another number at the end.
+		//   "april-june dry 1"   "april-june import 1234"   "april-june check 1"
+		//   "left-out dry 1"     "left-out import 1234"
+		//   "grace dry 1"
+		// The number of an import is the one the dry run gave. It is good for 60 minutes. Each import needs the owner's own yes.
+		"RUN_JOB": "off"
+	},
+	"observability": { "enabled": true }
+}

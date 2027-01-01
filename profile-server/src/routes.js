@@ -165,15 +165,27 @@ const routes = {
   topup: (env, { players }) => each(players, ({ player, reports }) => ledgerOf(env, who(player)).ask("events", { player: who(player), reports: reports.map((report) => ({ ...report, caseId: caseIdOf(report.caseId), topup: true })) })),
 };
 
+async function run(env, what, input) {
+  try { return { status: 200, body: { ok: true, ...(await routes[what](env, input)) } }; }
+  catch (error) {
+    if (error?.status !== 400) console.error(what, String(error?.message || error).slice(0, 200));
+    return { status: error?.status || 502, body: { ok: false, error: String(error?.message || "It did not work. Try again.").slice(0, 200) } };
+  }
+}
+// For the jobs Worker (inside.js), not from the internet: what the three scripts ask, and nothing else. -> { status, body }
+const INSIDE = new Set(["casescleaned", "switches", "scan", "inquirystatus", "inquirytabs", "inquirylines", "inquirycompare", "inquiryleftout", "datecolumns", "datesource", "datefill"]);
+export async function askInside(env, what, input) {
+  if (!INSIDE.has(what) || !Object.hasOwn(routes, what)) return { status: 404, body: { ok: false } };
+  if (what === "datefill" && input?.mode !== "check") return { status: 400, body: { ok: false, error: "Only reading." } };
+  return run(env, what, input || {});
+}
+
 export async function handleRequest(request, env) {
   if (String(env.PROFILE_SECRET || "").length < 32) return json(503, { ok: false, error: "PROFILE_SECRET is not set (32 characters or more)." });
   const what = new URL(request.url).pathname.slice(1);
   if (what === "health" && request.method === "GET") return json(200, { ok: true });
   if (request.method !== "POST" || !Object.hasOwn(routes, what)) return json(404, { ok: false });
   if (!(await sameText(request.headers.get("Authorization"), `Bearer ${env.PROFILE_SECRET}`))) return json(401, { ok: false });
-  try { return json(200, { ok: true, ...(await routes[what](env, (await request.json().catch(() => null)) || {})) }); }
-  catch (error) {
-    if (error?.status !== 400) console.error(what, String(error?.message || error).slice(0, 200));
-    return json(error?.status || 502, { ok: false, error: String(error?.message || "It did not work. Try again.").slice(0, 200) });
-  }
+  const { status, body } = await run(env, what, (await request.json().catch(() => null)) || {});
+  return json(status, body);
 }

@@ -52,14 +52,16 @@ const loose = (key) => { const [brand, name] = key.split("|"); return `${brand}|
 // Players, cases and inquiries of a list of { player, names }.
 export function sum(list) { return { players: new Set(list.map((one) => one.player.key)).size, cases: list.length, inquiries: list.reduce((all, one) => all + one.names.length, 0) }; }
 
-export async function inquiryLeftOut({ env, mode = "dry", months = LEFT_OUT_MONTHS, oldLines = OLD.lines, inquiryTable = INQUIRY_TABLE, fetcher = fetch, pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = console.log, dryRuns = dryRunFile, question, now }) {
+export async function inquiryLeftOut({ env, mode = "dry", months = LEFT_OUT_MONTHS, oldLines = OLD.lines, inquiryTable = INQUIRY_TABLE, reader = null, fetcher = fetch, pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = console.log, dryRuns = dryRunFile, question, now }) {
   const value = (name) => String(env[name] || "").trim(), url = value("PROFILE_SERVER_URL").replace(/\/+$/, ""), secret = value("PROFILE_SECRET");
-  for (const name of ["PROFILE_SERVER_URL", "PROFILE_SECRET", "LARK_APP_ID", "LARK_APP_SECRET", "LARK_BASE_APP_TOKEN"]) if (!value(name)) throw new Error(`${name} is empty. Set it again in this window.`);
+  // reader: the jobs Worker (jobs-server/) reads Lark through the profile Worker, has no keys, and gives JUNE_TABLE.
+  const { listFields: fieldsOf, searchPage: pageOf } = reader || { listFields, searchPage };
+  for (const name of ["PROFILE_SERVER_URL", "PROFILE_SECRET", ...(reader ? ["JUNE_TABLE"] : ["LARK_APP_ID", "LARK_APP_SECRET", "LARK_BASE_APP_TOKEN"])]) if (!value(name)) throw new Error(`${name} is empty. Set it again in this window.`);
   if (secret.length < 32) throw new Error("PROFILE_SECRET is too short. Set it again in this window.");
   let address;
   try { address = new URL(url); } catch (_) { throw new Error("PROFILE_SERVER_URL is not a web address. Set it again."); }
   if (address.protocol !== "https:" && !(address.protocol === "http:" && ["127.0.0.1", "localhost"].includes(address.hostname))) throw new Error("PROFILE_SERVER_URL must start with https://");
-  initEnv({ LARK_APP_ID: value("LARK_APP_ID"), LARK_APP_SECRET: value("LARK_APP_SECRET"), LARK_BASE_APP_TOKEN: value("LARK_BASE_APP_TOKEN") }); // straight to Lark, one call at a time
+  if (!reader) initEnv({ LARK_APP_ID: value("LARK_APP_ID"), LARK_APP_SECRET: value("LARK_APP_SECRET"), LARK_BASE_APP_TOKEN: value("LARK_BASE_APP_TOKEN") }); // straight to Lark, one call at a time
 
   const lastCheck = goLiveCheck({ part: "inquiry-left-out", url, tables: [...months.map(({ table }) => table), value("JUNE_TABLE")], dryRuns, question, now, log });
   const dryRun = mode === "add" ? lastCheck.dryRun() : null;
@@ -91,7 +93,7 @@ export async function inquiryLeftOut({ env, mode = "dry", months = LEFT_OUT_MONT
     const rows = [];
     let pageToken = "";
     do {
-      const page = await patient(name, () => searchPage(table, [], { pageSize: 500, pageToken, automaticFields: true, fieldNames }));
+      const page = await patient(name, () => pageOf(table, [], { pageSize: 500, pageToken, automaticFields: true, fieldNames }));
       rows.push(...page.items); pageToken = page.next; await pause(300);
     } while (pageToken);
     return rows;
@@ -166,7 +168,7 @@ export async function inquiryLeftOut({ env, mode = "dry", months = LEFT_OUT_MONT
     if (title) log(`June's table: "${title}"`);
     const tables = [];
     for (const { name, table, time } of all12) {
-      const names = (await patient(name, () => listFields(table, undefined, { force: true, allowStale: false }))).map((field) => field.field_name), missing = NEEDED.filter((field) => !names.includes(field));
+      const names = (await patient(name, () => fieldsOf(table, undefined, { force: true, allowStale: false }))).map((field) => field.field_name), missing = NEEDED.filter((field) => !names.includes(field));
       const column = time === CREATED ? names.find((field) => field.trim().toLowerCase() === CREATED.toLowerCase()) : "";
       if (time === CREATED && !column) missing.push(CREATED);
       if (missing.length) { notRead.push(`${name}: the table has no column ${missing.join(", ")}`); continue; }
