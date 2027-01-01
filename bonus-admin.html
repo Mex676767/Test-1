@@ -5,47 +5,141 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Customer Approaching Admin Page</title>
   <link rel="stylesheet" href="style.css" />
-  <link rel="stylesheet" href="bonus-admin.css?v=20261229-1" />
+  <link rel="stylesheet" href="bonus-admin.css?v=20270101-3" />
   <link rel="stylesheet" href="pg-features.css?v=20261227-7" />
 </head>
-<body class="bonus-admin-page">
+<body class="bonus-admin-page adc">
   <main class="bonus-admin-shell">
-    <header class="bonus-admin-head">
-      <div><div class="preview-mode-badge">ADMIN</div><h1>Bonus Setup</h1></div>
-      <a href="/" class="secondary-btn">← Test preview</a>
-    </header>
-
-    <section class="bonus-admin-card" id="pgSignInCard">
-      <div class="bonus-admin-section-head"><h2>Sign in for PG features</h2></div>
-      <p class="bonus-admin-help">The three sections below need a LiveChat sign-in. Your name is saved with every change you make.</p>
+    <aside class="ad-side" id="adSide">
+      <p class="ad-brand"><strong>Customer Approaching</strong><span>Admin Page</span></p>
+      <button type="button" class="ad-menu" id="adMenu" aria-expanded="false" aria-controls="adLinks">Home</button>
+      <nav id="adLinks" class="ad-links" aria-label="Pages">
+        <a href="#home" data-go="home">Home</a>
+        <p>Every day</p>
+        <a href="#players" data-go="players">Players<b class="ad-badge" id="adBadge_players" hidden></b></a>
+        <a href="#report" data-go="report">Inquiry report</a>
+        <a href="#pg" data-go="pg">PG maintenance<b class="ad-badge" id="adBadge_pg" hidden></b></a>
+        <p>Bonuses</p>
+        <a href="#bonuses" data-go="bonuses">All bonuses</a>
+        <a href="#demo" data-go="demo">Demo for agents</a>
+        <p>Counts and files</p>
+        <a href="#missed" data-go="missed">Missed chats</a>
+        <a href="#transfers" data-go="transfers">Transferred chats</a>
+        <a href="#excluded" data-go="excluded">Non-VVIP and No ID</a>
+        <a href="#transcripts" data-go="transcripts">Chat transcripts</a>
+        <p>Setup</p>
+        <a href="#groups" data-go="groups">LiveChat groups</a>
+        <a href="#test" data-go="test">Banner and ticket test</a>
+        <a href="#lark" data-go="lark">Lark setup guide</a>
+      </nav>
+      <div class="ad-foot"><a href="/">Test preview</a><button type="button" id="adTheme">Light mode</button></div>
+    </aside>
+    <div class="ad-main">
+    <section class="ad-signin" id="pgSignInCard">
+      <h2>Sign in with LiveChat first</h2>
+      <p class="bonus-admin-help">Players and the Inquiry report open only for LiveChat admins and Leaders. Your name is saved with every change you make.</p>
       <div id="pgLogins" class="bonus-group-logins"></div>
       <p id="pgSignInStatus" class="bonus-admin-status" role="status"></p>
     </section>
-
-    <section class="bonus-admin-card pg-signed-in" id="pgTestCard" hidden>
-      <div class="bonus-admin-section-head"><h2>Test new features</h2><button id="pgTestReset" class="secondary-btn" type="button">Reset test</button></div>
-      <p class="bonus-admin-help"><strong>TEST MODE, nothing is saved or sent.</strong> The preview uses the same banner, glow and ticket popup agents will get, with fake players only. Agents never see anything from here.</p>
-      <div class="pg-test-layout">
-        <div class="pg-test-controls">
-          <label>Player<select id="ptPlayer" class="input settings-select"><option value="v">TESTPLAYER01, Tier V</option><option value="3">TESTPLAYER02, Tier 3</option><option value="unknown">TESTPLAYER03, tier unknown</option></select></label>
-          <label>Inquiry<select id="ptInquiry" class="input settings-select"><option value="">None picked</option><option value="PG Maintenance">PG Maintenance</option><option value="Feedback">Feedback</option></select></label>
-          <label>Fake banner<select id="ptBanner" class="input settings-select"><option value="0">OFF</option><option value="1">ON</option></select></label>
-          <label>Theme<select id="ptTheme" class="input settings-select"><option value="dark">Dark</option><option value="light">Light</option></select></label>
-          <label class="bonus-checkbox"><input id="ptNote" type="checkbox" /> With a note</label>
-          <label class="bonus-checkbox"><input id="ptLate" type="checkbox" /> Expected end passed</label>
-          <label class="bonus-checkbox"><input id="ptError" type="checkbox" /> Status cannot be loaded</label>
-          <label class="bonus-checkbox"><input id="ptNoChat" type="checkbox" /> No chat open</label>
-          <label class="bonus-checkbox"><input id="ptNoStatus" type="checkbox" /> Default status missing</label>
-          <label class="bonus-checkbox"><input id="ptNoLevel" type="checkbox" /> VVIP option missing</label>
-          <label class="bonus-checkbox"><input id="ptNoDepartment" type="checkbox" /> Department option missing</label>
+    <div class="ad-page" data-page="home" hidden>
+      <section class="ad-hero" id="adHero" data-state="unknown" aria-live="polite">
+        <p class="ad-hero-line" id="adNowPg"></p>
+        <p class="ad-hero-sub" id="adNowPgSub"></p>
+        <a class="ad-go ad-hero-go" href="#pg" data-go="pg">Open</a>
+      </section>
+      <form class="ad-find" id="adFind" role="search">
+        <label for="adFindBox">Find a player</label>
+        <input id="adFindBox" class="input" type="search" autocomplete="off" placeholder="Username, UID or name" />
+        <button class="submit-btn" type="submit">Find</button>
+      </form>
+      <section class="ad-look">
+        <h2>To check <em id="adNote_players"></em></h2>
+        <ul id="adLook"></ul>
+        <a class="ad-go" href="#players" data-go="players" data-open-tab="adHealth">Open the data check</a>
+      </section>
+      <section class="ad-look">
+        <h2>Bonuses in the app</h2>
+        <div class="ad-chips" id="adChips"></div>
+        <a class="ad-go" href="#bonuses" data-go="bonuses">See all bonuses</a>
+        <a class="ad-go" href="#demo" data-go="demo">Show agents the demo</a>
+      </section>
+    </div>
+    <div class="ad-page" data-page="players" hidden>
+    <section class="bonus-admin-card" id="ppCard">
+      <div class="bonus-admin-section-head"><h2>Players</h2><button id="ppReload" class="secondary-btn" type="button">Refresh</button></div>
+      <p class="ad-lead">Find a player to see their Secret Wallet, bonus claims and inquiries. Click a row to open it.</p>
+      <details class="ad-how"><summary>How it works</summary><p class="bonus-admin-help">Only LiveChat admins and Leaders can open this section. Use the LiveChat sign-in at the top of this page.</p></details>
+      <p id="ppStatus" class="bonus-admin-status" role="status"></p>
+      <div id="ppBody" hidden>
+        <div id="ppCatchUp"></div>
+      <div class="ad-tabs" role="tablist"><button type="button" role="tab" id="adPlayers_tab" aria-controls="adPlayers" aria-selected="true">Player list</button><button type="button" role="tab" id="adHealth_tab" aria-controls="adHealth" aria-selected="false">Data check</button><button type="button" role="tab" id="adPpLog_tab" aria-controls="adPpLog" aria-selected="false">Change log</button></div>
+      <div id="adPlayers" role="tabpanel" aria-labelledby="adPlayers_tab">
+        <p id="ppOff" class="bonus-admin-help" hidden>Not live yet: the go-live script (GO-LIVE-GUIDE.md) turns it on.</p>
+        <div id="ppPlayers" hidden>
+          <form id="ppFilters" class="pp-filters">
+            <label>Search<input id="ppSearch" class="input" type="search" maxlength="100" placeholder="Username or name" autocomplete="off"></label>
+            <label>Provider<select id="ppGroup" class="input"><option value="">All</option><option>TC</option><option>ZYRA</option></select></label>
+            <label>Brand<select id="ppBrand" class="input" data-empty="All"></select></label>
+            <label>Tier<select id="ppTier" class="input" data-empty="All"></select></label>
+            <label>Inquiry<select id="ppInquiry" class="input" data-empty="All"></select></label>
+            <details class="ad-more"><summary>More filters</summary><div class="ad-more-grid">
+            <label>VIP Status<select id="ppVip" class="input" data-empty="All"></select></label>
+            <label>Former VVIP<select id="ppFormer" class="input" data-empty="All"></select></label>
+            <label>Last inquiry from<input id="ppLastFrom" class="input" type="date"></label>
+            <label>Last inquiry to<input id="ppLastTo" class="input" type="date"></label>
+            </div></details>
+          </form>
+          <div class="pp-synced"><span id="ppSynced" role="status"></span><button id="ppSync" class="secondary-btn" type="button">Refresh table</button></div>
+          <div id="ppRows" class="pg-history"></div>
+          <div id="ppPages" class="pp-pages"></div>
         </div>
-        <iframe id="pgTestFrame" title="Test preview of the widget"></iframe>
+      </div>
+      <div id="adHealth" role="tabpanel" aria-labelledby="adHealth_tab" hidden>
+        <div id="ppTables"></div>
+        <h3>Problems</h3>
+        <p class="bonus-admin-help">Changes waiting for more than 10 minutes, changes that failed 5 times (tried again every hour), players with two rows, totals that would go past their limit, and inquiries that need a look.</p>
+        <div id="ppProblems" class="pg-history"></div>
+      </div>
+      <div id="adPpLog" role="tabpanel" aria-labelledby="adPpLog_tab" hidden>
+        <div id="ppLog" class="pg-history"></div>
+      </div>
       </div>
     </section>
-
+    </div>
+    <div class="ad-page" data-page="report" hidden>
+    <section class="bonus-admin-card" id="irCard">
+      <div class="bonus-admin-section-head"><h2>Inquiry report</h2><button id="irReload" class="secondary-btn" type="button">Refresh</button></div>
+      <p class="ad-lead">See how many inquiries came in, by day, brand, inquiry or player. Click a row to see the inquiries behind it.</p>
+      <details class="ad-how"><summary>How it works</summary><p class="bonus-admin-help">Only LiveChat admins and Leaders can open this section. All numbers come from the app's own database. Times are Malaysia time.</p></details>
+      <form id="irFilters" class="pp-filters ir-filters">
+        <label>From<input id="irFrom" class="input" type="date"></label>
+        <label>To<input id="irTo" class="input" type="date"></label>
+        <label>Provider<select id="irGroup" class="input"><option value="">All</option><option>TC</option><option>ZYRA</option></select></label>
+        <label>Brand<select id="irBrand" class="input" data-empty="All"><option value="">All</option></select></label>
+        <label>Tier (today)<select id="irTier" class="input" data-empty="All"><option value="">All</option></select></label>
+        <label>Inquiry<select id="irInquiry" class="input" data-empty="All"><option value="">All</option></select></label>
+        <label>Username<input id="irUsername" class="input" type="search" maxlength="100" autocomplete="off"></label>
+        <label>Show by<select id="irBy1" class="input"></select></label>
+        <label>Then by<select id="irBy2" class="input"></select></label>
+      </form>
+      <p id="irStatus" class="bonus-admin-status" role="status"></p>
+      <div id="irBody" hidden>
+        <div id="irTiles" class="pp-wallet"></div>
+        <p id="irNote" class="bonus-admin-help" hidden></p>
+        <div id="irChart" class="ir-chart"></div>
+        <div class="pp-synced"><span id="irShown"></span><button id="irDownload" class="secondary-btn" type="button">Download Excel</button></div>
+        <div id="irRows" class="pg-history"></div>
+      </div>
+    </section>
+    </div>
+    <div class="ad-page" data-page="pg" hidden>
+    <p class="ad-need">Sign in with LiveChat at the top of this page to open it.</p>
     <section class="bonus-admin-card pg-signed-in" id="pgCard" hidden>
-      <div class="bonus-admin-section-head"><h2>PG Maintenance</h2><button id="pgReload" class="secondary-btn" type="button">Refresh</button></div>
-      <p class="bonus-admin-help">Turn this ON only for a major maintenance, when all payment gateways are down. Times are Malaysia time (GMT+8). Every agent sees a change within about 2 minutes.</p>
+      <div class="bonus-admin-section-head"><h2>PG maintenance</h2><button id="pgReload" class="secondary-btn" type="button">Refresh</button></div>
+      <p class="ad-lead">Tell every agent that the payment gateways are down. They see a red banner within about 2 minutes.</p>
+      <details class="ad-how"><summary>How it works</summary><p class="bonus-admin-help">Turn this ON only for a major maintenance, when all payment gateways are down. Times are Malaysia time (GMT+8). Every agent sees a change within about 2 minutes.</p></details>
+      <div class="ad-tabs" role="tablist"><button type="button" role="tab" id="adPgNow_tab" aria-controls="adPgNow" aria-selected="true">Turn ON or OFF</button><button type="button" role="tab" id="adPgLog_tab" aria-controls="adPgLog" aria-selected="false">Who changed it</button><button type="button" role="tab" id="adPgPast_tab" aria-controls="adPgPast" aria-selected="false">Past maintenance</button></div>
+      <div id="adPgNow" role="tabpanel" aria-labelledby="adPgNow_tab">
       <div id="pgActive"></div>
       <h3 id="pgFormTitle">Turn ON PG maintenance</h3>
       <form id="pgForm" class="bonus-config-grid" autocomplete="off">
@@ -63,118 +157,56 @@
       <p id="pgTracking" class="bonus-admin-status" role="status"></p>
       <div id="pgFill" class="pg-confirm" hidden><span id="pgFillText"></span><button id="pgFillRun" class="secondary-btn" type="button">Fill in agent names</button></div>
       <p id="pgFillStatus" class="bonus-admin-status" role="status"></p>
-      <h3>Toggle log</h3>
+      </div>
+      <div id="adPgLog" role="tabpanel" aria-labelledby="adPgLog_tab" hidden>
       <p class="bonus-admin-help">Every ON, OFF and edit of the last 90 days, newest first.</p>
       <div id="pgLog" class="pg-history"></div>
       <button id="pgLogMore" class="secondary-btn" type="button" hidden>Show older</button>
-      <h3>History</h3>
+      </div>
+      <div id="adPgPast" role="tabpanel" aria-labelledby="adPgPast_tab" hidden>
       <div class="tc-form">
         <label>First day<input id="pgFrom" class="input" type="date" /></label>
         <label>Last day (included)<input id="pgTo" class="input" type="date" /></label>
         <button id="pgHistoryRun" class="secondary-btn" type="button">Show history</button>
       </div>
       <div id="pgHistory" class="pg-history"></div>
+      </div>
     </section>
-
-    <section class="bonus-admin-card" id="ppCard">
-      <div class="bonus-admin-section-head"><h2>Player Profile</h2><button id="ppReload" class="secondary-btn" type="button">Refresh</button></div>
-      <p class="bonus-admin-help">Only LiveChat admins and Leaders can open this section. Use the LiveChat sign-in at the top of this page.</p>
-      <p id="ppStatus" class="bonus-admin-status" role="status"></p>
-      <div id="ppBody" hidden>
-        <div id="ppCatchUp"></div>
-        <h3>Players</h3>
-        <p id="ppOff" class="bonus-admin-help" hidden>Not live yet: the go-live script (GO-LIVE-GUIDE.md) turns it on.</p>
-        <div id="ppPlayers" hidden>
-          <form id="ppFilters" class="pp-filters">
-            <label>Search<input id="ppSearch" class="input" type="search" maxlength="100" placeholder="Username or name" autocomplete="off"></label>
-            <label>Table<select id="ppGroup" class="input"><option value="">All</option><option>TC</option><option>ZYRA</option></select></label>
-            <label>Brand<select id="ppBrand" class="input" data-empty="All"></select></label>
-            <label>Tier<select id="ppTier" class="input" data-empty="All"></select></label>
-            <label>VIP Status<select id="ppVip" class="input" data-empty="All"></select></label>
-            <label>Former VVIP<select id="ppFormer" class="input" data-empty="All"></select></label>
-            <label>Inquiry<select id="ppInquiry" class="input" data-empty="All"></select></label>
-            <label>Last inquiry from<input id="ppLastFrom" class="input" type="date"></label>
-            <label>Last inquiry to<input id="ppLastTo" class="input" type="date"></label>
-          </form>
-          <div class="pp-synced"><span id="ppSynced" role="status"></span><button id="ppSync" class="secondary-btn" type="button">Refresh table</button></div>
-          <div id="ppRows" class="pg-history"></div>
-          <div id="ppPages" class="pp-pages"></div>
+    </div>
+    <div class="ad-page" data-page="missed" hidden>
+    <section class="bonus-admin-card" id="missedChatCard">
+      <div class="bonus-admin-section-head"><h2>Missed chats</h2></div>
+      <p class="ad-lead">Count the chats an agent did not reply to in time.</p>
+      <details class="ad-how"><summary>How it works</summary><p class="bonus-admin-help">Finds missed chats (VR-MC-01) in LiveChat's archive: the customer was still waiting when the chat closed 5 or more displayed minutes later, or LiveChat gave the chat to somebody else because the agent had not replied for 1 minute. Only agents whose name starts with “R.” are counted. A slow first reply is not counted (paused). Chats that are not clear are listed under “To check” and are not in the count. Nothing is saved or changed.</p></details>
+      <div class="tc-form">
+        <label>First day<input id="mcFrom" class="input" type="date" /></label>
+        <label>Last day (included, at most 31 days)<input id="mcTo" class="input" type="date" /></label>
+        <div class="tc-licenses">
+          <label class="bonus-checkbox"><input id="mc_lc1" type="checkbox" checked /> License 1</label>
+          <label class="bonus-checkbox"><input id="mc_lc2" type="checkbox" checked /> License 2</label>
         </div>
-        <h3>Status</h3>
-        <div id="ppTables"></div>
-        <h3>Problems</h3>
-        <p class="bonus-admin-help">Changes waiting for more than 10 minutes, changes that failed 5 times (tried again every hour), players with two rows, totals that would go past their limit, and inquiries that need a look.</p>
-        <div id="ppProblems" class="pg-history"></div>
-        <h3>Log</h3>
-        <div id="ppLog" class="pg-history"></div>
       </div>
-    </section>
-
-    <section class="bonus-admin-card" id="irCard">
-      <div class="bonus-admin-section-head"><h2>Inquiry report</h2><button id="irReload" class="secondary-btn" type="button">Refresh</button></div>
-      <p class="bonus-admin-help">Only LiveChat admins and Leaders can open this section. All numbers come from the app's own database. Times are Malaysia time.</p>
-      <form id="irFilters" class="pp-filters ir-filters">
-        <label>From<input id="irFrom" class="input" type="date"></label>
-        <label>To<input id="irTo" class="input" type="date"></label>
-        <label>Table<select id="irGroup" class="input"><option value="">All</option><option>TC</option><option>ZYRA</option></select></label>
-        <label>Brand<select id="irBrand" class="input" data-empty="All"><option value="">All</option></select></label>
-        <label>Tier (today)<select id="irTier" class="input" data-empty="All"><option value="">All</option></select></label>
-        <label>Inquiry<select id="irInquiry" class="input" data-empty="All"><option value="">All</option></select></label>
-        <label>Username<input id="irUsername" class="input" type="search" maxlength="100" autocomplete="off"></label>
-        <label>Group by<select id="irBy1" class="input"></select></label>
-        <label>Then by<select id="irBy2" class="input"></select></label>
-      </form>
-      <p id="irStatus" class="bonus-admin-status" role="status"></p>
-      <div id="irBody" hidden>
-        <div id="irTiles" class="pp-wallet"></div>
-        <p id="irNote" class="bonus-admin-help" hidden></p>
-        <div id="irChart" class="ir-chart"></div>
-        <div class="pp-synced"><span id="irShown"></span><button id="irDownload" class="secondary-btn" type="button">Download Excel</button></div>
-        <div id="irRows" class="pg-history"></div>
+      <div class="toggle-row mc-maint">
+        <div><strong id="mcMaintLabel">Leave out maintenance chats</strong><p class="bonus-admin-help">On: chats about a deposit or withdrawal problem during the maintenance days are not counted. Off: every chat is judged as normal.</p></div>
+        <label class="switch"><input id="mcMaintOn" type="checkbox" aria-labelledby="mcMaintLabel" checked /><span class="slider"></span></label>
       </div>
+      <div id="mcMaintDates" class="tc-form mc-maint-dates">
+        <label>Maintenance from<input id="mcMaintFrom" class="input" type="date" value="2026-12-19" /></label>
+        <label>Maintenance until<input id="mcMaintTo" class="input" type="date" data-empty="Still on" /></label>
+      </div>
+      <div class="tc-actions">
+        <button id="mcRun" class="submit-btn" type="button">Count missed chats</button>
+        <button id="mcStop" class="secondary-btn" type="button" disabled>Stop</button>
+      </div>
+      <p id="mcStatus" class="bonus-admin-status">Dates are Kuala Lumpur time, by when the chat started. One day takes about 2 minutes, a whole month about an hour; leave this page open. LiveChat's request limit is shared with every agent, so count long periods at a quiet time.</p>
+      <div id="mcResults"></div>
     </section>
-
-    <section class="bonus-admin-card">
-      <div class="bonus-admin-section-head"><h2>Bonus configurations</h2><button id="loadConfigs" class="secondary-btn" type="button">Refresh</button></div>
-      <p id="adminStatus" class="bonus-admin-status">Loading configurations…</p>
-    </section>
-
-    <section id="configSection" class="bonus-admin-card hidden">
-      <div class="bonus-admin-section-head"><h2 id="formTitle">Add regular bonus</h2><button id="clearForm" class="secondary-btn" type="button">New</button></div>
-      <p class="bonus-admin-help">This form supports regular lookup-and-claim bonuses. Workflows requiring extra questions, activation, source-table writes, or other custom actions still need code.</p>
-      <form id="bonusForm" class="bonus-config-grid">
-        <input id="recordId" type="hidden" />
-        <label>Key<input id="key" class="input" required placeholder="weekend-reload" /><small>Unique internal name; cannot change after agents use it.</small></label>
-        <label>Display label<input id="label" class="input" required placeholder="Weekend Reload" /></label>
-        <label>Inquiry tag<input id="inquiry" class="input" required placeholder="Weekend Reload" /><small>Must match an Inquiry option in Customer Approaching.</small></label>
-        <label>Source table ID<input id="sourceTableId" class="input mono" required placeholder="tblxxxxxxxxxxxx" /></label>
-        <label>Source base app token<input id="sourceBaseToken" class="input mono" placeholder="Leave blank for the main base" /></label>
-        <label>Username field<input id="usernameField" class="input" value="Username/UID" required /></label>
-        <label>Brand field<input id="brandField" class="input" value="Brand" required /></label>
-        <label>Time field<input id="dateField" class="input" value="Time of Inspection" required /></label>
-        <label>Display/status field<input id="displayField" class="input" value="Status" required /></label>
-        <label>Eligibility rule<select id="rule" class="input settings-select">
-          <option value="any_text">Any text except terminal statuses</option>
-          <option value="starts_with">Starts with</option>
-          <option value="contains">Contains</option>
-          <option value="equals">Equals</option>
-        </select></label>
-        <label id="ruleValueLabel" class="hidden">Rule value<input id="ruleValue" class="input" placeholder="Pass" /></label>
-        <label>Record selection<select id="selection" class="input settings-select"><option value="oldest">Oldest eligible</option></select></label>
-        <label class="bonus-checkbox"><input id="amountEligible" type="checkbox" /> Extract RM amount when claimed</label>
-        <label class="bonus-checkbox"><input id="active" type="checkbox" checked /> Active</label>
-        <button class="submit-btn bonus-save" type="submit">Save bonus</button>
-      </form>
-    </section>
-
-    <section id="listSection" class="bonus-admin-card hidden">
-      <h2>Configured bonuses</h2>
-      <div id="configList" class="bonus-config-list"></div>
-    </section>
-
+    </div>
+    <div class="ad-page" data-page="transfers" hidden>
     <section class="bonus-admin-card" id="transferCountCard">
-      <div class="bonus-admin-section-head"><h2>Chat transfer count</h2></div>
-      <p class="bonus-admin-help">Counts chats moved from a tracked group to a different group, read from LiveChat's archive. Each license is counted on its own. Nothing is saved or changed in LiveChat or Lark.</p>
+      <div class="bonus-admin-section-head"><h2>Transferred chats</h2></div>
+      <p class="ad-lead">Count the chats that were moved to another group.</p>
+      <details class="ad-how"><summary>How it works</summary><p class="bonus-admin-help">Counts chats moved from a tracked group to a different group, read from LiveChat's archive. Each license is counted on its own. Nothing is saved or changed in LiveChat or Lark.</p></details>
       <div class="tc-form">
         <label>First day<input id="tcFrom" class="input" type="date" value="2026-10-01" /></label>
         <label>Last day (included)<input id="tcTo" class="input" type="date" value="2026-10-31" /></label>
@@ -200,10 +232,12 @@
         <pre id="tcProbeOut" class="tc-probe"></pre>
       </details>
     </section>
-
+    </div>
+    <div class="ad-page" data-page="excluded" hidden>
     <section class="bonus-admin-card" id="exclusionCountCard">
-      <div class="bonus-admin-section-head"><h2>Non-VVIP / No ID chat count</h2></div>
-      <p class="bonus-admin-help">Counts chats that were deliberately not stored in Customer Approaching: a lookup confirmed the player is Non-VVIP, or the customer gave no ID (Unknown player). Records exist from 12 December 2026 and are kept for 45 days. A chat where P&amp;L could not be read (VIP Status = Unknown) keeps its row and is not counted here. Nothing is saved or changed.</p>
+      <div class="bonus-admin-section-head"><h2>Non-VVIP and No ID chats</h2></div>
+      <p class="ad-lead">Count the chats that were not saved because the player is Non-VVIP or gave no ID.</p>
+      <details class="ad-how"><summary>How it works</summary><p class="bonus-admin-help">Counts chats that were deliberately not stored in Customer Approaching: a lookup confirmed the player is Non-VVIP, or the customer gave no ID (Unknown player). Records exist from 12 December 2026 and are kept for 45 days. A chat where P&amp;L could not be read (VIP Status = Unknown) keeps its row and is not counted here. Nothing is saved or changed.</p></details>
       <div class="tc-form">
         <label>First day<input id="exFrom" class="input" type="date" /></label>
         <label>Last day (included)<input id="exTo" class="input" type="date" /></label>
@@ -218,37 +252,12 @@
       <p id="exStatus" class="bonus-admin-status">Dates are Kuala Lumpur time. A chat is counted on the day it was first excluded.</p>
       <div id="exResults"></div>
     </section>
-
-    <section class="bonus-admin-card" id="missedChatCard">
-      <div class="bonus-admin-section-head"><h2>Missed chat count</h2></div>
-      <p class="bonus-admin-help">Finds missed chats (VR-MC-01) in LiveChat's archive: the customer was still waiting when the chat closed 5 or more displayed minutes later, or LiveChat gave the chat to somebody else because the agent had not replied for 1 minute. Only agents whose name starts with “R.” are counted. A slow first reply is not counted (paused). Chats that are not clear are listed under “To check” and are not in the count. Nothing is saved or changed.</p>
-      <div class="tc-form">
-        <label>First day<input id="mcFrom" class="input" type="date" /></label>
-        <label>Last day (included, at most 31 days)<input id="mcTo" class="input" type="date" /></label>
-        <div class="tc-licenses">
-          <label class="bonus-checkbox"><input id="mc_lc1" type="checkbox" checked /> License 1</label>
-          <label class="bonus-checkbox"><input id="mc_lc2" type="checkbox" checked /> License 2</label>
-        </div>
-      </div>
-      <div class="toggle-row mc-maint">
-        <div><strong id="mcMaintLabel">Leave out maintenance chats</strong><p class="bonus-admin-help">On: chats about a deposit or withdrawal problem during the maintenance days are not counted. Off: every chat is judged as normal.</p></div>
-        <label class="switch"><input id="mcMaintOn" type="checkbox" aria-labelledby="mcMaintLabel" checked /><span class="slider"></span></label>
-      </div>
-      <div id="mcMaintDates" class="tc-form mc-maint-dates">
-        <label>Maintenance from<input id="mcMaintFrom" class="input" type="date" value="2026-12-19" /></label>
-        <label>Maintenance until<input id="mcMaintTo" class="input" type="date" data-empty="Still on" /></label>
-      </div>
-      <div class="tc-actions">
-        <button id="mcRun" class="submit-btn" type="button">Count missed chats</button>
-        <button id="mcStop" class="secondary-btn" type="button" disabled>Stop</button>
-      </div>
-      <p id="mcStatus" class="bonus-admin-status">Dates are Kuala Lumpur time, by when the chat started. One day takes about 2 minutes, a whole month about an hour; leave this page open. LiveChat's request limit is shared with every agent, so count long periods at a quiet time.</p>
-      <div id="mcResults"></div>
-    </section>
-
+    </div>
+    <div class="ad-page" data-page="transcripts" hidden>
     <section class="bonus-admin-card" id="transcriptCard">
-      <div class="bonus-admin-section-head"><h2>Chat transcript download</h2></div>
-      <p class="bonus-admin-help">Reads every conversation that started in the chosen days from LiveChat's archive and saves them as one file, one row per message (chat, time, who wrote it, text). At most 92 days at a time. Nothing is saved or changed in LiveChat or Lark.</p>
+      <div class="bonus-admin-section-head"><h2>Chat transcripts</h2></div>
+      <p class="ad-lead">Download every chat of the days you choose, as Excel or CSV.</p>
+      <details class="ad-how"><summary>How it works</summary><p class="bonus-admin-help">Reads every conversation that started in the chosen days from LiveChat's archive and saves them as one file, one row per message (chat, time, who wrote it, text). At most 92 days at a time. Nothing is saved or changed in LiveChat or Lark.</p></details>
       <div class="tc-form">
         <label>First day<input id="trFrom" class="input" type="date" /></label>
         <label>Last day (included)<input id="trTo" class="input" type="date" /></label>
@@ -268,24 +277,111 @@
         <button id="trSaveCsv" class="secondary-btn" type="button">Save CSV</button>
       </div>
     </section>
-
+    </div>
+    <div class="ad-page" data-page="bonuses" hidden>
+      <div class="ad-top"><h2>All bonuses</h2>
+        <div class="ad-filter" id="bnFilter" role="group" aria-label="Show"><button type="button" data-kind="" aria-pressed="true">All</button><button type="button" data-kind="reload" aria-pressed="false">Needs a deposit</button><button type="button" data-kind="free" aria-pressed="false">Free</button></div></div>
+      <p class="ad-lead">Each card looks the way agents see it. The amounts are examples. An agent only sees a card when the player has that bonus.</p>
+      <p id="bnStatus" class="bonus-admin-status" role="status">Loading the cards…</p>
+      <div class="ad-shelf ca-bonus-section" id="bnShelf"></div>
+    <section class="bonus-admin-card">
+      <div class="bonus-admin-section-head"><h2>Added on this page</h2><button id="loadConfigs" class="secondary-btn" type="button">Refresh</button></div>
+      <p class="ad-lead">Bonuses that need no code. Edit one, switch it off, or add a new one below.</p>
+      <p id="adminStatus" class="bonus-admin-status">Loading configurations…</p>
+    </section>
+    <section id="listSection" class="bonus-admin-card hidden">
+      <h2>Your bonuses</h2>
+      <div id="configList" class="bonus-config-list"></div>
+    </section>
+    <section id="configSection" class="bonus-admin-card hidden">
+      <div class="bonus-admin-section-head"><h2 id="formTitle">Add regular bonus</h2><button id="clearForm" class="secondary-btn" type="button">New</button></div>
+      <p class="bonus-admin-help">This form supports regular lookup-and-claim bonuses. Workflows requiring extra questions, activation, source-table writes, or other custom actions still need code.</p>
+      <form id="bonusForm" class="bonus-config-grid">
+        <input id="recordId" type="hidden" />
+        <h3 class="ad-group">What agents see</h3>
+        <label>Key<input id="key" class="input" required placeholder="weekend-reload" /><small>Unique internal name; cannot change after agents use it.</small></label>
+        <label>Display label<input id="label" class="input" required placeholder="Weekend Reload" /></label>
+        <label>Inquiry tag<input id="inquiry" class="input" required placeholder="Weekend Reload" /><small>Must match an Inquiry option in Customer Approaching.</small></label>
+        <h3 class="ad-group">Where the bonus list is in Lark</h3>
+        <label>Source table ID<input id="sourceTableId" class="input mono" required placeholder="tblxxxxxxxxxxxx" /></label>
+        <label>Source base app token<input id="sourceBaseToken" class="input mono" placeholder="Leave blank for the main base" /></label>
+        <label>Username field<input id="usernameField" class="input" value="Username/UID" required /></label>
+        <label>Brand field<input id="brandField" class="input" value="Brand" required /></label>
+        <label>Time field<input id="dateField" class="input" value="Time of Inspection" required /></label>
+        <label>Display/status field<input id="displayField" class="input" value="Status" required /></label>
+        <h3 class="ad-group">Who can claim</h3>
+        <label>Eligibility rule<select id="rule" class="input settings-select">
+          <option value="any_text">Any text except terminal statuses</option>
+          <option value="starts_with">Starts with</option>
+          <option value="contains">Contains</option>
+          <option value="equals">Equals</option>
+        </select></label>
+        <label id="ruleValueLabel" class="hidden">Rule value<input id="ruleValue" class="input" placeholder="Pass" /></label>
+        <label>Record selection<select id="selection" class="input settings-select"><option value="oldest">Oldest eligible</option></select></label>
+        <label class="bonus-checkbox"><input id="amountEligible" type="checkbox" /> Extract RM amount when claimed</label>
+        <label class="bonus-checkbox"><input id="active" type="checkbox" checked /> Active</label>
+        <button class="submit-btn bonus-save" type="submit">Save bonus</button>
+      </form>
+    </section>
+    </div>
+    <div class="ad-page" data-page="demo" hidden>
+      <div class="ad-demo">
+        <div class="ad-demo-side">
+          <h2>Demo for agents</h2>
+          <p class="ad-lead">This is the real widget with an example player. Click anything: nothing is saved or sent.</p>
+          <h3>Go to</h3>
+          <div class="ad-jump" id="dmJump"></div>
+          <h3>Show the example as</h3>
+          <div class="ad-states" id="dmStates"></div>
+          <div class="ad-demo-acts"><button type="button" class="submit-btn" id="dmReset">Start again</button><button type="button" class="secondary-btn" id="dmTheme">Widget in light mode</button><button type="button" class="secondary-btn" id="dmBig">Bigger for a shared screen</button></div>
+        </div>
+        <div class="ad-demo-stage" id="dmStage"><iframe id="dmFrame" title="Customer Approaching widget, demo" sandbox="allow-scripts allow-forms allow-modals"></iframe></div>
+      </div>
+    </div>
+    <div class="ad-page" data-page="groups" hidden>
     <section class="bonus-admin-card">
       <div class="bonus-admin-section-head"><h2>LiveChat groups</h2><button id="loadGroups" class="secondary-btn" type="button">Load groups</button></div>
-      <p class="bonus-admin-help">Every group (not only Priority Support) in each LiveChat license. Sign in with LiveChat for each license you want to see.</p>
+      <p class="ad-lead">Every group in each LiveChat license, with its ID.</p>
+      <details class="ad-how"><summary>How it works</summary><p class="bonus-admin-help">Every group (not only Priority Support) in each LiveChat license. Sign in with LiveChat for each license you want to see.</p></details>
       <div id="groupLogins" class="bonus-group-logins"></div>
       <p id="groupStatus" class="bonus-admin-status"></p>
       <div id="groupList"></div>
     </section>
-
+    </div>
+    <div class="ad-page" data-page="test" hidden>
+    <p class="ad-need">Sign in with LiveChat at the top of this page to open it.</p>
+    <section class="bonus-admin-card pg-signed-in" id="pgTestCard" hidden>
+      <div class="bonus-admin-section-head"><h2>Banner and ticket test</h2><button id="pgTestReset" class="secondary-btn" type="button">Reset test</button></div>
+      <p class="bonus-admin-help"><strong>TEST MODE, nothing is saved or sent.</strong> The preview uses the same banner, glow and ticket popup agents will get, with fake players only. Agents never see anything from here.</p>
+      <div class="pg-test-layout">
+        <div class="pg-test-controls">
+          <label>Player<select id="ptPlayer" class="input settings-select"><option value="v">TESTPLAYER01, Tier V</option><option value="3">TESTPLAYER02, Tier 3</option><option value="unknown">TESTPLAYER03, tier unknown</option></select></label>
+          <label>Inquiry<select id="ptInquiry" class="input settings-select"><option value="">None picked</option><option value="PG Maintenance">PG Maintenance</option><option value="Feedback">Feedback</option></select></label>
+          <label>Fake banner<select id="ptBanner" class="input settings-select"><option value="0">OFF</option><option value="1">ON</option></select></label>
+          <label>Theme<select id="ptTheme" class="input settings-select"><option value="dark">Dark</option><option value="light">Light</option></select></label>
+          <label class="bonus-checkbox"><input id="ptNote" type="checkbox" /> With a note</label>
+          <label class="bonus-checkbox"><input id="ptLate" type="checkbox" /> Expected end passed</label>
+          <label class="bonus-checkbox"><input id="ptError" type="checkbox" /> Status cannot be loaded</label>
+          <label class="bonus-checkbox"><input id="ptNoChat" type="checkbox" /> No chat open</label>
+          <label class="bonus-checkbox"><input id="ptNoStatus" type="checkbox" /> Default status missing</label>
+          <label class="bonus-checkbox"><input id="ptNoLevel" type="checkbox" /> VVIP option missing</label>
+          <label class="bonus-checkbox"><input id="ptNoDepartment" type="checkbox" /> Department option missing</label>
+        </div>
+        <iframe id="pgTestFrame" title="Test preview of the widget"></iframe>
+      </div>
+    </section>
+    </div>
+    <div class="ad-page" data-page="lark" hidden>
     <section class="bonus-admin-card">
-      <h2>One-time Lark setup</h2>
+      <h2>Lark setup guide</h2>
       <p class="bonus-admin-help">Create a table named <strong>Bonus Config</strong> in the main base, add the fields below, then set its table ID as <code>LARK_TABLE_BONUS_CONFIG</code> in Cloudflare.</p>
       <pre>Key, Label, Source Table ID, Source Base Token,
 Username Field, Brand Field, Date Field, Display Field,
 Eligibility Rule, Rule Value, Selection, Inquiry  → Text fields
 Active, Amount Eligible                           → Checkbox fields</pre>
     </section>
-
+    </div>
+    </div>
   </main>
   <script src="admin-controls.js?v=20261224-1"></script>
   <script src="bonus-admin.js"></script>
@@ -297,6 +393,7 @@ Active, Amount Eligible                           → Checkbox fields</pre>
   <script src="pg-admin.js?v=20261227-10"></script>
   <script src="profile-admin.js?v=20261231-1"></script>
   <script src="inquiry-admin.js?v=20261230-1"></script>
-
+  <script src="admin-nav.js?v=20270101-3"></script>
+  <script src="admin-bonuses.js?v=20270101-3"></script>
 </body>
 </html>
