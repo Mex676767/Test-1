@@ -18,6 +18,7 @@
 //   link:<BRAND|username> -> { tg, lc: { url, at, saved } }; linkq:<...> -> a link that waits for the next batch
 import { centsIn, COUNTERS, FILLED_AT, PF, pickRow, playerOf, toRm } from "../../functions/_lib/player-profile.js";
 import { toDisplay } from "../../functions/_lib/lark.js";
+import { linkUrl, parseChatLink } from "../../functions/_lib/ca-row.js";
 import { COUNTED_UNTIL, FIRST_NEW, InquiryBook } from "./inquiries.js";
 import { inquiryDetail, inquiryOptions, inquiryReport } from "./inquiry-report.js";
 import { DailyCheck } from "./daily-check.js";
@@ -52,10 +53,13 @@ const SCHEMA = [
     words TEXT NOT NULL, tier TEXT NOT NULL, vip TEXT NOT NULL, former TEXT NOT NULL, current INTEGER, total INTEGER, balance INTEGER, claims INTEGER,
     created_at INTEGER NOT NULL, gone_at INTEGER NOT NULL, fields TEXT NOT NULL)`,
   "CREATE INDEX IF NOT EXISTS rows_player ON rows (player)",
+  // Chat ID -> row, from the two links in the profile: whose chat is this? (lastUser)
+  "CREATE TABLE IF NOT EXISTS chats (chat TEXT NOT NULL, record_id TEXT NOT NULL, PRIMARY KEY (chat, record_id)) WITHOUT ROWID",
   // Whose case a claim was made on, kept for good: the rows of Customer Approaching may be deleted one day (bonus-dates.js).
   "CREATE TABLE IF NOT EXISTS case_players (case_id TEXT PRIMARY KEY, player TEXT NOT NULL) WITHOUT ROWID",
 ];
 const text = (value) => toDisplay(value).trim();
+const chatsOf = (fields) => [...new Set([PF.lcLink, PF.tgLink].map((name) => parseChatLink(linkUrl(fields[name])).chatId).filter(Boolean))];
 const amount = (value) => { try { return centsIn(value); } catch (_) { return null; } };
 // The same content is always the same text, so an unchanged row is not written again.
 const inOrder = (value) => (Array.isArray(value) ? value.map(inOrder) : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, inOrder(value[key])])) : value);
@@ -193,6 +197,9 @@ export class ProfileHub {
   saveEntry(entry, known) {
     if (known && known.fields === entry.fields && known.gone_at === 0 && known.player === entry.player && known.created_at === entry.created_at) return;
     this.sql.exec(`INSERT OR REPLACE INTO rows (${COLUMNS.join(", ")}) VALUES (${COLUMNS.map(() => "?").join(", ")})`, ...COLUMNS.map((column) => entry[column]));
+    const before = known ? chatsOf(JSON.parse(known.fields)) : [], chats = chatsOf(JSON.parse(entry.fields));
+    for (const chat of before) if (!chats.includes(chat)) this.sql.exec("DELETE FROM chats WHERE chat = ? AND record_id = ?", chat, entry.record_id);
+    for (const chat of chats) if (!before.includes(chat)) this.sql.exec("INSERT OR IGNORE INTO chats (chat, record_id) VALUES (?, ?)", chat, entry.record_id);
   }
   // What the app wrote or read: `fields` may be a part of the row. A lookup's reading never goes over what the app just wrote.
   keepRow(player, row, { lookup = false } = {}) {
@@ -208,13 +215,15 @@ export class ProfileHub {
   }
   knowCases(player, ids) { for (const id of ids) this.sql.exec("INSERT INTO case_players (case_id, player) VALUES (?, ?) ON CONFLICT (case_id) DO UPDATE SET player = excluded.player WHERE player <> excluded.player", id, player.key); }
   // Whose chat is this? From the links the app keeps in the profile (functions/lark-last-username.js).
-  lastUser({ chatId, brand }) {
-    const code = text(brand).toUpperCase();
-    for (const row of this.all("SELECT brand, username, fields FROM rows WHERE gone_at = 0 AND instr(fields, ?) > 0", chatId)) {
-      const fields = JSON.parse(row.fields);
-      if ((!code || row.brand === code) && [PF.lcLink, PF.tgLink].some((name) => JSON.stringify(fields[name] ?? "").includes(chatId))) return { username: row.username, brand: row.brand };
+  async lastUser({ chatId, brand }) {
+    // Once: the rows that were kept before this table was there. Going through all rows for each chat would read millions a day.
+    if (!(await this.storage.get("chatsReady"))) {
+      for (const { record_id: id, fields } of this.all("SELECT record_id, fields FROM rows WHERE gone_at = 0")) for (const chat of chatsOf(JSON.parse(fields))) this.sql.exec("INSERT OR IGNORE INTO chats (chat, record_id) VALUES (?, ?)", chat, id);
+      await this.storage.put("chatsReady", this.now());
     }
-    return {};
+    const code = text(brand).toUpperCase(), found = this.all("SELECT r.brand, r.username FROM chats c JOIN rows r ON r.record_id = c.record_id WHERE c.chat = ? AND r.gone_at = 0 ORDER BY r.record_id", String(chatId || ""));
+    const row = found.find((one) => !code || one.brand === code);
+    return row ? { username: row.username, brand: row.brand } : {};
   }
   // ---- the clean-up of Customer Approaching (cleanup-server/) ----
   cleanupFacts(cases) { return cleanupFacts(this, cases); }

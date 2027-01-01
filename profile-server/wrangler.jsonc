@@ -32,7 +32,9 @@
 		"DAILY_CHECK": "on",
 		// The Customer Approaching tables it reads: the one in use first, then the older ones, with a comma between them.
 		"DAILY_CHECK_REPLACED": "reczz28m6RIYox6i=reczz28rlThUhuvY", // Customer Approaching rows that were replaced by another row, with the owner's OK: "old id=new id, old id=new id"
-		"DAILY_CHECK_TABLES": "tblrvDBbsHjdJ5QX"
+		"DAILY_CHECK_TABLES": "tblrvDBbsHjdJ5QX",
+		// Customer Approaching, the one table the clean-up Worker may delete from (src/lark-cases.js). It decides nothing by itself.
+		"CLEANUP_TABLE": "tblrvDBbsHjdJ5QX"
 	},
 	"observability": { "enabled": true }
 }

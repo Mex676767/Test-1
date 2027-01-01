@@ -167,6 +167,22 @@ test("a row that is edited between the copy and the delete stays", async (t) => 
   assert.deepEqual(w.rowsLeft(), [edited, w.newest]); assert.equal(await reason(w, edited), "edited"); assert.equal(w.copyOf(edited).gone, 0); assert.ok(w.copyOf(fine).gone);
 });
 
+test("a row that is edited, or deleted by a person, while it is proven right before the delete: it is not deleted, and not counted", async (t) => {
+  for (const [name, change, counts] of [
+    ["the status", (w, id) => { const row = w.tables[T.ca].get(id); row.fields.Status = "Other"; row.last_modified_time = Date.now(); }, [1, 1, 0]],
+    ["a field, with the same time of the last change", (w, id) => { w.tables[T.ca].get(id).fields.Remark = "new"; }, [1, 1, 0]],
+    ["only the time of the last change", (w, id) => { w.tables[T.ca].get(id).last_modified_time += 1; }, [1, 1, 0]],
+    ["deleted by a person", (w, id) => { w.tables[T.ca].delete(id); }, [1, 0, 1]],
+  ]) {
+    const w = await start(t), first = await w.goodInquiry(), second = await w.goodInquiry("Deposit Delay"); await old(w); await dry(w);
+    const facts = w.hub.cleanupFacts.bind(w.hub); let done = false;
+    w.hub.cleanupFacts = async (cases) => { const got = await facts(cases), run = await w.cleanupStorage.get("run"); if (run?.phase === "delete" && !done) { done = true; change(w, first); } return got; };
+    const ended = await w.run("delete"); assert.ok(done, name); assert.deepEqual([ended.ok, ended.deleted, ended.stayed, ended.elsewhere], [true, ...counts], name);
+    assert.equal(w.rowsLeft().includes(first), name !== "deleted by a person", name); assert.ok(!w.rowsLeft().includes(second), name); assert.equal(w.copyOf(first).gone, 0, name); assert.equal((await w.cleanup.status()).deleted, 1, name);
+    assert.deepEqual(deletes(w).flatMap(({ body }) => body.records), [second], name); if (counts[1]) assert.equal(await reason(w, first), "changed", name);
+  }
+});
+
 test("a claim that is undone during the run stays", async (t) => {
   const w = await start(t), id = await w.goodClaim(); await old(w); await dry(w);
   await w.cleanup.start({ kind: "delete", limit: 500 });
@@ -275,6 +291,13 @@ test("a count that fails for hours is a warning, and starts nothing", async (t) 
   const w = await start(t); w.cleanup.lark.count = async () => 100; await w.cleanup.tick(); w.cleanup.lark.count = async () => { throw new Error("Lark is busy"); };
   await w.pass(5 * HOUR); w.at(new Date(Date.now() + 8 * HOUR).toISOString().slice(0, 10) + "T20:00:00"); await w.cleanup.tick();
   assert.match((await w.cleanup.status()).warnings.join(), /could not be counted.*Lark is busy/); assert.equal(await w.cleanupStorage.get("run"), undefined);
+});
+
+test("only the copies with a ticket, in pages, and read from their own index", async (t) => {
+  const w = await start(t), ids = []; for (let i = 0; i < 4; i++) ids.push(await w.goodInquiry()); for (const i of [1, 3]) w.tables[T.ca].get(ids[i]).fields["Ticket ID"] = `TK261231000${i} | ${i}`; await old(w); await dry(w); await w.run("delete");
+  assert.equal((await w.cleanup.cases({ slim: true })).rows.length, 4);
+  const first = await w.cleanup.cases({ slim: true, tickets: true, limit: 1 }), second = await w.cleanup.cases({ slim: true, tickets: true, limit: 1, after: first.next }); assert.deepEqual([first.rows[0].record_id, second.rows[0].record_id], [ids[1], ids[3]]); assert.equal((await w.cleanup.cases({ slim: true, tickets: true, limit: 1, after: second.next })).rows.length, 0);
+  assert.match(JSON.stringify(w.cleanup.all("SELECT name FROM sqlite_master WHERE name = 'copies_ticket'")), /copies_ticket/);
 });
 
 test("status and logs have record IDs and numbers, never a player", async (t) => {

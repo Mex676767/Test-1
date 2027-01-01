@@ -10,7 +10,8 @@
 //   list   -> the record IDs of the whole table, page by page. Fixed from then on: nothing is added later
 //   check  -> 100 rows at a time, from the oldest on: proven, and copied. (dry: only proven; copy: only copied)
 //   verify -> every copy is read back and compared. One that is not right: nothing is deleted
-//   delete -> 100 rows at a time: read live and proven once more, written down as "deleting", deleted, and looked for in Lark
+//   delete -> 100 rows at a time: read live, proven once more, read live again right before (an agent may have edited one meanwhile),
+//             written down as "deleting", deleted, and looked for in Lark
 // Nothing runs between 15:00 and 17:45 Malaysia time (P&L, the Google script and the daily check).
 //
 // SQL tables:
@@ -46,6 +47,7 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS copies (record_id TEXT PRIMARY KEY, created INTEGER NOT NULL, modified INTEGER NOT NULL, player TEXT NOT NULL, agent TEXT NOT NULL, chat TEXT NOT NULL,
     thread TEXT NOT NULL, account TEXT NOT NULL, ticket TEXT NOT NULL, sum TEXT NOT NULL, run TEXT NOT NULL, copied INTEGER NOT NULL, gone INTEGER NOT NULL, fields TEXT NOT NULL) WITHOUT ROWID`,
   "CREATE INDEX IF NOT EXISTS copies_created ON copies (created)",
+  "CREATE INDEX IF NOT EXISTS copies_ticket ON copies (created) WHERE ticket <> ''",
   "CREATE INDEX IF NOT EXISTS copies_thread ON copies (thread) WHERE thread <> ''",
   "CREATE TABLE IF NOT EXISTS batches (run TEXT NOT NULL, n INTEGER NOT NULL, state TEXT NOT NULL, ids TEXT NOT NULL, tried TEXT NOT NULL, stays TEXT NOT NULL, PRIMARY KEY (run, n)) WITHOUT ROWID",
 ];
@@ -99,8 +101,8 @@ export class CaseCleanup {
   start({ kind, limit, by }) {
     return this.inLine(async () => {
       if (!["dry", "delete"].includes(kind)) throw bad("Unknown run.");
-      if (await this.storage.get("run")) throw bad("A run is going on. Only one at a time.");
-      if (allowedAt(this.now()) > this.now()) throw bad("Not between 15:00 and 17:45.");
+      if (await this.storage.get("run")) throw Object.assign(bad("A run is going on. Only one at a time."), { waits: true });
+      if (allowedAt(this.now()) > this.now()) throw Object.assign(bad("Not between 15:00 and 17:45."), { waits: true });
       const most = kind === "delete" ? HAND_ROWS : RUN_ROWS, rows = Math.floor(Number(limit)) || most;
       if (rows < 1 || rows > most) throw bad(`Between 1 and ${most} rows.`);
       if (kind === "delete") {
@@ -346,10 +348,14 @@ export class CaseCleanup {
     await this.copy(free, run);
     const right = await this.sameCopies(free.map(({ id }) => id), rows);
     for (const { id } of free) if (!right.has(id)) answers.set(id, "changed");
-    const go = free.filter(({ id }) => right.has(id)).map(({ id }) => id), stays = JSON.parse(batch.stays);
+    // The proof takes a while. So each row is read once more right before the delete: one that is not exactly like its copy stays,
+    // and one that somebody else deleted meanwhile is not ours.
+    const wanted = free.filter(({ id }) => right.has(id)).map(({ id }) => id), last = wanted.length ? await this.lark.get(wanted) : { rows: new Map(), gone: new Set() }, same = await this.sameCopies(wanted, last.rows);
+    for (const id of wanted) if (last.rows.has(id) && !same.has(id)) answers.set(id, "changed");
+    const go = wanted.filter((id) => same.has(id)), stays = JSON.parse(batch.stays);
     for (const [reason, list] of Object.entries(this.staying(answers))) stays[reason] = [...(stays[reason] || []), ...list];
     await this.markGone(late);
-    const others = gone.size - late.length, change = { stayed: run.stayed + there.length - go.length, free: run.free - (there.length - go.length) - others, elsewhere: run.elsewhere + others, deleted: run.deleted + late.length };
+    const others = gone.size - late.length + last.gone.size, kept = there.length - go.length - last.gone.size, change = { stayed: run.stayed + kept, free: run.free - kept - others, elsewhere: run.elsewhere + others, deleted: run.deleted + late.length };
     this.all("UPDATE batches SET state = ?, ids = ?, tried = ?, stays = ? WHERE run = ? AND n = ?", go.length ? "deleting" : "done", JSON.stringify(go), JSON.stringify(go), JSON.stringify(stays), run.id, batch.n);
     await this.storage.put("run", { ...run, ...change });
     if (!go.length) return change;
@@ -384,10 +390,11 @@ export class CaseCleanup {
     if (run?.problem && run.tries >= 3) list.push(`The run has a problem and tries again: ${run.problem}`);
     return list;
   }
-  // The deleted rows that were made in this time, oldest first. slim: only what the lists of the site compare.
-  async cases({ from = 0, to = Number.MAX_SAFE_INTEGER, after = "", limit = 500, slim = false }) {
+  // The deleted rows that were made in this time, oldest first. slim: only what the lists of the site compare. tickets: only rows
+  // with a ticket.
+  async cases({ from = 0, to = Number.MAX_SAFE_INTEGER, after = "", limit = 500, slim = false, tickets = false }) {
     const [at, id = ""] = String(after || "").split("|"), most = Math.min(Math.max(1, Math.floor(Number(limit)) || 500), slim ? 5_000 : 500), begin = Math.max(Number(from) || 0, Number(at) || 0);
-    const rows = this.all(`SELECT ${slim ? "record_id, created, agent, chat, thread, account, ticket" : "record_id, created, modified, fields"} FROM copies WHERE created >= ? AND created < ? AND gone > 0 AND (created > ? OR record_id > ?) ORDER BY created, record_id LIMIT ?`, begin, Number(to) || 0, after ? Number(at) : -1, id, most);
+    const rows = this.all(`SELECT ${slim ? "record_id, created, agent, chat, thread, account, ticket" : "record_id, created, modified, fields"} FROM copies WHERE created >= ? AND created < ? AND gone > 0${tickets ? " AND ticket <> ''" : ""} AND (created > ? OR record_id > ?) ORDER BY created, record_id LIMIT ?`, begin, Number(to) || 0, after ? Number(at) : -1, id, most);
     return { rows: rows.map((row) => (slim ? row : this.record(row))), next: rows.length === most ? `${rows.at(-1).created}|${rows.at(-1).record_id}` : "" };
   }
   async thread({ threadId }) { return { rows: this.all("SELECT record_id, created, modified, fields FROM copies WHERE thread = ? AND thread <> '' AND gone > 0 ORDER BY created", String(threadId || "")).map((row) => this.record(row)) }; }

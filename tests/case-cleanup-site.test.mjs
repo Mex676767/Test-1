@@ -3,15 +3,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { handler as exportHandler, resetExportCache } from "../functions/qa-export.js";
 import { handler as crosscheck } from "../functions/crosscheck.js";
 import { handler as lastUsername } from "../functions/lark-last-username.js";
 import { handler as admin } from "../functions/player-profile-admin.js";
 import { recordFollowUpDetail } from "../functions/_lib/maintenance-tracking.js";
+import { playerOf } from "../functions/_lib/player-profile.js";
 import { isHiddenPath } from "../functions/_middleware.js";
-import { caseCleanup } from "../scripts/case-cleanup.mjs";
+import { answer } from "../cleanup-server/src/routes.js";
 import { stopWhenCleaned } from "../scripts/case-tables.mjs";
 import { topUp } from "../scripts/profile-topup.mjs";
 import { inquiryImport } from "../scripts/inquiry-import.mjs";
@@ -19,7 +18,7 @@ import { inquiryLeftOut } from "../scripts/inquiry-left-out.mjs";
 import { bonusDates } from "../scripts/bonus-dates.mjs";
 import { oldClaims } from "../scripts/old-claims.mjs";
 import { SECRET } from "./profile-world.mjs";
-import { CLEANUP_SECRET, CLEANUP_URL, cleanupWorld, DAY, MIN, T } from "./cleanup-world.mjs";
+import { CLAIM_SECRET, CLAIM_URL, cleanupWorld, DAY, MIN, T } from "./cleanup-world.mjs";
 
 const day = (ms) => new Date(ms + 8 * 3_600_000).toISOString().slice(0, 10);
 // Two cases were deleted, two are still in the table.
@@ -54,7 +53,7 @@ test("the export never ends without the deleted cases when the clean-up server i
 });
 
 test("not set up: the export and the QA lists are as before, and nobody is asked", async (t) => {
-  const w = await cleaned(t); delete w.env.CLEANUP_SERVER_URL; w.cleanupDown = true;
+  const w = await cleaned(t); delete w.env.CLAIM_LOG_URL; w.cleanupDown = true;
   assert.equal((await w.exported()).next, null); assert.equal((await w.check({ step: "recorded" })).next, ""); assert.deepEqual((await w.check({ step: "chatlog", threadId: "THREAD2" })).rows, []);
 });
 
@@ -70,14 +69,28 @@ test("QA tab: a deleted case is still recorded, for the whole list and for one c
 
 test("the username of a chat is found in the Player Profile when P&L has no link any more", async (t) => {
   const w = await cleaned(t), ask = async (chatId, brand = "RM") => JSON.parse((await lastUsername({ env: w.env, body: JSON.stringify({ chatId, brand }) })).body);
-  const fields = JSON.stringify({ ...w.profile(w.profileId), "Latest LC Link": { link: "https://my.livechatinc.com/chats/CHAT77/TH77", text: "x" } }); w.hub.all("UPDATE rows SET fields = ?", fields);
-  assert.deepEqual(await ask("CHAT77"), { ok: true, found: true, username: "player1" }); assert.equal((await ask("CHAT77", "VS")).found, false); assert.equal((await ask("CHAT78")).found, false);
+  const link = (chat) => ({ link: `https://my.livechatinc.com/chats/${chat}/TH77`, text: "x" }), keep = (fields) => w.hub.keepRow(playerOf("player1", "RM"), { recordId: w.profileId, fields });
+  // A row that was kept before the table of chats was there, and one that changes later.
+  keep({ "Latest LC Link": link("CHAT77") }); w.hub.all("DELETE FROM chats");
+  assert.deepEqual(await ask("CHAT77"), { ok: true, found: true, username: "player1" }); assert.equal((await ask("CHAT77", "VS")).found, false); assert.equal((await ask("CHAT78")).found, false); assert.equal((await ask("CHAT7")).found, false, "only the whole chat ID");
+  keep({ "Latest LC Link": link("CHAT78"), "Latest TG Link": link("CHAT79") }); assert.deepEqual(await Promise.all(["CHAT77", "CHAT78", "CHAT79"].map(async (chat) => (await ask(chat)).found)), [false, true, true]);
+  w.hub.all("UPDATE rows SET gone_at = 1"); assert.equal((await ask("CHAT78")).found, false); w.hub.all("UPDATE rows SET gone_at = 0"); keep({ "Latest LC Link": link("CHAT77") });
   w.tables[T.pnl].values().next().value.fields["Live Chat link"] = "https://my.livechatinc.com/chats/CHAT77/TH1"; w.sent.length = 0; assert.equal((await ask("CHAT77")).found, true); assert.equal(w.sent.length, 0, "P&L knows it: the profile is not asked");
 });
 
-test("a save of a case that was deleted: a clear answer at once, and no new row", async (t) => {
+test("a save of a case that was deleted: a clear answer, and no new row", async (t) => {
   const w = await cleaned(t), got = await w.save(w.inquiry, { username: "player1", brand: "RM", inquiry: ["KYC"], status: "Done", claimSecret: false, releasedAmount: "" });
   assert.deepEqual([got.status, got.gone, got.kept], [410, true, undefined]); assert.deepEqual(w.rowsLeft(), [w.third, w.fourth]); assert.equal(w.kv.map.size, 0);
+});
+
+test("Lark says 'not found' once by mistake: no word of a deleted row, and the save is kept to be sent again", async (t) => {
+  const w = await cleanupWorld(t); w.player(); const save = { username: "player1", brand: "RM", inquiry: ["KYC"], status: "Done", claimSecret: false, releasedAmount: "" }, missing = () => new Response(JSON.stringify({ code: 1254043, msg: "RecordIdNotFound" }));
+  const id = w.openCase(); let times = 1; w.onLark = async ({ kind }) => (kind === "update" && times-- > 0 ? missing() : undefined);
+  const first = await w.save(id, save); assert.deepEqual([first.status, first.gone, first.kept], [500, undefined, true]); assert.equal((await w.save(id, { ...save, retry: true })).status, 200); assert.ok(w.rowsLeft().includes(id));
+  // No answer to the second look is no proof either.
+  times = 1; w.onLark = async ({ kind }) => { if (kind === "update" && times-- > 0) return missing(); if (kind === "get" && times < 1) throw new TypeError("fetch failed"); }; const third = await w.save(id, save); assert.deepEqual([third.status, third.gone], [500, undefined]);
+  // An undo is not "done" on a row that is there.
+  times = 1; w.onLark = async ({ kind }) => (kind === "update" && times-- > 0 ? missing() : undefined); assert.equal((await w.save(id, { unclaim: true })).gone, undefined);
 });
 
 test("a follow-up of a ticket of a deleted case does not go to the other case of that chat", async (t) => {
@@ -105,33 +118,47 @@ test("the five scripts that need every row stop after the first delete, and not 
   await says(404, { ok: false }); await says(200, { ok: true, at: 0 }); await assert.rejects(says(502, { ok: false }), /no answer/);
 });
 
-test("the script: a dry run, then YES, then at most 500 rows; the file with the copy; no player in what it prints", async (t) => {
-  const w = await cleanupWorld(t); w.player(); w.inPnl(); await w.pass(20 * MIN); const id = await w.goodClaim(), kept = await w.goodInquiry(); w.tables[T.ca].get(kept).fields["Player D.O.B"] = 1; await w.later(3); w.openCase();
-  const said = [], memory = {}, run = (mode, more = {}) => caseCleanup({ url: CLEANUP_URL, secret: CLEANUP_SECRET, mode, log: (text) => said.push(text), pause: () => w.ring(1), dryRuns: { read: (part) => memory[part] || null, write: (part, value) => { memory[part] = value; } }, ...more });
-  await assert.rejects(run("delete"), /no dry run in the last 60 minutes/); await assert.rejects(run("x"), /Unknown option/);
-  await run("dry"); assert.match(said.join("\n"), /Can be deleted: 1, .*\nLooked at, and stay: 1/); assert.match(said.join("\n"), new RegExp(`has a Player D.O.B: ${kept}`)); assert.ok(w.rowsLeft().includes(id));
-  await assert.rejects(run("delete", { question: async () => "yes" }), /Not confirmed/); assert.ok(w.rowsLeft().includes(id));
-  const done = await run("delete", { question: async () => "YES" }); assert.equal(done.deleted, 1); assert.ok(!w.rowsLeft().includes(id));
-  const file = join(tmpdir(), `cleanup-test-${process.pid}.jsonl`); t.after(async () => (await import("node:fs")).rmSync(file, { force: true }));
-  assert.equal((await run("save-copy", { save: file })).rows, 1); assert.deepEqual(JSON.parse(readFileSync(file, "utf8").trim()).record_id, id);
-  await run("status"); assert.doesNotMatch(said.join("\n"), /player1|Amy/);
-  w.settings.mode = "off"; w.cleanupAgain(); await run("dry"); await assert.rejects(run("delete", { question: async () => "YES" }), /"off"/);
-  await assert.rejects(caseCleanup({ url: CLEANUP_URL, secret: "x".repeat(40), mode: "status", log: () => {}, pause: async () => {} }), /does not know this CLEANUP_SECRET/);
+test("CLEANUP_RUN: a dry run, its number, then one delete; no player in the log", async (t) => {
+  const w = await cleanupWorld(t, { mode: "dry" }); w.player(); w.inPnl(); await w.pass(20 * MIN); const id = await w.goodClaim(), kept = await w.goodInquiry(); w.tables[T.ca].get(kept).fields["Player D.O.B"] = 1; await w.later(3); w.openCase();
+  const go = async (text) => { await w.byHand(text); await w.ring(); return w.byHand(); }, log = () => w.said.join("\n"), writes = () => w.calls.filter(({ kind }) => !["search", "getMany", "fields"].includes(kind)).length, before = writes();
+  await go("off"); assert.match(log(), /CLEANUP_RUN: "off"/); assert.equal((await w.cleanup.status()).last.dry, undefined);
+  for (const wrong of ["delete", "delete x", "delete 4819", "remove 1", "delete 1 2"]) { await go(wrong); assert.match(log(), /STOPPED: .*Nothing was deleted/, wrong); } assert.equal(writes(), before);
+  w.said.length = 0; await go("dry 1"); assert.match(log(), /Can be deleted: 1, .*\nLooked at, and stay: 1/); assert.match(log(), new RegExp(`has a Player D.O.B: ${kept}`)); assert.match(w.said.at(-1), /is "delete 4821", until/); assert.equal(writes(), before);
+  await go("delete 4820"); assert.match(w.said.at(-1), /not the number/); assert.ok(w.rowsLeft().includes(id));
+  await go("delete 4821"); assert.match(w.said.at(-1), /FINISHED: "delete 4821"[^]*1 rows deleted, 1 copied/); assert.ok(!w.rowsLeft().includes(id)); assert.doesNotMatch(log(), /player1|Amy/);
+  // The same text again, after every deploy: nothing. And its number is used up.
+  const runs = (await w.cleanup.status()).last.delete.id; await go("delete 4821"); await go("off"); await go("delete 4821"); assert.equal((await w.cleanup.status()).last.delete.id, runs);
+});
+
+test("CLEANUP_RUN: an old number, the setting off, another text during a run, the quiet time, and nothing free", async (t) => {
+  const w = await cleanupWorld(t, { mode: "dry" }); w.player(); w.inPnl(); await w.pass(20 * MIN); const id = await w.goodClaim(); await w.later(3); w.openCase();
+  const go = async (text) => { await w.byHand(text); await w.ring(); return w.byHand(); }, there = () => assert.ok(w.rowsLeft().includes(id));
+  w.at("2027-01-03T10:00:00"); await w.synced(); await go("dry 1"); w.offset += 61 * MIN; assert.match(await w.byHand("dry 1"), /No delete can follow/); assert.match(await go("delete 4821"), /older than 60 minutes/); there();
+  await w.synced(); await go("dry 2"); w.settings.mode = "off"; w.cleanupAgain(); assert.match(await go("delete 4822"), /"off": nothing can be deleted/); there(); w.settings.mode = "dry"; w.cleanupAgain();
+  await w.synced(); await go("dry 3"); await w.byHand("delete 4823"); assert.ok(await w.cleanupStorage.get("run")); const said = await w.byHand("off"); assert.equal(await w.cleanupStorage.get("run"), undefined); assert.match(said, /STOPPED: "delete 4823"[^]*Stopped by hand/); there();
+  w.at("2027-01-03T15:30:00"); w.said.length = 0; await w.byHand("dry 4"); assert.match(w.said[0], /waits: Not between 15:00 and 17:45/); assert.equal(await w.cleanupStorage.get("run"), undefined); w.at("2027-01-03T17:50:00"); await w.synced(); assert.match(await go("dry 4"), /is "delete 48\d\d"/);
+  w.tables[T.ca].get(id).fields["Player D.O.B"] = 1; await go("dry 5"); assert.match(w.said.at(-1), /Can be deleted: 0[^]*No delete can follow/);
 });
 
 test("the admin page gets the clean-up's numbers and warnings, and has no button for it", async (t) => {
   const w = await cleaned(t), ask = async () => JSON.parse((await admin(w.event({ action: "list", accountKey: "lc1", agentToken: "tok" }))).body);
   w.livechat = async (url) => { const name = url.includes("/v2/info") ? "info" : url.split("/").pop(); return new Response(JSON.stringify(name === "info" ? { account_id: "amy", email: "amy@x.test" } : name === "list_agents" ? [{ id: "amy@x.test", account_id: "amy", name: "Amy", role: "administrator" }] : { id: "amy@x.test", account_id: "amy", name: "Amy", role: "administrator" })); };
   let got = await ask(); assert.equal(got.ok, true, got.error); assert.deepEqual([got.cleanup.deleted, got.cleanup.mode], [2, "on"]);
-  w.cleanupDown = true; got = await ask(); assert.deepEqual([got.ok, got.cleanup], [true, false]); delete w.env.CLEANUP_SERVER_URL; assert.equal((await ask()).cleanup, null);
+  w.cleanupDown = true; got = await ask(); assert.deepEqual([got.ok, got.cleanup], [true, false]); delete w.env.CLAIM_LOG_URL; assert.equal((await ask()).cleanup, null);
   const page = readFileSync(new URL("../profile-admin.js", import.meta.url), "utf8"), text = page.slice(page.indexOf("function cleanupText"), page.indexOf("function draw()")); assert.doesNotMatch(text, /<button/);
 });
 
-test("the Worker answers only with its secret, and its files are not on the site", async (t) => {
-  const w = await cleanupWorld(t), ask = (what, secret) => w.cleanupFetch(`${CLEANUP_URL}/${what}`, { method: "POST", headers: { Authorization: `Bearer ${secret}` }, body: "{}" });
-  assert.equal((await ask("status", "wrong")).status, 401); assert.equal((await ask("status", CLEANUP_SECRET)).status, 200); for (const what of ["tick", "alarm", "begin", "markGone"]) assert.equal((await ask(what, CLEANUP_SECRET)).status, 404, what);
+test("no keys and no address: the clean-up Worker has none, the site only reads through the claim Worker, and only Customer Approaching is deleted from", async (t) => {
+  const w = await cleanupWorld(t), ask = (what, secret) => w.claimFetch(`${CLAIM_URL}/${what}`, { method: "POST", headers: { Authorization: `Bearer ${secret}` }, body: "{}" });
+  for (const what of ["cleanupstatus", "cleanupcases", "cleanupthread"]) { assert.equal((await ask(what, "wrong")).status, 401, what); assert.equal((await ask(what, CLAIM_SECRET)).status, 200, what); }
+  for (const what of ["cleanupstart", "cleanupstop", "cleanuptick", "cleanup", "start", "stop"]) assert.equal((await ask(what, CLAIM_SECRET)).status, 404, what);
+  for (const what of ["start", "stop", "tick", "alarm", "finish", "constructor"]) assert.equal((await answer(w.cleanup, what, {})).status, 404, what);
+  const read = (name) => readFileSync(new URL(`../${name}`, import.meta.url), "utf8"), settings = read("cleanup-server/wrangler.jsonc"), same = (file, name) => read(`${file}/wrangler.jsonc`).match(new RegExp(`"${name}": "([^"]+)"`))[1];
+  assert.match(settings, /"CASE_CLEANUP": "(off|dry|on)"/); assert.match(settings, /"CLEANUP_RUN": "off"/); assert.match(settings, /"workers_dev": false/); assert.match(settings, /"preview_urls": false/); assert.doesNotMatch(settings, /LARK_(APP|BASE|TABLE|SEARCH)|_SECRET|"routes"/); assert.doesNotMatch(read("cleanup-server/src/index.js"), /\bfetch\b/);
+  assert.match(settings, /"entrypoint": "LarkCases"/); assert.match(read("profile-server/src/index.js"), /class LarkCases extends WorkerEntrypoint/); assert.ok(settings.includes(`"${/HOURLY = "([^"]+)"/.exec(read("cleanup-server/src/index.js"))[1]}"`));
+  assert.equal(same("cleanup-server", "DAILY_CHECK_REPLACED"), same("profile-server", "DAILY_CHECK_REPLACED")); assert.equal(same("profile-server", "CLEANUP_TABLE"), same("profile-server", "DAILY_CHECK_TABLES"));
   assert.ok(isHiddenPath("/cleanup-server/src/cleanup.js"));
-  const settings = readFileSync(new URL("../cleanup-server/wrangler.jsonc", import.meta.url), "utf8"); assert.match(settings, /"CASE_CLEANUP": "(off|dry|on)"/);
-  const same = (file, name) => readFileSync(new URL(`../${file}/wrangler.jsonc`, import.meta.url), "utf8").match(new RegExp(`"${name}": "([^"]+)"`))[1];
-  for (const name of ["LARK_TABLE_PROFILE_TC", "LARK_TABLE_PROFILE_ZYRA", "DAILY_CHECK_REPLACED"]) assert.equal(same("cleanup-server", name), same("profile-server", name)); assert.equal(same("cleanup-server", "CLEANUP_TABLE"), same("profile-server", "DAILY_CHECK_TABLES"));
+  // The private entry: nothing goes before the clean-up said so, and never more than 100.
+  const lark = w.larkCases(), id = w.openCase(); await assert.rejects(lark.remove([id]), /did not say/); await w.hub.cleaned({ at: 1 });
+  for (const wrong of [[], "x", ["tbl1/records"], Array(101).fill(id)]) await assert.rejects(lark.remove(wrong), /Between 1 and 100/); assert.ok(w.rowsLeft().includes(id)); await lark.remove([id]); assert.ok(!w.rowsLeft().includes(id)); await assert.rejects(lark.profiles("X", [id]), /not set/);
 });

@@ -1,6 +1,9 @@
-// The clean-up's Lark calls. They use the widget's own Lark client, so they wait in the same shared queue as all others.
-// Only Customer Approaching is ever deleted from; the two profile tables are read.
+// The Lark calls of the clean-up of Customer Approaching (cleanup-server/). They are here because this Worker has the Lark keys;
+// the clean-up Worker has none. Offered as the private entry LarkCases (index.js): only another Worker of this account can use it,
+// there is no address for it. They wait in the same shared queue as all others. Only CLEANUP_TABLE is ever deleted from, and not
+// before the clean-up said that it begins to delete (hub: casesCleaned).
 import { batchDeleteRecords, batchGetRecords, countRecords, initEnv, runWithRequestStart, searchPage, toDisplay } from "../../functions/_lib/lark.js";
+import { hubOf } from "./routes.js";
 
 const rowOf = (record) => ({ id: record.record_id, createdAt: Number(record.created_time) || 0, modifiedAt: Number(record.last_modified_time) || 0, fields: record.fields || {} });
 
@@ -24,6 +27,10 @@ export function caseLark(env) {
     }),
     get: (ids) => get(cases(), ids),
     profiles: async (group, ids) => { if (!profiles[group]) throw new Error(`LARK_TABLE_PROFILE_${group} is not set.`); return (await get(profiles[group], ids)).rows; },
-    remove: (ids) => call(() => batchDeleteRecords(cases(), ids)),
+    remove: async (ids) => {
+      if (!Array.isArray(ids) || !ids.length || ids.length > 100 || ids.some((id) => !/^rec[A-Za-z0-9]+$/.test(String(id)))) throw new Error("Between 1 and 100 record IDs.");
+      if (!(await hubOf(env).casesCleaned()).at) throw new Error("The clean-up did not say that it begins to delete.");
+      await call(() => batchDeleteRecords(cases(), ids));
+    },
   };
 }

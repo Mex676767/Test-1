@@ -1,18 +1,19 @@
 {
 	// Automatic clean-up of Customer Approaching (AUTO-CLEAN-GUIDE.md). Deploy: npx wrangler deploy (from this folder), after the
-	// Player Profile Worker and the claim log Worker.
-	// Secrets, never written here (npx wrangler secret put <NAME>): CLEANUP_SECRET, LARK_APP_ID, LARK_APP_SECRET, LARK_BASE_APP_TOKEN.
+	// Player Profile Worker and before the claim log Worker. No secrets and no address on the internet: it needs none.
 	"name": "rtn-case-cleanup",
 	"main": "src/index.js",
 	"compatibility_date": "2026-10-01",
 	"compatibility_flags": ["nodejs_compat"],
+	"workers_dev": false,
+	"preview_urls": false,
 	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["CaseCleanupObject"] }],
-	"triggers": { "crons": ["7 * * * *"] },
+	"triggers": { "crons": ["7 * * * *", "*/5 * * * *"] }, // the hourly count, and CLEANUP_RUN with the result in the log
+	// Customer Approaching in Lark, through the Worker that has the Lark keys.
+	"services": [{ "binding": "LARK_CASES", "service": "rtn-player-profile", "entrypoint": "LarkCases" }],
 	"durable_objects": {
 		"bindings": [
 			{ "name": "CASE_CLEANUP_OBJECT", "class_name": "CaseCleanupObject" },
-			// The shared Lark queue (claude-lookup-review/worker-v2-deploy), so these calls wait their turn with all the others.
-			{ "name": "LARK_SEARCH_QUEUE", "class_name": "MyDurableObject", "script_name": "rtn-lark-rate-queue" },
 			// Only asked: is this claim, and this inquiry, saved?
 			{ "name": "PROFILE_HUB", "class_name": "ProfileHubObject", "script_name": "rtn-player-profile" },
 			{ "name": "PROFILE_PLAYER", "class_name": "ProfilePlayer", "script_name": "rtn-player-profile" },
@@ -23,12 +24,10 @@
 		// "off": nothing by itself, and nothing can be deleted. "dry": counts, copies and dry runs; deletes only by hand, at most 500 rows.
 		// "on": deletes by itself from 19,000 rows on. Each change needs the owner's own yes.
 		"CASE_CLEANUP": "off",
-		"CLEANUP_TABLE": "tblrvDBbsHjdJ5QX", // Customer Approaching, the one table it deletes from
-		"LARK_TABLE_PROFILE_TC": "tblO1cEAauDvqN6q",
-		"LARK_TABLE_PROFILE_ZYRA": "tbll61ZM9rgj2QoA",
+		// A run by hand: "off", "dry 1" (then "dry 2", ...), or "delete <number of the dry run>". Each text runs once (src/hand.js).
+		"CLEANUP_RUN": "off",
 		"DAILY_CHECK_REPLACED": "reczz28m6RIYox6i=reczz28rlThUhuvY", // the same as in profile-server/wrangler.jsonc
-		"CLEANUP_DAILY_WRITES": "45000", // database rows it may write in a day; the free plan has 100,000 for all Workers together
-		"LARK_QUEUE_PROTOCOL": "v2"
+		"CLEANUP_DAILY_WRITES": "45000" // database rows it may write in a day; the free plan has 100,000 for all Workers together
 	},
 	"observability": { "enabled": true }
 }

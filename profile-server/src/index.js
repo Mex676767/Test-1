@@ -2,7 +2,7 @@
 // Every widget server must use this one Worker, or a claim could be counted twice.
 //   GET  /health   is it running? No player data.
 //   POST /<what>   the widget's server only (Authorization: Bearer <PROFILE_SECRET>)
-import { DurableObject } from "cloudflare:workers";
+import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { PlayerLedger } from "./ledger.js";
 import { ProfileHub } from "./hub.js";
 import { profileLark } from "./lark-profile.js";
@@ -10,6 +10,7 @@ import { inquirySheet, inquiryTable } from "./lark-inquiry.js";
 import { dailyOf } from "./daily-check.js";
 import { claimSource } from "./start-total.js";
 import { datesOn } from "./date-check.js";
+import { caseLark } from "./lark-cases.js";
 import { handleRequest, hubOf, ledgerOf } from "./routes.js";
 
 export class ProfilePlayer extends DurableObject {
@@ -66,6 +67,15 @@ export class ProfileHubObject extends DurableObject {
   inquiryDetail(query, how) { return this.hub.detail(query, how); }
   inquiryOptions() { return this.hub.options(); }
   alarm() { return this.hub.alarm(); }
+}
+
+// For the clean-up Worker only, which has no Lark keys (lark-cases.js). Not on the internet.
+export class LarkCases extends WorkerEntrypoint {
+  count() { return caseLark(this.env).count(); }
+  list(pageToken) { return caseLark(this.env).list(pageToken); }
+  get(ids) { return caseLark(this.env).get(ids); }
+  profiles(group, ids) { return caseLark(this.env).profiles(group, ids); }
+  remove(ids) { return caseLark(this.env).remove(ids); }
 }
 
 export default { fetch: handleRequest };

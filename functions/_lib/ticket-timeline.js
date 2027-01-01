@@ -136,7 +136,7 @@ async function caseLinks(env, q, floor) {
       }
       pageToken = page.next;
     } while (pageToken && ++pages < CASE_PAGES);
-    for (const row of await deletedCases(env, { from: floor, to: q.to })) if (!isTrainingRecord(row.record_id)) add(row.ticket, { chatId: row.chat, threadId: row.thread, account: row.account, caRecordId: row.record_id });
+    for (const row of await deletedCases(env, { from: floor, to: q.to, tickets: true })) if (!isTrainingRecord(row.record_id)) add(row.ticket, { chatId: row.chat, threadId: row.thread, account: row.account, caRecordId: row.record_id });
     return { links, unreadable, cut: Boolean(pageToken) };
   });
 }

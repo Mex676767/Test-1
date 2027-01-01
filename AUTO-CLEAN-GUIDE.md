@@ -6,13 +6,14 @@ Lark takes 20,000 rows in one table. This clean-up deletes the oldest rows of Cu
 - **How much:** at most 11,000 rows in one run. By itself it starts only at 19,000 rows.
 - **When:** never between 15:00 and 17:45.
 - **What a delete means:** the row is gone from Lark for good. The copy is in the database of the clean-up Worker. There is no button that puts it back.
+- **Keys:** you do not paste any key, and there is no new setting on the site.
 
-Run the commands in PowerShell, one at a time, at a quiet time and never between 15:00 and 17:45. They work in the old Windows PowerShell (5.1).
-
-**The order:** Player Profile Worker, claim Worker, clean-up Worker (OFF), settings and merge, dry run, 500 rows by hand, ON. There can be days between the steps. Every step needs your own yes.
+Run the commands in PowerShell, one at a time, at a quiet time and never between 15:00 and 17:45. They work in the old Windows PowerShell (5.1). Every step needs your own yes. There can be days between the steps.
 
 ## 0. Before you start
-Write down the old versions. You need them only to go back (the last one of each list, with 100%):
+1. **The import jobs are finished:** April to June, the inquiries, and Grace Activated. After the first delete they cannot run any more.
+2. **The folder has everything:** other work changes the same Workers. Ask Claude: "Does the folder auto-clean have all of main and the import jobs?" Deploy only after a yes from Claude. Otherwise one deploy takes the other one back.
+3. Write down the old versions. You need them only to go back (the last one of each list, with 100%):
 ```powershell
 npx.cmd wrangler deployments list --name rtn-player-profile
 ```
@@ -24,106 +25,76 @@ npx.cmd wrangler deployments list --name rtn-claim-log
 ```powershell
 npx.cmd wrangler deploy --cwd "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\auto-clean\profile-server"
 ```
-**You should see:** `DAILY_CHECK: "on"` and `PROFILE_BONUS_DATES: "on"` in the list. If one of them says "off", stop and tell Claude. Nothing changes for the agents.
+**You should see:** `DAILY_CHECK` is "on" and `PROFILE_BONUS_DATES` is "on". If one of them says "off", stop and tell Claude. Nothing changes for the agents.
 
-## 2. Deploy the claim Worker
-```powershell
-npx.cmd wrangler deploy --cwd "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\auto-clean\claim-server"
-```
-**You should see:** an address that starts with `https://rtn-claim-log.`. Nothing changes for the agents.
-
-## 3. Deploy the clean-up Worker (new, OFF)
+## 2. Deploy the clean-up Worker (OFF)
 ```powershell
 npx.cmd wrangler deploy --cwd "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\auto-clean\cleanup-server"
 ```
-**You should see:** `CASE_CLEANUP: "off"` in the list, and an address that starts with `https://rtn-case-cleanup.`. Write the address down.
+**You should see:** `CASE_CLEANUP` is "off" and `CLEANUP_RUN` is "off". It asks for no secret and has no address.
 
-Then its four secrets. Each command asks for the value. `CLEANUP_SECRET` is a new random text of 32 characters or more: make it in your password manager and do not use another secret again. The three Lark values are the same as on the site.
+## 3. Deploy the claim Worker
+This one must come after step 2, because it is connected to the clean-up Worker.
 ```powershell
-npx.cmd wrangler secret put CLEANUP_SECRET --name rtn-case-cleanup
+npx.cmd wrangler deploy --cwd "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\auto-clean\claim-server"
 ```
-```powershell
-npx.cmd wrangler secret put LARK_APP_ID --name rtn-case-cleanup
-```
-```powershell
-npx.cmd wrangler secret put LARK_APP_SECRET --name rtn-case-cleanup
-```
-```powershell
-npx.cmd wrangler secret put LARK_BASE_APP_TOKEN --name rtn-case-cleanup
-```
-**You should see:** "Success" each time.
+**You should see:** `CLAIM_LOG` and `CASE_CLEANUP_OBJECT` in the list. Claims go on as always.
 
-## 4. Settings and merge
-In Cloudflare, project test-1, Production, add two settings:
-
-| Name | Value |
-|---|---|
-| `CLEANUP_SERVER_URL` | the address from step 3 |
-| `CLEANUP_SECRET` (type: Secret) | the same text as in step 3 |
-
-Then tell Claude. Claude merges after your yes. Agents see no change and get no "New version available".
+## 4. Merge
+Tell Claude. Claude merges after your yes. Agents see no change and get no "New version available".
 **You should see:** on the admin page, section Player Profile, a line that starts with "Clean-up of Customer Approaching: OFF".
+**Steps 1 to 3 must come before the merge.** The new site asks the claim Worker for the deleted rows. An older claim Worker does not know this, and then the QA lists show an error.
 **The merge must come before the first delete.** With the new code, QA export, the QA tab and the ticket list also show the deleted rows.
 
 ## 5. Dry run
-Use one window for steps 5 and 6. The secret stays hidden while you paste it:
+Open the log in its own window and leave it open. Every 5 minutes it shows how far it is, or the result:
 ```powershell
-$env:CLEANUP_SERVER_URL = Read-Host "Worker address"
+npx.cmd wrangler tail rtn-case-cleanup --format pretty
 ```
-```powershell
-$env:CLEANUP_SECRET = (New-Object System.Net.NetworkCredential("", (Read-Host "CLEANUP_SECRET" -AsSecureString))).Password
-```
-```powershell
-node "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\auto-clean\scripts\case-cleanup.mjs"
-```
-**You should see:** the number of rows, how many can be deleted, how many stay and why, and "DRY RUN: nothing was copied and nothing was deleted." It deletes nothing. Send this text to Claude. There is no key and no player in it.
+In the file `cleanup-server\wrangler.jsonc` of the folder `auto-clean`, change `"CLEANUP_RUN": "off"` to `"CLEANUP_RUN": "dry 1"`. Save, and do the command of step 2 again.
+
+**You should see** in the log: first `RUNNING`, later how many rows can be deleted, how many stay and why, and "DRY RUN: nothing was copied and nothing was deleted." Send this text to Claude. There is no key and no player in it.
+
+Each text runs once. For another dry run use the next number: `dry 2`, then `dry 3`.
 
 ## 6. The first delete, by hand: 500 rows
 Only after QA looked at the dry run and you said yes.
 
-First set the Worker to "dry": in `cleanup-server\wrangler.jsonc` of the folder `auto-clean`, change `"CASE_CLEANUP": "off"` to `"CASE_CLEANUP": "dry"`, save, and do the first command of step 3 again. Then do step 5 again, because the dry run may not be older than 60 minutes. Then:
-```powershell
-node "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\auto-clean\scripts\case-cleanup.mjs" --delete
-```
-Compare the numbers and type `YES` in capital letters. Any other answer stops it, and nothing is deleted. **This cannot be undone.**
-**You should see:** "FINISHED. 500 rows deleted, 500 copied, 0 were already gone."
+1. In the same file change two settings: `"CASE_CLEANUP": "dry"` and `"CLEANUP_RUN": "dry 2"`. Save, and do the command of step 2 again. The dry run must be new, because its number is good for 60 minutes only.
+2. Wait for the result in the log. At the end is the text for the delete, for example `delete 4821`.
+3. Compare the numbers with the first dry run. Then put the text in the file, for example `"CLEANUP_RUN": "delete 4821"`. Save, and do the command of step 2 again. **This cannot be undone.**
+
+**You should see:** `FINISHED`, and "500 rows deleted, 500 copied, 0 were already gone." The number can be a little lower: a row that an agent changed just then stays.
+4. Put `"CLEANUP_RUN": "off"` back in the file. If you forget it, nothing happens: a text that ran does not run again.
+
 Then let QA check the export, the QA tab and the Player Profile before you go on.
 
-To look at any time (it starts nothing):
-```powershell
-node "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\auto-clean\scripts\case-cleanup.mjs" --status
-```
-
 ## 7. Turn it ON
-In the same file change `"CASE_CLEANUP"` to `"on"`, save, and do the first command of step 3 again. From then on it counts every hour, and from 19,000 rows on it deletes by itself. It does this only when one delete by hand (step 6) was finished.
+In the same file change `"CASE_CLEANUP"` to `"on"`, save, and do the command of step 2 again. From then on it counts every hour, and from 19,000 rows on it deletes by itself. It does this only when one delete by hand (step 6) was finished.
 Then tell Claude, so the "on" is saved in the repo too. Without that, a later deploy from `main` turns it off again.
 
 ## Stop it
-This stops a run that is going on. What was deleted stays deleted:
-```powershell
-node "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\auto-clean\scripts\case-cleanup.mjs" --stop
-```
-To switch it off for good: set `"CASE_CLEANUP"` back to `"off"` and do the first command of step 3 again. Leave the two settings on the site as they are: the lists need them to show the deleted rows.
+- **A run by hand:** set `"CLEANUP_RUN"` to `"off"`, save, and do the command of step 2 again. It stops within 5 minutes.
+- **Everything, at once:** set `"CASE_CLEANUP"` to `"off"` too. Then nothing more is deleted.
 
-## Save the copy on your computer
-```powershell
-node "C:\Users\Mexha\Documents\ChatGPT\Livechat App\.claude\worktrees\auto-clean\scripts\case-cleanup.mjs" --save-copy
-```
-The file is in your user folder. Player names are in it: keep it private and never put it in the project folder.
+What was deleted stays deleted.
 
 ## Never do this after the first delete
 - Never delete the Worker `rtn-case-cleanup`. The only copy of the deleted rows is in it.
-- Never remove `CLEANUP_SERVER_URL` or `CLEANUP_SECRET` from the site.
-- Five old scripts need every row and now stop by themselves: `profile-topup.mjs`, `inquiry-import.mjs`, `inquiry-left-out.mjs`, `bonus-dates.mjs` and `old-claims.mjs`. If one is still needed (for example the import of April to June), run it before step 6.
-- Do not go back to the old Player Profile Worker or the old claim Worker. Before the first delete you can, in this order. Put the old ID of step 0 in the place of `OLD-VERSION-ID`:
-```powershell
-npx.cmd wrangler rollback OLD-VERSION-ID --name rtn-player-profile --message "back to the old version"
-```
+- Never remove `CLAIM_LOG_URL` or `CLAIM_LOG_SECRET` from the site. Without them the lists do not show the deleted rows.
+- Five old scripts need every row and now stop by themselves: `profile-topup.mjs`, `inquiry-import.mjs`, `inquiry-left-out.mjs`, `bonus-dates.mjs` and `old-claims.mjs`.
+- Do not go back to the old Player Profile Worker or the old claim Worker.
+
+## Go back, only before the first delete
+First Claude takes the merge back, after your yes. Then, in this order. Put the old ID of step 0 in the place of `OLD-VERSION-ID`:
 ```powershell
 npx.cmd wrangler rollback OLD-VERSION-ID --name rtn-claim-log --message "back to the old version"
 ```
+```powershell
+npx.cmd wrangler rollback OLD-VERSION-ID --name rtn-player-profile --message "back to the old version"
+```
 
 ## When the admin page shows a warning
-- **"... rows, and only ... of them can be deleted":** too many rows are not saved yet. Look with `--status` which reason has the most rows, and tell Claude. Lark stops at 20,000.
+- **"... rows, and only ... of them can be deleted":** too many rows are not saved yet. Look on the admin page or in the log which reason has the most rows, and tell Claude. Lark stops at 20,000.
 - **"... nothing is deleted by itself":** step 6 or step 7 was not done.
 - **"The last clean-up stopped":** nothing is lost. It tries again by itself. If the warning is still there the next day, send it to Claude.
