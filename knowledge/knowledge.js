@@ -1,7 +1,7 @@
 const app=document.getElementById('app');
 const KB={categories:[],guides:[],options:null,configured:false};
 // The editor is for the admin preview only: the widget page open on its own, not inside LiveChat.
-const ADMIN=(()=>{try{return parent.top===parent}catch(e){return false}})();
+const ADMIN=(()=>{if(window.CA_DEMO)return false;try{return parent.top===parent}catch(e){return false}})();
 const TONES=['cyan','violet','rose','orange','green'];
 const KNOWN_TONES={Deposit:'cyan',Withdrawal:'violet','Special Bonus':'rose',SOP:'orange'};
 const CATEGORY_ORDER=['Deposit','Withdrawal','Special Bonus','SOP'];
@@ -16,7 +16,7 @@ let saved={};try{saved=JSON.parse(localStorage.getItem(storeKey)||'{}')}catch(e)
 const S={view:null,open:null,pins:[],progress:saved.progress&&typeof saved.progress==='object'?saved.progress:{},recent:[],current:null,lang:['en','ms','zh'].includes(saved.lang)?saved.lang:'en',q:'',brand:'All',category:'All',categoryQuery:'',categorySearch:false,libraryScroll:0,zoom:1};
 function persist(){try{localStorage.setItem(storeKey,JSON.stringify({pins:S.pins,progress:S.progress,recent:S.recent,current:S.current,lang:S.lang}))}catch(e){}}
 
-const isLight=()=>{try{return parent.documentElement.dataset.theme==='light'}catch(e){return false}};
+const isLight=()=>{if(window.CA_DEMO)return window.CA_DEMO.light;try{return parent.documentElement.dataset.theme==='light'}catch(e){return false}};
 function syncTheme(){const light=isLight();app.classList.toggle('light',light);document.body.classList.toggle('light-page',light);try{document.documentElement.classList.toggle('low-power',parent.documentElement.classList.contains('low-power'))}catch(e){}}
 try{new MutationObserver(syncTheme).observe(parent.documentElement,{attributes:true,attributeFilter:['data-theme','class']})}catch(e){}
 
@@ -45,7 +45,7 @@ function buildCategories(){
 }
 function brandList(){const seen=new Map();for(const g of KB.guides)for(const part of (g.brand||'').split(/[\/&,]+/).map(x=>x.trim()).filter(Boolean)){const key=part.toLowerCase();if(!seen.has(key))seen.set(key,part)}return[...seen.values()]}
 const hasUnsetBrand=()=>KB.guides.some(g=>!g.brand);
-async function fromLark(){try{const res=await fetch(ADMIN?'/knowledge-list?all=1':'/knowledge-list');if(!res.ok)return null;const data=await res.json();return data&&data.ok&&data.configured&&Array.isArray(data.guides)?data:null}catch(e){return null}}
+async function fromLark(){if(window.CA_DEMO)return null;try{const res=await fetch(ADMIN?'/knowledge-list?all=1':'/knowledge-list');if(!res.ok)return null;const data=await res.json();return data&&data.ok&&data.configured&&Array.isArray(data.guides)?data:null}catch(e){return null}}
 let loadedOnce=false;
 async function load(){
   const lark=await fromLark();
