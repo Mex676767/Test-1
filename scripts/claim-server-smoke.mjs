@@ -53,6 +53,8 @@ try {
   await check(early.status === 400 && /not copied/.test(early.error) && none.ok && none.rows.length === 0 && tab.ok && tab.sheet !== "ok", `old claims: ${JSON.stringify([early, none, tab])}`);
   const back = await post("oldremove", { source: "June" }), other = await post("oldremove", { source: "July" });
   await check(tab.early?.join() === "April,May,June" && back.ok && other.status === 400, `only April, May and June can be taken out: ${JSON.stringify([tab, back, other])}`);
+  const all = await post("oldclaims"), noSecret = await post("oldclaims", {}, "wrong");
+  await check(all.ok && all.rows.length === 0 && all.next === "" && noSecret.status === 401, `the old claims for the double check: ${JSON.stringify([all, noSecret])}`);
   const inside = await post("playerclaims", { username: "0123", cases: [] });
   await check(!inside.ok && !inside.old, `the claims of a player are not offered on the internet: ${JSON.stringify(inside)}`);
   await finish(0, "claim server smoke ok: secret, one line for one claim, an undo, and lines that wait for Lark in the real runtime");

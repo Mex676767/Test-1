@@ -9,8 +9,9 @@
 //
 // The same four with --april-june in front (node scripts/old-claims.mjs --april-june --import) are for April, May and June 2026
 // only (old-claims-early.mjs). April and May have one row for each player: one old claim with the total of the month. The dry run
-// also says what the daily check and a new profile row would make of them. The import needs the claim Worker that keeps these
-// months out of the dates of the last claims.
+// also says what the daily check and a new profile row would make of them. They are compared with the old claims from July on in
+// the claim database and with the December table (it has the claims of the Bonus Claim Log): the tables July to November may be
+// deleted. So it needs the claim Worker with "oldclaims", for the dry run too.
 //   node scripts/old-claims.mjs --april-june --remove   the way back: takes only these three months out of the database, after YES
 //
 // Needs LARK_APP_ID, LARK_APP_SECRET and LARK_BASE_APP_TOKEN (it only READS Lark tables), and, except for --test, CLAIM_LOG_URL
@@ -118,14 +119,14 @@ const sumOf = (list) => list.reduce((sum, one) => ({ rows: sum.rows + one.rows, 
 const same = (a, b) => a.rows === b.rows && a.amounts === b.amounts && a.cents === b.cents;
 const show = (one) => `${count(one.rows)} / ${count(one.amounts)} / ${money(one.cents)}`;
 
-export async function oldClaims({ env, mode = "dry-run", early = false, months = early ? EARLY : MONTHS, later = MONTHS, profileTables = PROFILE_TABLES, fetcher = fetch, pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = console.log, dryRuns, question, now }) {
+export async function oldClaims({ env, mode = "dry-run", early = false, months = early ? EARLY : MONTHS, later = MONTHS, newest = MONTHS.at(-1), profileTables = PROFILE_TABLES, fetcher = fetch, pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = console.log, dryRuns, question, now }) {
   const lark = Object.fromEntries(["LARK_APP_ID", "LARK_APP_SECRET", "LARK_BASE_APP_TOKEN"].map((name) => [name, String(env[name] || "").trim()]));
   for (const [name, value] of Object.entries(lark)) if (!value) throw new Error(`${name} is empty. Set it again.`);
   initEnv(lark); // nothing else: the script goes to Lark by itself, one call at a time
 
   if (mode === "test") {
     let ok = true;
-    for (const month of early ? [...months, ...later, ...profileTables] : months) {
+    for (const month of early ? [...months, newest, ...profileTables] : months) {
       try { await searchPage(month.table, [], { pageSize: 1 }); log(`${month.name}: OK`); }
       catch (error) { ok = false; log(`${month.name}: ${Number.isFinite(error?.code) ? `Lark error ${error.code}` : "no answer from Lark"}`); }
       await pause(300);
@@ -182,10 +183,14 @@ export async function oldClaims({ env, mode = "dry-run", early = false, months =
   // April to June: what is in the later months already is left out. all: before that, to compare with the expected numbers.
   const names = new Set(months.map(({ name }) => name)), others = new Set([...MONTHS, ...EARLY].map(({ name }) => name).filter((name) => !names.has(name)));
   const withLater = async (tables, { rows: all, found }) => {
-    const after = [];
-    for (const month of later) after.push(await readTable(month));
-    const laterRows = collect(after, new Set()).rows; // with the claims of the claim log: they are in the December table
-    const database = await pages("oldlist", "", "after"), here = new Set([...database.filter(({ source }) => others.has(source)).map(({ id }) => id), ...laterRows.map((row) => row.case_id)]);
+    const database = await pages("oldclaims", "", "after"), old = database.filter(({ source }) => others.has(source)), held = totals(old, later), had = new Set(old.map(({ id }) => id));
+    log(`Read the old claims since ${later[0].name} from the claim database: ${show(sumOf([...held.values()]))} (expected ${show(sumOf(later))})`);
+    // They are never changed or taken out there. With less than that, a claim could come in twice without anybody seeing it.
+    const less = later.filter((month) => ["rows", "amounts", "cents"].some((name) => held.get(month.name)[name] < month[name]));
+    if (less.length) throw new Error(`The claim database has less than expected of ${less.map(({ name }) => name).join(", ")}, so the double check is not safe. Nothing was written. Send this text to Claude.`);
+    // The claims of the Bonus Claim Log are not among the old claims. They are in the December table, with the player.
+    const fresh = collect([await readTable(newest)], new Set()).rows.filter((row) => !had.has(row.case_id));
+    const laterRows = [...old.map(({ id, cents, ...row }) => ({ ...row, case_id: id, amount: cents === null ? null : cents / 100 })), ...fresh], here = new Set(laterRows.map((row) => row.case_id));
     const same = all.filter((row) => here.has(row.case_id)), pairs = twins(all.filter((row) => !here.has(row.case_id)), laterRows), out = new Set([...same, ...pairs.sure.map(({ row }) => row)]);
     // Is "Created Date" the day of the case in June too?
     const days = tables.filter(({ month }) => month.made).flatMap(({ month, rows }) => rows.map(({ fields = {} }) => [dateOf(fields["Created Date"]), createdOn(fields[month.made])])).filter(([a, b]) => a && b);
@@ -293,7 +298,7 @@ export async function oldClaims({ env, mode = "dry-run", early = false, months =
     return { matches: !left && !lines, left, lines };
   };
 
-  const check = goLiveCheck({ part: early ? "old-claims-april-june-1" : "old-claims-2", /* 2: a dry run from before the PIC rule does not count */ url: address, tables: months.map((month) => month.table), dryRuns, question, now, log });
+  const check = goLiveCheck({ part: early ? "old-claims-april-june-2" : "old-claims-2", /* 2: a dry run from before the PIC rule does not count */ url: address, tables: months.map((month) => month.table), dryRuns, question, now, log });
   const dryRun = mode === "import" ? check.dryRun() : null;
   if (mode === "import" || mode === "remove") {
     const { sheet, early: known } = await ask("oldsetup");
