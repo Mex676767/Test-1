@@ -1504,6 +1504,7 @@ body { font-size: 13px; }
 .ticket-thumb.failed { cursor: pointer; padding-top: 6px; width: 190px; }
 .ticket-image-overlay { align-items: center; justify-content: center; }
 .ticket-image-view { display: grid; gap: 10px; justify-items: center; max-width: 94vw; max-height: 92vh; }
+.ticket-image-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
 .ticket-image-view img { max-width: 94vw; max-height: 80vh; object-fit: contain; border-radius: 8px; background: var(--surface); }
 .ticket-comment-files-row { display: flex; flex-wrap: wrap; gap: 6px; }
 .ticket-comment-file { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 3px 6px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); color: var(--text-muted); font-size: 11px; }

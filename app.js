@@ -6668,13 +6668,36 @@ function hydrateTicketImages() {
       });
   });
 }
+// Opens the picture in its own window, so it can stay beside the chat. It grows and shrinks with that window.
+function popOutTicketImage(src, name, naturalWidth, naturalHeight) {
+  const pictureWidth = naturalWidth || 800;
+  const pictureHeight = naturalHeight || 800;
+  const scale = Math.min(1, ((screen.availWidth || 1280) * 0.9) / pictureWidth, ((screen.availHeight || 800) * 0.85) / pictureHeight);
+  const width = Math.max(320, Math.round(pictureWidth * scale));
+  const height = Math.max(240, Math.round(pictureHeight * scale));
+  const win = window.open("", "_blank", `popup=yes,width=${width},height=${height}`);
+  if (!win) return false;
+  win.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(name)}</title><style>html,body{margin:0;height:100%;background:#111;overflow:hidden}img{display:block;width:100vw;height:100vh;object-fit:contain}</style></head><body><img src="${escapeHtml(src)}" alt="${escapeHtml(name)}"></body></html>`);
+  win.document.close();
+  return true;
+}
 function openTicketImageLightbox(src, name) {
   document.getElementById("ticketImageOverlay")?.remove();
   const overlay = document.createElement("div");
   overlay.id = "ticketImageOverlay";
   overlay.className = "settings-overlay ticket-image-overlay";
-  overlay.innerHTML = `<div class="ticket-image-view" role="dialog" aria-modal="true" aria-label="${escapeHtml(name)}"><img src="${escapeHtml(src)}" alt="${escapeHtml(name)}" /><button type="button" class="secondary-btn">Close</button></div>`;
-  overlay.addEventListener("click", (event) => { if (event.target === overlay || event.target.closest("button")) overlay.remove(); });
+  overlay.innerHTML = `<div class="ticket-image-view" role="dialog" aria-modal="true" aria-label="${escapeHtml(name)}"><img src="${escapeHtml(src)}" alt="${escapeHtml(name)}" /><div class="ticket-image-actions"><button type="button" class="secondary-btn" data-pop-out>Pop out ↗</button><button type="button" class="secondary-btn">Close</button></div></div>`;
+  overlay.addEventListener("click", (event) => {
+    const button = event.target.closest("button");
+    if (button?.hasAttribute("data-pop-out")) {
+      const picture = overlay.querySelector("img");
+      if (!popOutTicketImage(src, name, picture.naturalWidth, picture.naturalHeight)) {
+        button.textContent = "Popup blocked: allow popups for this site";
+        return;
+      }
+    }
+    if (event.target === overlay || button) overlay.remove();
+  });
   document.body.appendChild(overlay);
 }
 
