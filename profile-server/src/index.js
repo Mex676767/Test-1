@@ -11,7 +11,8 @@ import { dailyOf } from "./daily-check.js";
 import { claimSource } from "./start-total.js";
 import { datesOn } from "./date-check.js";
 import { caseLark } from "./lark-cases.js";
-import { handleRequest, hubOf, ledgerOf } from "./routes.js";
+import { askInside, handleRequest, hubOf, ledgerOf } from "./routes.js";
+import { larkInside } from "./inside.js";
 
 export class ProfilePlayer extends DurableObject {
   constructor(ctx, env) {
@@ -76,6 +77,13 @@ export class LarkCases extends WorkerEntrypoint {
   get(ids) { return caseLark(this.env).get(ids); }
   profiles(group, ids) { return caseLark(this.env).profiles(group, ids); }
   remove(ids) { return caseLark(this.env).remove(ids); }
+}
+
+// Only for the jobs Worker (jobs-server/), through its service binding: there is no address for it. Take it out with that Worker.
+export class InsideJobs extends WorkerEntrypoint {
+  ask(what, input) { return askInside(this.env, what, input); }
+  fields(table) { return larkInside(this.env).fields(table); }
+  page(table, query) { return larkInside(this.env).page(table, query); }
 }
 
 export default { fetch: handleRequest };

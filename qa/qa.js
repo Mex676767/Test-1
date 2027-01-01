@@ -269,6 +269,7 @@ agentPicker = attachAgentPicker($("agentPicker"), {
   onOpen: () => { if (!login) agentPicker.setMessage(loginProblem || "Sign in with LiveChat in Settings (⚙) first."); },
 });
 if (new URLSearchParams(location.search).get("preview") === "1") {
+  loginProblem = "Demo: this report reads real chats, so it only works in the real app.";
   const examples = buildExamples();
   const toolbar = document.createElement("div");
   toolbar.className = "qc-preview";

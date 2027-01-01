@@ -34,3 +34,5 @@ jobs:
         run: node scripts/claim-server-smoke.mjs
       - name: Clean-up server in the real Workers runtime (without Lark keys)
         run: node scripts/cleanup-server-smoke.mjs
+      - name: Import jobs with the Workers they need in the real Workers runtime (without Lark keys)
+        run: node scripts/import-jobs-smoke.mjs

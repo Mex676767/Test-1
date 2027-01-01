@@ -298,7 +298,7 @@ Go-live and the way back, with every command: `BONUS-DATES-GUIDE.md`. The script
 
 - **Where it comes from:** the site tells the Worker twice, in requests that can never hold up a claim: `claimdate` (from `/claim-log`: claim, undo, Grace activated or undone, with the time of the click) and `casedate` (from a saved case: the bonuses on it while Claim Secret is ticked). When the Worker does not answer they wait in KV like the claims (`profile-out:...:claimdate`, `:casedate`).
 - **What is written:** `profile-server/src/bonus-dates.js` keeps the claims of every case (`bd:<record id>`) and takes the newest open one of each bonus. A claim of the log counts before a tick by hand on the same case, so it is one claim. Undo = the one before it, or an empty cell. A newer date in the cell that is not from the app stays.
-- **Player without a profile row:** the dates wait; nothing is added for them. They are written when the row is there.
+- **Player without a profile row:** the dates wait; nothing is added for them. They are written when the row is there: with the player's next claim, or by the daily check. A player with only an activation has nothing that differs, so the check asks for every profile row made since the last check (`datesWoken`, and one day more) that has no Grace Activated.
 - **Problem list:** `date:<player>` = Lark refused a date (usually a missing column; its name is in the line) or did not answer 5 times. It is tried every hour; Retry tries now.
 - **Daily check:** after `--save` it compares every date with the last open claim of the claim database (`date-check.js`), lists each row that differs (`dates:<record id>`) and never changes one. "Ticked by hand" is counted, not listed. So is a claim that is open in the claim log while its row in Customer Approaching has no tick, or a tick for another bonus (`undone`; the claim log takes a claim back only when the same agent undoes it), when the date is right without it. A difference is usually a claim on a site that does not tell this Worker: `bonus-dates.mjs --save` adds it. It does not take back a claim that was undone on such a site after it was added here.
 - **Deleted rows of Customer Approaching:** whose claim it was is kept in the hub (`case_players`), so the totals and the dates still work. What does need the rows: the lookup (previous cases, a free bonus today, Birthday once a year), editing a case, the needs-attention list, QA export, `profile-topup.mjs` and `bonus-dates.mjs`.
@@ -317,6 +317,16 @@ Go-live, with every command, and what never to do after the first delete: `AUTO-
 - **The site's lists:** `/qa-export` and the QA tab give the deleted rows after the table, in pages with a cursor that starts with `copy:`. A row that is deleted between two pages can come twice: use the record ID as the key. Copies not readable = an error, never a shorter list. A claim Worker that does not know these questions is an error too. The ticket list asks only for copies with a ticket.
 - **Warnings** are on the admin page, section Player Profile, and in the log.
 - **Cannot be undone:** there is no code that puts a row back. `/qa-export` gives the main columns of a deleted row; all columns are in the database of the Worker (`copies.fields`).
+
+## 19. Import jobs inside Cloudflare (temporary)
+
+Worker `rtn-import-jobs` (`jobs-server/`), every command in `IMPORT-JOBS-GUIDE.md`. It runs three scripts that QA checked before, with their own code: April to June claims, the inquiries of players who got a profile row later, and the dry run of Grace Activated.
+
+- **No keys:** it has no secrets and no address. Lark and the profile questions go through `InsideJobs` (`profile-server/src/inside.js`, `askInside` in `routes.js`), a private entry only another Worker of this account can use; it only offers what the scripts ask. The claim database is asked through its Durable Object.
+- **Turns** (`src/runner.js`): a script needs longer than one alarm may take. Every answer is written down; the next turn starts the script from the top with the same answers and goes on where it was. The notes have player names and are deleted at the end of a run.
+- **Safety:** during a dry run every question that writes is refused. An import starts only with the number of the last good dry run (60 minutes), not between 13:30 and 17:30, and only when the script reads the same again. Nothing runs between 14:30 and 17:30.
+- **Memory:** June alone has 19,000 rows. Cells are made smaller before they are kept (`lean`). Measured with full-size made-up tables: 60 to 70 MB of the 128 MB.
+- **Take it out:** the last step of the guide.
 
 ## 10b. Claims and inquiries Lark did not take
 

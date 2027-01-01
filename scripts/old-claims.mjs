@@ -16,6 +16,7 @@
 //
 // Needs LARK_APP_ID, LARK_APP_SECRET and LARK_BASE_APP_TOKEN (it only READS Lark tables), and, except for --test, CLAIM_LOG_URL
 // and CLAIM_LOG_SECRET. It never writes to a Lark table, and prints numbers, record IDs and column names, never a player.
+import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { claimAddress } from "../functions/_lib/claim-server.js";
 import { initEnv, listFields, searchPage, toDisplay } from "../functions/_lib/lark.js";
@@ -120,15 +121,17 @@ const sumOf = (list) => list.reduce((sum, one) => ({ rows: sum.rows + one.rows, 
 const same = (a, b) => a.rows === b.rows && a.amounts === b.amounts && a.cents === b.cents;
 const show = (one) => `${count(one.rows)} / ${count(one.amounts)} / ${money(one.cents)}`;
 
-export async function oldClaims({ env, mode = "dry-run", early = false, months = early ? EARLY : MONTHS, later = MONTHS, newest = MONTHS.at(-1), profileTables = PROFILE_TABLES, fetcher = fetch, pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = console.log, dryRuns, question, now }) {
-  const lark = Object.fromEntries(["LARK_APP_ID", "LARK_APP_SECRET", "LARK_BASE_APP_TOKEN"].map((name) => [name, String(env[name] || "").trim()]));
+export async function oldClaims({ env, mode = "dry-run", early = false, months = early ? EARLY : MONTHS, later = MONTHS, newest = MONTHS.at(-1), profileTables = PROFILE_TABLES, reader = null, fetcher = fetch, pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = console.log, dryRuns, question, now }) {
+  // reader: the jobs Worker (jobs-server/) reads Lark through the profile Worker, and has no keys.
+  const { listFields: fieldsOf, searchPage: pageOf } = reader || { listFields, searchPage };
+  const lark = reader ? {} : Object.fromEntries(["LARK_APP_ID", "LARK_APP_SECRET", "LARK_BASE_APP_TOKEN"].map((name) => [name, String(env[name] || "").trim()]));
   for (const [name, value] of Object.entries(lark)) if (!value) throw new Error(`${name} is empty. Set it again.`);
-  initEnv(lark); // nothing else: the script goes to Lark by itself, one call at a time
+  if (!reader) initEnv(lark); // nothing else: the script goes to Lark by itself, one call at a time
 
   if (mode === "test") {
     let ok = true;
     for (const month of early ? [...months, newest, ...profileTables] : months) {
-      try { await searchPage(month.table, [], { pageSize: 1 }); log(`${month.name}: OK`); }
+      try { await pageOf(month.table, [], { pageSize: 1 }); log(`${month.name}: OK`); }
       catch (error) { ok = false; log(`${month.name}: ${Number.isFinite(error?.code) ? `Lark error ${error.code}` : "no answer from Lark"}`); }
       await pause(300);
     }
@@ -162,12 +165,12 @@ export async function oldClaims({ env, mode = "dry-run", early = false, months =
   const patient = async (read) => { for (let attempt = 0; ; attempt++) { try { return await read(); } catch (error) { if (attempt >= 4 || (Number.isFinite(error?.code) && !error.retryable)) throw error; await pause(3_000 * (attempt + 1)); } } };
   const readTable = async (month) => {
     const wanted = month.total ? MONTH_TOTAL : [...WANTED, ...(month.made ? [month.made] : [])], needed = month.total ? MONTH_TOTAL : [...NEEDED, ...(month.made ? [month.made] : [])];
-    const has = new Set((await patient(() => listFields(month.table, undefined, { force: true }))).map((field) => field.field_name)), missing = wanted.filter((name) => !has.has(name));
+    const has = new Set((await patient(() => fieldsOf(month.table, undefined, { force: true }))).map((field) => field.field_name)), missing = wanted.filter((name) => !has.has(name));
     if (missing.some((name) => needed.includes(name))) throw new Error(`${month.name}: the table has no column ${missing.filter((name) => needed.includes(name)).join(", ")}.`);
     const rows = [];
     let pageToken = "";
     do {
-      const page = await patient(() => searchPage(month.table, [], { pageToken, fieldNames: wanted.filter((name) => has.has(name)) }));
+      const page = await patient(() => pageOf(month.table, [], { pageToken, fieldNames: wanted.filter((name) => has.has(name)) }));
       rows.push(...page.items); pageToken = page.next;
       await pause(300);
     } while (pageToken);
@@ -204,7 +207,7 @@ export async function oldClaims({ env, mode = "dry-run", early = false, months =
       const from = rows.length;
       let pageToken = "";
       do {
-        const page = await patient(() => searchPage(table, [], { pageToken, automaticFields: true, fieldNames: MONTH_TOTAL }));
+        const page = await patient(() => pageOf(table, [], { pageToken, automaticFields: true, fieldNames: MONTH_TOTAL }));
         for (const { record_id: recordId, created_time: made, fields = {} } of page.items) {
           try { rows.push({ recordId, createdAt: Number(made) || 0, username: text(fields.Username), brand: text(fields.Brand), cents: centsIn(fields["Total Claim"]) ?? 0 }); } catch (_) { bad += 1; }
         }
@@ -233,6 +236,8 @@ export async function oldClaims({ env, mode = "dry-run", early = false, months =
       `Players without a profile row: ${count(wouldBe.noRow.players)} (RM${money(wouldBe.noRow.cents)}), ${count(wouldBe.only.players)} of them (RM${money(wouldBe.only.cents)}) have claims from April to June only`,
       `Not for the Player Profile (no username, or a brand without a profile table): ${count(wouldBe.noPlayer.rows)} rows (RM${money(wouldBe.noPlayer.cents)})`,
     ];
+    // Stands for exactly these claims: the numbers alone could be the same with another claim.
+    lines.push(`List of claims: ${createHash("sha256").update(rows.map((row) => JSON.stringify([row.case_id, row.source, centsOf(row.amount), row.at, row.username, row.brand, row.inquiry])).sort().join("\n")).digest("hex").slice(0, 8)}`);
     for (const line of lines) log(line);
     if (profiles.bad) log(`Total Claim cannot be read in ${count(profiles.bad)} profile rows: left out here.`);
     if (wouldBe.fresh.length) log(`  Profile rows, only because of April to June: ${some(wouldBe.fresh.map((one) => `${one.recordId} RM${money(one.gap)}`))}`);

@@ -38,9 +38,10 @@ export function goLiveCheck({ part, url, tables, dryRuns = dryRunFile, question 
     },
     async confirm(dryRun, numbers, what) {
       log(`\nDry run of ${clock(dryRun.at)}:\n${indent(dryRun.numbers)}`);
-      log(JSON.stringify(numbers) === JSON.stringify(dryRun.numbers) ? "Read again just now: the same numbers." : `CHANGED since the dry run. The numbers now:\n${indent(numbers)}`);
+      const same = JSON.stringify(numbers) === JSON.stringify(dryRun.numbers);
+      log(same ? "Read again just now: the same numbers." : `CHANGED since the dry run. The numbers now:\n${indent(numbers)}`);
       log(`\n${what}`);
-      if (String(await question("Type YES to go on: ")).trim() !== "YES") throw new Error("Not confirmed. Nothing was written and nothing was turned ON.");
+      if (String(await question("Type YES to go on: ", { numbers, before: dryRun.numbers })).trim() !== "YES") throw new Error("Not confirmed. Nothing was written and nothing was turned ON.");
     },
   };
 }

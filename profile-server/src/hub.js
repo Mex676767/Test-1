@@ -199,7 +199,8 @@ export class ProfileHub {
     this.sql.exec(`INSERT OR REPLACE INTO rows (${COLUMNS.join(", ")}) VALUES (${COLUMNS.map(() => "?").join(", ")})`, ...COLUMNS.map((column) => entry[column]));
     const before = known ? chatsOf(JSON.parse(known.fields)) : [], chats = chatsOf(JSON.parse(entry.fields));
     for (const chat of before) if (!chats.includes(chat)) this.sql.exec("DELETE FROM chats WHERE chat = ? AND record_id = ?", chat, entry.record_id);
-    for (const chat of chats) if (!before.includes(chat)) this.sql.exec("INSERT OR IGNORE INTO chats (chat, record_id) VALUES (?, ?)", chat, entry.record_id);
+    // A row that was gone may have been left out when the table was filled.
+    for (const chat of chats) if (known?.gone_at || !before.includes(chat)) this.sql.exec("INSERT OR IGNORE INTO chats (chat, record_id) VALUES (?, ?)", chat, entry.record_id);
   }
   // What the app wrote or read: `fields` may be a part of the row. A lookup's reading never goes over what the app just wrote.
   keepRow(player, row, { lookup = false } = {}) {

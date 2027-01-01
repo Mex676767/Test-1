@@ -36,11 +36,19 @@
   };
 
   // What belongs to the admin preview is not shown to agents; the page appears once the example player is in.
-  document.head.append(Object.assign(document.createElement("style"), { textContent: "html:not(.demo-ready) body { visibility: hidden; } #unknownChatsTab, .hw-preview-switch, .preview-example-control, .preview-readonly-note, .preview-mode-badge, .preview-reset-btn { display: none !important; } .demo-away { margin: 40px 24px; color: var(--text-muted); text-align: center; line-height: 1.6; }" }));
-  // The other pages of the app (Blast, Knowledge, QA, this admin page) are never opened inside the demo.
+  document.head.append(Object.assign(document.createElement("style"), { textContent: "html:not(.demo-ready) body { visibility: hidden; } .hw-preview-switch, .preview-example-control, .preview-readonly-note, .preview-mode-badge, .preview-reset-btn { display: none !important; } .demo-away { margin: 40px 24px; color: var(--text-muted); text-align: center; line-height: 1.6; }" }));
+  // Knowledge and QA open with examples; both pages lock themselves for that (see the top of their index.html). Blast is never opened inside the demo.
   new MutationObserver(() => {
-    for (const frame of document.querySelectorAll("iframe[data-src]")) frame.replaceWith(Object.assign(document.createElement("p"), { className: "demo-away", textContent: "This tab opens in the real app. The demo has Retention and Tickets." }));
+    for (const frame of document.querySelectorAll("iframe[data-src]")) {
+      if (frame.dataset.src === "/qa/index.html" || frame.dataset.src === KNOWLEDGE) continue; // app.js adds ?preview=1 to QA: its made-up chats
+      if (frame.dataset.src === "/knowledge/index.html") { frame.dataset.src = KNOWLEDGE; frame.addEventListener("load", () => sendTheme(frame)); continue; }
+      frame.replaceWith(Object.assign(document.createElement("p"), { className: "demo-away", textContent: "This tab opens in the real app. The demo has the other tabs." }));
+    }
   }).observe(document, { childList: true, subtree: true });
+
+  const KNOWLEDGE = "/knowledge/index.html?demo=1";
+  const sendTheme = (frame) => frame.contentWindow?.postMessage({ source: "ca-demo", type: "theme", light: document.documentElement.dataset.theme === "light" }, "*");
+  new MutationObserver(() => { const frame = document.querySelector("#knowledgeView iframe"); if (frame?.src) sendTheme(frame); }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 
   const tell = (type, data) => { if (window.parent !== window) window.parent.postMessage({ source: "ca-demo", type, ...data }, location.origin); };
   const all = (selector, where = document) => [...where.querySelectorAll(selector)];

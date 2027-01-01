@@ -74,7 +74,9 @@ test("the username of a chat is found in the Player Profile when P&L has no link
   keep({ "Latest LC Link": link("CHAT77") }); w.hub.all("DELETE FROM chats");
   assert.deepEqual(await ask("CHAT77"), { ok: true, found: true, username: "player1" }); assert.equal((await ask("CHAT77", "VS")).found, false); assert.equal((await ask("CHAT78")).found, false); assert.equal((await ask("CHAT7")).found, false, "only the whole chat ID");
   keep({ "Latest LC Link": link("CHAT78"), "Latest TG Link": link("CHAT79") }); assert.deepEqual(await Promise.all(["CHAT77", "CHAT78", "CHAT79"].map(async (chat) => (await ask(chat)).found)), [false, true, true]);
-  w.hub.all("UPDATE rows SET gone_at = 1"); assert.equal((await ask("CHAT78")).found, false); w.hub.all("UPDATE rows SET gone_at = 0"); keep({ "Latest LC Link": link("CHAT77") });
+  w.hub.all("UPDATE rows SET gone_at = 1"); assert.equal((await ask("CHAT78")).found, false);
+  // The table is filled while the row is gone; the row comes back with the same link.
+  w.hub.all("DELETE FROM chats"); await w.hub.storage.delete("chatsReady"); assert.equal((await ask("CHAT78")).found, false); keep({}); assert.equal((await ask("CHAT78")).found, true); keep({ "Latest LC Link": link("CHAT77") });
   w.tables[T.pnl].values().next().value.fields["Live Chat link"] = "https://my.livechatinc.com/chats/CHAT77/TH1"; w.sent.length = 0; assert.equal((await ask("CHAT77")).found, true); assert.equal(w.sent.length, 0, "P&L knows it: the profile is not asked");
 });
 
