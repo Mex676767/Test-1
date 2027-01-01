@@ -36,7 +36,7 @@
   };
 
   // What belongs to the admin preview is not shown to agents; the page appears once the example player is in.
-  document.head.append(Object.assign(document.createElement("style"), { textContent: "html:not(.demo-ready) body { visibility: hidden; } #bonusAdminView, #unknownChatsTab, .hw-preview-switch, .preview-example-control, .preview-readonly-note, .preview-mode-badge, .preview-reset-btn { display: none !important; } .demo-away { margin: 40px 24px; color: var(--text-muted); text-align: center; line-height: 1.6; }" }));
+  document.head.append(Object.assign(document.createElement("style"), { textContent: "html:not(.demo-ready) body { visibility: hidden; } #unknownChatsTab, .hw-preview-switch, .preview-example-control, .preview-readonly-note, .preview-mode-badge, .preview-reset-btn { display: none !important; } .demo-away { margin: 40px 24px; color: var(--text-muted); text-align: center; line-height: 1.6; }" }));
   // The other pages of the app (Blast, Knowledge, QA, this admin page) are never opened inside the demo.
   new MutationObserver(() => {
     for (const frame of document.querySelectorAll("iframe[data-src]")) frame.replaceWith(Object.assign(document.createElement("p"), { className: "demo-away", textContent: "This tab opens in the real app. The demo has Retention and Tickets." }));
