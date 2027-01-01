@@ -103,6 +103,63 @@ test("a 12hour Booster is not in Total Claim, and can go", async (t) => {
   assert.equal(w.profile(w.profileId)["Total Claim"], -500); assert.equal(await reason(w, id), "free");
 });
 
+// Claim Secret ticked by hand, without an amount. In the table since before the profile Worker kept claims, so no ledger knows it.
+const PLAYER = { username: "player1", brand: "RM", group: "ZYRA", key: "RM|player1" };
+const ticked = (w, inquiry = "Reload - Ang Pao", { caseId, ...over } = {}) => {
+  const id = w.openCase({ Inquiry: [].concat(inquiry), Status: "Given", "Claim Secret": true, ...over });
+  for (const name of [].concat(inquiry)) w.hub.all("INSERT INTO inquiries (case_id, player, brand, username, grp, inquiry, col, count, at, day, week, todo, month_only, tab, line, shown) VALUES (?, 'RM|player1', 'RM', 'player1', 'ZYRA', ?, 'Internal bonus', 1, ?, '2026-12-20', '2026-12-14', 0, 0, '', 0, '')", id, name, Date.now());
+  w.hub.all("INSERT OR REPLACE INTO cases (case_id, player, at, seen, tbl) VALUES (?, 'RM|player1', ?, ?, '')", id, Date.now(), Date.now());
+  for (const name of [].concat(inquiry)) w.profile(w.profileId)[`Last ${name}`] = w.tables[T.ca].get(id).created_time;
+  return id;
+};
+test("ticked without an amount, and no claim anywhere: it goes when its inquiry is counted and its date is in the profile", async (t) => {
+  const w = await start(t), ids = ["Reload - Ang Pao", "Christmas Promotion", "Redeem Code"].map((name) => ticked(w, name));
+  await old(w); await dry(w);
+  for (const id of ids) assert.equal(await reason(w, id), "free");
+  const done = await w.run("delete", 500);
+  assert.equal(done.deleted, 3); assert.deepEqual(w.rowsLeft(), [w.newest]); assert.equal(JSON.parse(w.copyOf(ids[0]).fields)["Claim Secret"], true);
+});
+const NO_MONEY_KEEPS = {
+  "an amount, and no claim for it": [field("Released amount", 18), "claim"],
+  "an amount of 0": [field("Released amount", 0), "claim"],
+  "an amount that cannot be read": [field("Released amount", "ten"), "unread"],
+  "only the letters RM in the amount": [field("Released amount", "RM"), "claim"],
+  "a line in the claim log": [(w, id) => w.claimLine(id, 18, { inquiry: "Reload - Ang Pao", at: Date.now() - 2 * DAY }), "claim"],
+  "a line without an amount in the claim log": [(w, id) => w.claimLine(id, null, { inquiry: "Reload - Ang Pao", at: Date.now() - 2 * DAY }), "claim"],
+  "a claim that was undone in the claim log": [(w, id) => { for (const [amount, program] of [[18, "reload"], [-18, "undo:reload"]]) w.claimLine(id, amount, { program, inquiry: "Reload - Ang Pao", at: Date.now() - 2 * DAY }); }, "claim"],
+  "only an undo in the claim log": [(w, id) => w.claimBook.sql.exec("INSERT INTO undos (key, case_id, chat, thread, account, agent, brand, at, tries, done) VALUES ('test', ?, 'CHAT1', 'TH', 'lc1', 'Amy', 'RM', ?, 0, 1)", id, Date.now() - 2 * DAY), "claim"],
+  "an old claim": [(w, id) => w.oldClaim(18, { case_id: id }), "claim"],
+  "an old claim without an amount": [(w, id) => w.oldClaim(null, { case_id: id }), "claim"],
+  "an old claim without an amount, of another player": [(w, id) => w.oldClaim(null, { case_id: id, username: "player2" }), "claim"],
+  "money in the player's ledger": [async (w, id) => w.ledgerFor("RM|player1").seed({ player: PLAYER, claims: [{ caseId: id, cents: 1_800, counter: "Reload - Ang Pao", at: 1 }] }), "claim"],
+  "a claim of another player": [(w, id) => w.hub.all("INSERT OR REPLACE INTO case_players (case_id, player) VALUES (?, 'RM|player2')", id), "owner"],
+  "no date in the Player Profile": [(w) => { delete w.profile(w.profileId)["Last Reload - Ang Pao"]; }, "date"],
+  "no date, and not Given": [(w, id) => { field("Status", "Solved")(w, id); delete w.profile(w.profileId)["Last Reload - Ang Pao"]; }, "date"],
+  "an older date in the Player Profile": [(w) => { w.profile(w.profileId)["Last Reload - Ang Pao"] -= DAY; }, "date"],
+  "a second bonus without its date": [(w, id) => { const row = w.tables[T.ca].get(id); row.fields.Inquiry = ["Reload - Ang Pao", "Redeem Code"]; }, "date"],
+  "a bonus that has no date": [field("Inquiry", ["Free Spin"]), "nodate"],
+  "no bonus at all": [field("Inquiry", ["PG Maintenance"]), "nodate"],
+  "no inquiry": [field("Inquiry", []), "nodate"],
+  "the inquiry was never counted": [(w) => { w.hub.all("DELETE FROM inquiries"); w.hub.all("DELETE FROM cases"); }, "inquiry"],
+  "no Player Profile row": [(w) => { w.tables[T.ZYRA].delete(w.profileId); }, "noprofile"],
+  "no username": [field("Username", ""), "player"],
+  "changed a moment ago": [(w, id) => { w.tables[T.ca].get(id).last_modified_time = Date.now() - HOUR; }, "edited"],
+};
+for (const [name, [change, why]] of Object.entries(NO_MONEY_KEEPS)) test(`ticked without an amount, it stays: ${name}`, async (t) => {
+  const w = await start(t), id = ticked(w); await old(w);
+  await change(w, id); await dry(w);
+  assert.equal(await reason(w, id), why);
+  await w.run("delete");
+  assert.ok(w.rowsLeft().includes(id)); assert.equal(deletes(w).length, 0);
+});
+test("ticked without an amount: a claim that comes in between the copy and the delete keeps the row", async (t) => {
+  const w = await start(t), id = ticked(w); await old(w); await dry(w);
+  await w.cleanup.start({ kind: "delete", limit: 500 });
+  for (let i = 0; i < 50 && !w.copyOf(id); i++) await w.ring(1);
+  assert.ok(w.copyOf(id)); w.claimLine(id, 18, { inquiry: "Reload - Ang Pao", at: Date.now() - 2 * DAY }); await w.ring();
+  assert.ok(w.rowsLeft().includes(id)); assert.equal(deletes(w).length, 0);
+});
+
 test("an old inquiry line counts only when this case alone can be it", async (t) => {
   const w = await start(t), at = Date.parse("2026-12-20T11:22:10+08:00"), minute = Date.parse("2026-12-20T11:22:00+08:00");
   w.hub.all("INSERT INTO inquiries (id, case_id, player, brand, username, grp, inquiry, col, count, at, day, week, todo, month_only, tab, line, shown) VALUES (5, '', 'RM|player1', 'RM', 'player1', 'ZYRA', 'PG Maintenance', 'PG Maintenance', 1, ?, '2026-12-20', '2026-12-14', 0, 0, '0pqEcv', 5, '')", minute);
