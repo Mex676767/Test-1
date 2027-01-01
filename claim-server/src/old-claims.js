@@ -103,7 +103,7 @@ export class ClaimBookWithOld extends ClaimBook {
     if (!(await this.state()).copied) throw bad("The Bonus Claim Log was not copied yet."); // an empty database is no answer
     const lines = [], undos = [];
     for (const some of parts([...new Set(cases.map(String))].filter(Boolean), 90)) {
-      for (const { case_id: caseId, amount, ...row } of this.all(`SELECT seq, case_id, thread, brand, program, inquiry, amount, at FROM lines WHERE case_id IN (${marks(some)})`, ...some)) lines.push({ ...row, caseId, cents: cents(amount) });
+      for (const { case_id: caseId, amount, ...row } of this.all(`SELECT seq, case_id, thread, brand, program, inquiry, amount, at FROM lines WHERE case_id IN (${marks(some)})`, ...some)) lines.push({ ...row, caseId, amount, cents: cents(amount) }); // amount: null is not RM0
       for (const row of this.all(`SELECT case_id, at, done FROM undos WHERE case_id IN (${marks(some)})`, ...some)) undos.push({ caseId: row.case_id, at: row.at, waits: !row.done });
     }
     return { lines, undos };

@@ -3,6 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { allowedAt, DELETE_FROM, DRY_FROM, COPY_FROM } from "../cleanup-server/src/cleanup.js";
+import { handler as claimLog } from "../functions/claim-log.js";
 import { cleanupWorld, DAY, HOUR, MIN, T } from "./cleanup-world.mjs";
 
 const dry = (w) => w.run("dry");
@@ -172,6 +173,94 @@ test("ticked without an amount: a claim that comes in between the copy and the d
   for (let i = 0; i < 50 && !w.copyOf(id); i++) await w.ring(1);
   assert.ok(w.copyOf(id)); w.claimLine(id, 18, { inquiry: "Reload - Ang Pao", at: Date.now() - 2 * DAY }); await w.ring();
   assert.ok(w.rowsLeft().includes(id)); assert.equal(deletes(w).length, 0);
+});
+
+// Redeem Code, Ang Pao, Christmas and the 12hour Booster are claimed without an amount. As the widget does it: the claim goes to
+// /claim-log with an empty amount, then the case is saved with Claim Secret and nothing in Released amount.
+const PROGRAMS = { "Redeem Code": "redeemCode", "Reload - Ang Pao": "specialReload", "Christmas Promotion": "christmas", "12hour VIP Deposit Booster": "vipBooster" };
+const toLog = async (w, id, body, at = Date.now()) => {
+  const answer = await claimLog(w.event({ agentName: "Amy", username: "player1", brand: "RM", caRecordId: id, accountKey: "lc1", chatId: "CHAT1", threadId: `TH-${id}`, eventTime: at, ...body }));
+  assert.equal(answer.statusCode, 200, answer.body); assert.deepEqual(JSON.parse(answer.body).warnings, []); await w.settle();
+};
+const claimed = async (w, inquiry = "Redeem Code", amount = "") => {
+  const id = w.openCase(), at = Date.now(); await toLog(w, id, { claim: { program: PROGRAMS[inquiry], inquiry, amount } }, at);
+  assert.equal((await w.save(id, { inquiry: [inquiry], status: "Given", releasedAmount: "", releasedAmountRaw: "", claimSecret: true })).ok, true);
+  await w.settle(); await w.pass(10 * MIN);
+  return id;
+};
+const line = (w, id) => w.claimBook.all("SELECT program, inquiry, amount FROM lines WHERE case_id = ?", id);
+test("claimed without an amount, as the app does it: RM0 in the claim log, and the row can go; the daily check finds nothing after that", async (t) => {
+  const w = await start(t), ids = {}, total = w.profile(w.profileId)["Total Claim"];
+  for (const name of Object.keys(PROGRAMS)) ids[name] = await claimed(w, name);
+  for (const [name, id] of Object.entries(ids)) {
+    assert.deepEqual(line(w, id), [{ program: PROGRAMS[name], inquiry: name, amount: 0 }]);
+    const { fields } = w.tables[T.ca].get(id); assert.deepEqual([fields["Claim Secret"], fields["Released amount"] ?? null], [true, null]);
+  }
+  await old(w); await dry(w);
+  for (const [name, id] of Object.entries(ids)) assert.equal(await reason(w, id), "free", name);
+  const done = await w.run("delete", 500);
+  assert.equal(done.deleted, 4); assert.deepEqual(w.rowsLeft(), [w.newest]); assert.equal(w.profile(w.profileId)["Total Claim"], total);
+  await w.hub.storage.put("datesFilled", { at: 1, players: 1 }); w.dailyOn = true; w.restart();
+  const daily = async () => { const check = await w.hub.daily.check({ since: 0, add: false }); return [check.lost, check.low, check.missing.cases, check.dates.error, check.dates.differ.length]; };
+  assert.deepEqual(await daily(), [[], [], 0, undefined, 0]);
+  // Why such a row stays when it is not kept whose claim it was: the check would say that the dates are wrong.
+  w.hub.all("DELETE FROM case_players"); assert.equal((await daily())[4], 1);
+});
+const change = (sql, ...more) => (w, id) => w.claimBook.sql.exec(sql, ...more, id);
+const RM0_KEEPS = {
+  "no amount in the line (empty is not RM0)": [change("UPDATE lines SET amount = NULL WHERE case_id = ?"), "claim"],
+  "less than a cent in the line": [change("UPDATE lines SET amount = 0.004 WHERE case_id = ?"), "claim"],
+  "money in the line": [change("UPDATE lines SET amount = 18 WHERE case_id = ?"), "claim"],
+  "a minus amount in the line": [change("UPDATE lines SET amount = -18 WHERE case_id = ?"), "claim"],
+  "no time in the line": [change("UPDATE lines SET at = 0 WHERE case_id = ?"), "claim"],
+  "no bonus in the line": [change("UPDATE lines SET inquiry = '' WHERE case_id = ?"), "claim"],
+  "a second line without a bonus": [(w, id) => w.claimLine(id, 0, { program: "custom", inquiry: "", at: Date.now() - 2 * DAY }), "claim"],
+  "a second line with something that has no date": [(w, id) => { w.claimLine(id, 0, { program: "custom", inquiry: "Bonus check", at: Date.now() - 2 * DAY }); field("Inquiry", ["Redeem Code", "Bonus check"])(w, id); }, "nodate"],
+  "another bonus in the line": [change("UPDATE lines SET inquiry = 'Christmas Promotion' WHERE case_id = ?"), "claim"],
+  "a bonus without a date, on the row and in the line": [(w, id) => { change("UPDATE lines SET inquiry = 'Bonus check' WHERE case_id = ?")(w, id); field("Inquiry", ["Bonus check"])(w, id); w.ledgerFor("RM|player1").cases.delete(id); }, "nodate"],
+  "an undo that was pressed": [async (w, id) => { await toLog(w, id, { remove: true }, Date.now() - 2 * DAY); w.claimBook.sql.exec("UPDATE undos SET done = 1"); }, "claim"],
+  "an undo that was pressed and still waits": [(w, id) => toLog(w, id, { remove: true }, Date.now() - 2 * DAY), "ledger"],
+  "an undo as a line of its own": [(w, id) => w.claimLine(id, 0, { program: "undo:redeemCode", inquiry: "Redeem Code", at: Date.now() - 2 * DAY }), "claim"],
+  "a line of today": [(w, id) => w.claimLine(id, 0, { program: "redeemCode", inquiry: "Redeem Code", at: Date.now() - HOUR }), "edited"],
+  "a second line with money": [(w, id) => w.claimLine(id, 18, { program: "ltvTest", inquiry: "TOP LTV", at: Date.now() - 2 * DAY }), "claim"],
+  "a second line of RM0 with a bonus that is not on the row": [(w, id) => w.claimLine(id, 0, { program: "specialReload", inquiry: "Reload - Ang Pao", at: Date.now() - 2 * DAY }), "claim"],
+  "a second bonus on the row that is in no line": [field("Inquiry", ["Redeem Code", "Christmas Promotion"]), "claim"],
+  "Rescue Bonus too on the row": [field("Inquiry", ["Redeem Code", "Rescue Bonus"]), "claim"],
+  "an amount on the row": [field("Released amount", 18), "claim"],
+  "an amount of 0 on the row": [field("Released amount", 0), "claim"],
+  "an old claim": [(w, id) => w.oldClaim(null, { case_id: id }), "claim"],
+  "kept for another player": [(w) => w.hub.all("UPDATE case_players SET player = 'RM|player2'"), "owner"],
+  "not kept whose claim it was": [(w) => w.hub.all("DELETE FROM case_players"), "owner"],
+  "money in the player's ledger": [(w, id) => { const { cases } = w.ledgerFor("RM|player1"); cases.set(id, { ...cases.get(id), cents: 1_800 }); }, "claim"],
+  "another bonus in the player's ledger": [(w, id) => { const { cases } = w.ledgerFor("RM|player1"); cases.set(id, { ...cases.get(id), counter: "TOP LTV" }); }, "claim"],
+  "a change that waits in the player's ledger": [(w, id) => { const { cases } = w.ledgerFor("RM|player1"); cases.set(id, { ...cases.get(id), want: { after: null, at: 1 } }); }, "ledger"],
+  "no date in the Player Profile": [(w) => { delete w.profile(w.profileId)["Last Redeem Code"]; }, "date"],
+  "a date older than the claim, but newer than the row": [(w, id) => { change("UPDATE lines SET at = at + 7200000 WHERE case_id = ?")(w, id); }, "date"],
+  "the inquiry was never counted": [(w) => { w.hub.all("DELETE FROM inquiries"); w.hub.all("DELETE FROM cases"); }, "inquiry"],
+  "no Player Profile row": [(w) => { w.tables[T.ZYRA].delete(w.profileId); }, "noprofile"],
+};
+for (const [name, [alter, why]] of Object.entries(RM0_KEEPS)) test(`claimed without an amount, it stays: ${name}`, async (t) => {
+  const w = await start(t), id = await claimed(w); await old(w);
+  await dry(w); assert.equal(await reason(w, id), "free", "right before the change"); await alter(w, id); await dry(w);
+  assert.equal(await reason(w, id), why);
+  await w.run("delete");
+  assert.ok(w.rowsLeft().includes(id)); assert.equal(deletes(w).length, 0);
+});
+test("claimed without an amount: an older claim Worker does not say RM0 or empty, so the row stays", async (t) => {
+  const w = await start(t), id = await claimed(w); await old(w);
+  const real = w.workerEnv.CLAIM_LOG.get;
+  w.workerEnv.CLAIM_LOG.get = () => ({ ask: async (what, input) => { const got = await real().ask(what, input); if (what === "caselines") for (const one of got.lines) delete one.amount; return got; } });
+  await dry(w); assert.equal(await reason(w, id), "claim");
+});
+test("claimed on a PC whose clock is an hour late: the date in the profile is the one of the claim, and the row can go", async (t) => {
+  const w = await start(t), id = await claimed(w), early = w.tables[T.ca].get(id).created_time - HOUR; await old(w);
+  w.claimBook.sql.exec("UPDATE lines SET at = ?", early); w.profile(w.profileId)["Last Redeem Code"] = early; await dry(w);
+  assert.equal(await reason(w, id), "free");
+});
+test("two bonuses without an amount on one case: both with a line and a date, and the row can go", async (t) => {
+  const w = await start(t), id = await claimed(w); await toLog(w, id, { claim: { program: "specialReload", inquiry: "Reload - Ang Pao", amount: "" } });
+  await w.save(id, { inquiry: ["Redeem Code", "Reload - Ang Pao"], status: "Given", releasedAmount: "", claimSecret: true }); await w.settle(); await w.pass(10 * MIN); await old(w); await dry(w);
+  assert.equal(await reason(w, id), "free"); delete w.profile(w.profileId)["Last Reload - Ang Pao"]; await dry(w); assert.equal(await reason(w, id), "date");
 });
 
 test("an old inquiry line counts only when this case alone can be it", async (t) => {

@@ -63,8 +63,13 @@ export function prove(rows, { profiles, hub, ledger, lines, undos, old, oldCases
   for (const claim of open) openOn.set(claim.caseId, [...(openOn.get(claim.caseId) || []), claim]);
   for (const { caseId, at } of [...lines, ...undos]) newest.set(caseId, Math.max(newest.get(caseId) || 0, at));
   for (const undo of undos) if (undo.waits) waits.add(undo.caseId);
-  // Claim Secret ticked by hand, without money: nothing at all in the amount, and the claim database has no line, no undo (newest) and no old claim of this case.
-  const noMoney = (row) => row.fields["Claim Secret"] === true && !isSet(row.fields["Released amount"]) && !newest.has(row.id) && !oldCases.has(row.id);
+  // Claim Secret ticked, without money: nothing at all in the amount, and the claim database has no undo and no old claim of this
+  // case. Its lines are all exactly RM0 (the app logs Redeem Code, Ang Pao, Christmas and the 12hour Booster like that), or it has
+  // none (ticked by hand). `amount` is missing when the claim Worker is older: then the row stays.
+  const undone = new Set(undos.map(({ caseId }) => caseId)), linesOn = new Map();
+  for (const line of lines) linesOn.set(line.caseId, [...(linesOn.get(line.caseId) || []), line]);
+  const isRm0 = ({ amount, at, program }) => amount === 0 && at > 0 && !/^undo/i.test(program);
+  const noMoney = (row) => row.fields["Claim Secret"] === true && !isSet(row.fields["Released amount"]) && !undone.has(row.id) && !oldCases.has(row.id) && (linesOn.get(row.id) || []).every(isRm0);
   const one = (player) => profiles.get(player.key)?.length === 1 ? profiles.get(player.key)[0] : null;
   const totals = []; // of the players with one row
   for (const [key, mine] of profiles) if (mine.length === 1) { let cents = null; try { cents = centsIn(mine[0].fields[PF.total]) ?? 0; } catch (_) { } totals.push({ recordId: mine[0].recordId, player: key, brand: "", cents: cents ?? 0, unread: cents === null }); }
@@ -89,16 +94,31 @@ export function prove(rows, { profiles, hub, ledger, lines, undos, old, oldCases
     if (!profile) return "twoprofiles";
     const hasDate = (bonus, at) => timeIn(profile.fields[dateColumn(bonus)]) >= Math.max(1, at - MINUTE_MS);
 
+    let dated = claims; // the claims whose own time was compared with the profile
     if (noMoney(row)) {
-      const entry = ledger[row.id], bonuses = bonusesIn(names);
+      const entry = ledger[row.id], bonuses = bonusesIn(names), mine = linesOn.get(row.id) || [];
       // The app keeps an entry for every tick, also of RM0 (and --save-old did for the old rows). RM0 and the same bonus as on the
       // row: nothing of it is in Total Claim. Anything else in the ledger keeps the row.
       if (entry?.pending) return "ledger";
       if (entry && !(claim && ["applied", "base"].includes(entry.state) && entry.cents === 0 && entry.counter === claim.counter)) return "claim";
       if (facts.player && facts.player !== player.key) return "owner";
+      if (mine.length) {
+        // The row and the lines say the same bonuses. Each one has its date, not older than its claim.
+        const onRow = inquiriesOf(names), claimed = new Set(mine.flatMap(({ inquiry }) => inquiriesOf(inquiryNames(inquiry)).map(({ name }) => name)));
+        if (mine.some(({ inquiry }) => !inquiryNames(inquiry).length) || [...claimed].some((name) => !onRow.some((one) => one.name === name))) return "claim";
+        if (onRow.some(({ name, column }) => [INTERNAL, "Website bonus"].includes(column) && !claimed.has(name))) return "claim";
+        // The daily check needs the player of a logged claim when the row is gone.
+        if (!facts.player) return "owner";
+        for (const { inquiry, at } of mine) {
+          const its = bonusesIn(inquiryNames(inquiry));
+          if (!its.length) return "nodate";
+          if (!its.every((bonus) => hasDate(bonus, at))) return "date";
+        }
+        dated = mine;
+      }
       // The tick is what the "Claimed" column reads, whatever the Status says. So its bonus needs its date in the profile.
       if (!bonuses.length) return "nodate";
-      if (!bonuses.every((bonus) => hasDate(bonus, row.createdAt))) return "date";
+      if (!mine.length && !bonuses.every((bonus) => hasDate(bonus, row.createdAt))) return "date";
     } else if (hasClaim) {
       // The table and the claim database say the same: the amount, and every claimed bonus is on the row.
       const inRow = new Set(normalizeInquiries(names).map((name) => name.toLowerCase())), sum = claims.reduce((all, { cents }) => all + cents, 0);
@@ -117,7 +137,7 @@ export function prove(rows, { profiles, hub, ledger, lines, undos, old, oldCases
       }
     } else if (ledger[row.id]?.pending) return "ledger";
     // Every other bonus of a row that says Given: its "Claimed" column must not go back to "no".
-    const claimed = new Set(claims.flatMap(({ inquiry }) => bonusesIn(inquiryNames(inquiry))));
+    const claimed = new Set(dated.flatMap(({ inquiry }) => bonusesIn(inquiryNames(inquiry))));
     if (given(row) && bonusesIn(names).some((bonus) => !claimed.has(bonus) && !hasDate(bonus, row.createdAt))) return "date";
     if (activated(row) && !hasDate(GRACE_ACTIVATED, row.createdAt)) return "date";
     return hasInquiry ? (["same", "old"].includes(facts.inquiry) ? "" : "inquiry") : facts.inquiry === "none" ? "" : "inquiry";
