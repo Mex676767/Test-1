@@ -6,7 +6,7 @@
     // Demo for agents (admin page): /?demo=1&ticketDemo=1. The browser is told to block every request before anything else runs.
     if (new URLSearchParams(location.search).get("demo") === "1") {
       window.CA_DEMO = window.__AUTO_GREET_NO_BOOT = true;
-      document.write(`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${location.origin} 'unsafe-inline'; style-src ${location.origin} 'unsafe-inline'; img-src data: blob:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'"><script src="widget-demo.js?v=20270101-5"><\/script>`);
+      document.write(`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${location.origin} 'unsafe-inline'; style-src ${location.origin} 'unsafe-inline'; img-src data: blob:; connect-src 'none'; frame-src ${location.origin}/knowledge/index.html ${location.origin}/qa/index.html; form-action 'none'; base-uri 'none'"><script src="widget-demo.js?v=20270101-7"><\/script>`);
     } else if (window.self === window.top) {
       // Opened in a browser, not inside LiveChat: always the admin page. The old page with the test card is not online any more (owner, 1 January 2027).
       location.replace("/bonus-admin.html");

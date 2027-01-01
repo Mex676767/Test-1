@@ -64,7 +64,7 @@ function head(search) {
 test('/?demo=1: the browser is told to block every request before any other script or file', () => {
   const { window, written } = head('?demo=1');
   assert.deepEqual([window.CA_DEMO, window.__AUTO_GREET_NO_BOOT], [true, true]);
-  for (const rule of ["default-src 'none'", "connect-src 'none'", "frame-src 'none'", "form-action 'none'", 'img-src data: blob:;']) assert.ok(written.includes(rule), rule);
+  for (const rule of ["default-src 'none'", "connect-src 'none'", "frame-src https://site.test/knowledge/index.html https://site.test/qa/index.html;", "form-action 'none'", 'img-src data: blob:;']) assert.ok(written.includes(rule), rule);
   assert.ok(written.indexOf('Content-Security-Policy') < written.indexOf('widget-demo.js'));
   assert.ok(index.indexOf('CA_DEMO') < index.indexOf('<link') && index.indexOf('CA_DEMO') < index.indexOf('<script src'));
 });
@@ -95,6 +95,27 @@ test('the demo answers every address the widget knows by itself; no request goes
   assert.deepEqual(sent, []);
   window.sessionStorage.setItem('ca-livechat-agent-token:lc1', 'x');
   assert.deepEqual([window.sessionStorage.getItem('ca-livechat-agent-token:lc1'), window.localStorage.getItem('ca-livechat-agent-token:lc1'), window.sessionStorage.length], ['x', null, 1], 'its own memory, not the browser\'s');
+});
+
+test('Knowledge and QA in the demo lock themselves too: examples only, no request to an address that reads or saves real data', () => {
+  const lock = (file, search) => {
+    const html = read(file), written = [], window = {};
+    const code = html.match(/<script>([\s\S]*?)<\/script>\n/)[1];
+    assert.ok(html.indexOf(code) < html.indexOf('<link') && html.indexOf(code) < html.indexOf('src='), `${file}: locked before anything loads`);
+    vm.runInNewContext(code, { window, URLSearchParams, addEventListener() { }, location: { search, origin: 'https://site.test' }, document: { write: (text) => written.push(text) } });
+    return { window, rule: (name) => written.join('').match(new RegExp(`[";] ?${name} ([^;"]*)`))?.[1], written: written.join('') };
+  };
+  const knowledge = lock('knowledge/index.html', '?demo=1'), qa = lock('qa/index.html', '?preview=1');
+  assert.equal(knowledge.rule('connect-src'), 'https://site.test/knowledge/knowledge.json https://site.test/knowledge/game-tips/data.json', 'two files of the site, nothing live');
+  assert.equal(knowledge.rule('img-src'), 'https://site.test/knowledge/ data: blob:');
+  assert.equal(qa.rule('connect-src'), "'none'");
+  for (const page of [knowledge, qa]) for (const name of ['default-src', 'frame-src', 'form-action', 'base-uri']) assert.equal(page.rule(name), "'none'", name);
+  assert.ok(knowledge.window.CA_DEMO);
+  // Agents, QA and Leaders: nothing changes.
+  for (const [file, search] of [['knowledge/index.html', ''], ['knowledge/index.html', '?demo=0'], ['qa/index.html', '']]) { const page = lock(file, search); assert.deepEqual([page.written, page.window.CA_DEMO], ['', undefined], file); }
+  assert.match(read('knowledge/knowledge.js'), /ADMIN=\(\(\)=>\{if\(window\.CA_DEMO\)return false;/, 'no editor in the demo');
+  assert.match(demo, /"\/knowledge\/index\.html\?demo=1"/);
+  assert.match(app, /frame\.dataset\.src \+ \(previewMode \? "\?preview=1" : ""\)/, 'QA opens with its examples');
 });
 
 test('the admin page keeps the demo in a sandbox without its logins, and only listens to that frame', () => {

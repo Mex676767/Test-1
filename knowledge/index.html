@@ -2,6 +2,18 @@
 <html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8" />
+  <script>
+    // Demo for agents (admin page): only the guides and game tips that are files of this site. The browser blocks everything else.
+    if (new URLSearchParams(location.search).get("demo") === "1") {
+      window.CA_DEMO = { light: false };
+      document.write(`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${location.origin} 'unsafe-inline'; style-src ${location.origin} 'unsafe-inline'; img-src ${location.origin}/knowledge/ data: blob:; connect-src ${location.origin}/knowledge/knowledge.json ${location.origin}/knowledge/game-tips/data.json; frame-src 'none'; form-action 'none'; base-uri 'none'">`);
+      addEventListener("message", (event) => {
+        if (event.source !== window.parent || event.data?.source !== "ca-demo" || event.data.type !== "theme") return;
+        window.CA_DEMO.light = event.data.light === true;
+        window.syncTheme?.();
+      });
+    }
+  </script>
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>CS Knowledge</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
