@@ -71,7 +71,7 @@ try {
     post("/hook/lc1", { secret_key, action: "user_added_to_chat", payload: { chat_id: "A", thread_id: "T-A", user: { id: ME, type: "agent" } } }),
     post("/hook/lc1", { secret_key, action: "incoming_chat", payload: { chat: chatOf("B") } })]);
   await check((await post("/claim/lc1", { login: "me", chatId: "A", threadId: "T-A", by: "w" }, auth)).go === false, "the widget must wait while the server has the chat");
-  await wait(4500);
+  await wait(6500);
   await check(sent.length === 2 && ["A", "B"].every((id) => sent.filter((s) => s.chat_id === id && s.event.text === "Hello!").length === 1), `expected one greeting in each of 2 chats: ${JSON.stringify(sent)}`);
   await check(calls.filter((c) => c.action === "send_event").every((c) => c.auth === "Bearer agent-login"), "it must send as the agent");
   await check((await post("/claim/lc1", { login: "me", chatId: "A", threadId: "T-A", by: "w" }, auth)).done === true, "a greeted chat must be done");

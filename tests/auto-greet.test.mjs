@@ -86,10 +86,10 @@ test('only my own message or my own greeting counts as answered; a colleague, bo
 });
 
 test('settings default to off and the delay is fixed at 2 seconds', () => {
-  assert.deepEqual({ ...core.normalizeSettings(null) }, { enabled: false, messageNew: '', messageReturning: '', delayMs: 2000, live: true, replyTransferred: '', replyReassigned: '' });
-  assert.equal(core.SEND_DELAY_MS, 2000);
+  assert.deepEqual({ ...core.normalizeSettings(null) }, { enabled: false, messageNew: '', messageReturning: '', delayMs: 4000, live: true, replyTransferred: '', replyReassigned: '' });
+  assert.equal(core.SEND_DELAY_MS, 4000);
   for (const saved of [0, 500, 10000, -5, 'x']) {
-    assert.equal(core.normalizeSettings({ delayMs: saved }).delayMs, 2000, 'the delay is 2 s for everyone, whatever an old slider saved');
+    assert.equal(core.normalizeSettings({ delayMs: saved }).delayMs, 4000, 'the delay is 4 s for everyone, whatever an old slider saved');
   }
   assert.equal(core.normalizeSettings({ enabled: 'yes' }).enabled, false);
 });
@@ -257,7 +257,7 @@ test('a new chat is read at once and greeted exactly 2 s after it started, in a 
   assert.deepEqual([...await h.greeter.tick()], ['greeted']);
   assert.ok(h.calls.find((c) => c.action === 'get_chat').at < NOW + 200, 'the chat is read as soon as it is seen');
   assert.equal(h.sends().length, 1);
-  assert.equal(h.sends()[0].at, NOW + 2000, 'sent when the delay ends; a saved delay of 0 does not make it instant');
+  assert.equal(h.sends()[0].at, NOW + 4000, 'sent when the delay ends; a saved delay of 0 does not make it instant');
   await h.greeter.tick();
   assert.equal(h.sends().length, 1, 'the next check does not send again');
 });
@@ -294,7 +294,7 @@ test('a transferred chat counts the delay from the transfer time given by the ch
   assert.ok(late.sends()[0].at < NOW + 200, 'transferred 12 s ago: greeted at once');
   const soon = harness({ settings: ON, chats: () => [summary({ createdAt: old, transferredAt: NOW, lastMessageBy: 'elena@example.test' })], chatDetail: detail() });
   await soon.greeter.tick();
-  assert.equal(soon.sends()[0].at, NOW + 2000, 'transferred just now (the list gives whole seconds): the full delay is left');
+  assert.equal(soon.sends()[0].at, NOW + 4000, 'transferred just now (the list gives whole seconds): the full delay is left');
 });
 
 test('when the chat list has no transfer time, it is read from the "Transferred" entry in the conversation', async () => {
@@ -303,7 +303,7 @@ test('when the chat list has no transfer time, it is read from the "Transferred"
   const h = harness({ settings: ON, chats: () => [summary({ createdAt: NOW - 2 * 3600_000, lastMessageBy: 'ursula@example.test' })],
     chatDetail: detail([{ type: 'message', author_id: 'ursula@example.test', text: 'Hi Boss!' }, transfer]) });
   assert.deepEqual([...await h.greeter.tick()], ['greeted']);
-  assert.equal(h.sends()[0].at, NOW + 1200, '2 s after the transfer, not 2 s after the widget noticed it');
+  assert.equal(h.sends()[0].at, NOW + 3200, '4 s after the transfer, not 4 s after the widget noticed it');
   assert.equal(core.arrivedAtFromChat({ thread: { created_at: new Date(NOW - 9000).toISOString(), events: [transfer, { type: 'message', author_id: 'x', created_at: new Date(NOW).toISOString() }] } }), NOW - 800);
   assert.equal(core.arrivedAtFromChat(null), 0);
 });
@@ -311,7 +311,7 @@ test('when the chat list has no transfer time, it is read from the "Transferred"
 test('with no transfer time anywhere, a chat in an old conversation waits the delay from when the widget first sees it', async () => {
   const h = harness({ settings: ON, chats: () => [summary({ createdAt: NOW - 2 * 3600_000, lastMessageBy: 'ursula@example.test' })], chatDetail: detail() });
   await h.greeter.tick();
-  assert.equal(h.sends()[0].at, NOW + 2000);
+  assert.equal(h.sends()[0].at, NOW + 4000);
 });
 
 test('when LiveChat says to slow down (429), checking pauses for 10 s and then carries on', async () => {
@@ -497,7 +497,7 @@ test('a pushed new chat, transfer, or being added to a chat is greeted 2 s after
     h.sockets[0].push(action, payload);
     await h.greeter.pushesDone();
     assert.equal(h.sends().length, 1, action);
-    assert.equal(h.sends()[0].at, at + 2000, `${action}: sent 2 s after the push`);
+    assert.equal(h.sends()[0].at, at + 4000, `${action}: sent 4 s after the push`);
     assert.equal(h.lists(), lists, `${action}: no chat list request was needed`);
     h.sockets[0].push(action, payload);
     await h.greeter.pushesDone();
