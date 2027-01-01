@@ -97,6 +97,21 @@ test('the admin page keeps the demo in a sandbox without its logins, and only li
   assert.doesNotMatch(bonuses, /fetch\(|agentToken|savedLiveChatToken/);
 });
 
+test('the demo listens to our own admin page only: a message of another website that frames it does nothing', async () => {
+  const done = [], parent = {}; let listen;
+  const window = { CA_DEMO: true, parent, applyTheme: (theme) => done.push(theme), fetchConfiguredBonusPrograms: () => { done.push('configs'); return new Promise(() => { }); } };
+  const context = vm.createContext({ window, URL, Response, location: { href: 'https://site.test/?demo=1', origin: 'https://site.test' }, addEventListener: (type, run) => { if (type === 'message') listen = run; },
+    document: { createElement: () => ({}), head: { append() { } }, addEventListener() { } }, MutationObserver: class { observe() { } } });
+  vm.runInContext(demo, context);
+  const messages = [{ source: 'ca-admin', type: 'theme', theme: 'light' }, { source: 'ca-admin', type: 'configs', configs: [{ key: 'x"><img src=x onerror=alert(1)>' }] }];
+  for (const origin of ['https://other.test', 'https://site.test.other.test', 'http://site.test', 'null', '', undefined]) for (const data of messages) listen({ source: parent, origin, data });
+  for (const data of messages) listen({ source: {}, origin: 'https://site.test', data });
+  assert.deepEqual(done, []);
+  for (const data of messages) listen({ source: parent, origin: 'https://site.test', data });
+  assert.deepEqual(done, ['light', 'configs'], 'the admin page still works');
+  assert.doesNotMatch(app, /data-program="\$\{d\.key\}"/, 'a key is never put into the page as it is');
+});
+
 test('all bonuses: every bonus of the widget has its line, and Halloween is over for every brand', () => {
   const keys = [...app.match(/const BONUS_CARD_TONES = \{([\s\S]*?)\};/)[1].matchAll(/(\w+):/g)].map((match) => match[1]);
   const how = [...bonuses.match(/const HOW = \{([\s\S]*?)\n  \};/)[1].matchAll(/^    (\w+):/gm)].map((match) => match[1]);

@@ -119,7 +119,8 @@
     setTimeout(() => { card.style.outline = card.style.outlineOffset = ""; }, 1600);
   }
   addEventListener("message", async (event) => {
-    if (window.parent === window || event.source !== window.parent || event.data?.source !== "ca-admin") return;
+    // Only our own admin page may speak to the demo: another website could put it in a frame too.
+    if (window.parent === window || event.source !== window.parent || event.origin !== location.origin || event.data?.source !== "ca-admin") return;
     const { type, key, group, option, theme } = event.data;
     if (type === "configs") {
       configs = event.data.configs;
