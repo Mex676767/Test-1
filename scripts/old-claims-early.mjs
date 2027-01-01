@@ -18,7 +18,7 @@ const centsOf = (amount) => (amount === null ? null : Math.round(amount * 100));
 const word = (value) => String(value ?? "").replace(/\s+/g, " ").trim().toLowerCase();
 const sum = (rows) => rows.reduce((all, { amount }) => all + (centsOf(amount) || 0), 0);
 
-// Is a claim of `rows` also in `later` (the tables from July on) under another record ID?
+// Is a claim of `rows` also in `later` (the claims from July on) under another record ID?
 //   sure  -> the same thread, amount and inquiry: the rule of the daily check (once in claim-totals.js). Not imported
 //   maybe -> the same player, amount, inquiry and day, but another thread or none. Imported, and shown: somebody has to look
 //   own   -> rows that are twice in `rows` by the first rule. Imported; the app counts such a claim once
@@ -37,7 +37,7 @@ export function twins(rows, later) {
 }
 
 // What the daily check would say with the old claims `early`, next to what it says without them.
-// profiles: [{ recordId, createdAt, username, brand, cents }]; later: the claims from July on, out of the monthly tables.
+// profiles: [{ recordId, createdAt, username, brand, cents }]; later: the claims from July on.
 //   fresh, bigger -> profile rows that are lower than their claims only because of `early`, or lower than before. checked: how
 //                    many of them the daily check looks at now (it only looks at new rows)
 //   noRow         -> players with claims in `early` and no profile row; only: without any later claim

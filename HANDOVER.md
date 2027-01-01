@@ -255,11 +255,13 @@ Worker **rtn-claim-log** (`claim-server/`), one Durable Object with SQL. **It is
 
 **April, May and June 2026** (`node scripts/old-claims.mjs --april-june`, with the same options; `scripts/old-claims-early.mjs`). Built on 31/12/2026, imported only when the tab `Old Claims 1` has lines with these months. They are for Total Claim only.
 - *April and May* are tables with one row for each PLAYER: one old claim with the total of the month, without bonus, chat and day, note "month total, no bonus name". The record ID gets the name of the month behind it, because a table that was copied from the month before has the same IDs. *June* is a normal monthly table; its day is "Date Claim", or else "Created on".
+- *Compared with the claim database, not with the tables of July to November* (since 01/01/2027; the owner may delete those). The old claims from July on come from the claim Worker (`oldclaims`: player, thread, inquiry, amount; only with the secret), the claims of the Bonus Claim Log from the December table, which has to stay. When the database has less than the numbers of 29/12/2026 (18,763 rows), the script stops.
 - *Not twice:* a June row that is in a later month (same record ID, or same thread, amount and inquiry) is left out. Same player, amount, inquiry and day, but another thread: imported, and shown with "LOOK".
-- *Dates of the last claims* (section 17) never see these months (`olddates`). So the claim Worker has to be deployed first; the import refuses an older one. The profile Worker needs no deploy.
-- *Daily check and new rows* use them by themselves. A month total has no bonus, so it moves no counter. The dry run says how many profile rows would be lower than their claims only because of these months; it uses the monthly tables and not the claim log, so it can differ a little from the daily check.
+- *Dates of the last claims* (section 17) never see these months (`olddates`). So the claim Worker has to be deployed first, before the dry run too: an older one does not know `oldclaims`. The profile Worker needs no deploy.
+- *Total Claim:* the script only reads the profile tables, and nothing adds these claims to a row that is there. Only a row the app adds later begins with them.
+- *Daily check and new rows* use them by themselves. A month total has no bonus, so it moves no counter. The dry run says how many profile rows would be lower than their claims only because of these months; it takes the claims of the claim log from the December table, so it can differ a little from the daily check.
 - *Way back:* `--april-june --remove` (typed YES) takes only these three months out of the database; their lines in the tab are deleted by hand, with a filter on "Source Table". A Total Claim that a new profile row began with stays.
-- The tables of April to June may only be deleted after the import and `--april-june --check`. The script needs the later tables too, so it does not run any more when one of them is gone.
+- The tables of April to June may only be deleted after the import and `--april-june --check`. The script without `--april-june` (July to December) does not run any more when one of its tables is gone; its work is done. The same for `scripts/inquiry-left-out.mjs`.
 
 ## 16. Player inquiries
 

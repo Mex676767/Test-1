@@ -63,6 +63,13 @@ export class ClaimBookWithOld extends ClaimBook {
     return { next: rows.length === LIST_ROWS ? rows.at(-1).case_id : "", rows: rows.map((row) => ({ id: row.case_id, source: row.source, cents: row.amount === null ? null : cents(row.amount), at: row.at })) };
   }
 
+  // The old claims with the player, the thread and the inquiry, for the double check of April, May and June in
+  // scripts/old-claims.mjs. That check read the monthly tables from July on before, and those may be deleted. Only read.
+  async oldclaims({ after }) {
+    const rows = this.all("SELECT case_id, username, brand, thread, inquiry, amount, at, source FROM old_claims WHERE case_id > ? ORDER BY case_id LIMIT ?", String(after || ""), LIST_ROWS);
+    return { next: rows.length === LIST_ROWS ? rows.at(-1).case_id : "", rows: rows.map(({ case_id: id, amount, ...row }) => ({ ...row, id, cents: amount === null ? null : cents(amount) })) };
+  }
+
   // ---- for the daily check of the profile Worker (profile-server/src/daily-check.js) ----
   // Only read, and only through the Durable Object binding: routes.js does not offer these on the internet.
   // One page of the claim log, undos too.
