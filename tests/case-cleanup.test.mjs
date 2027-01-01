@@ -4,6 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { allowedAt, DELETE_FROM, DRY_FROM, COPY_FROM } from "../cleanup-server/src/cleanup.js";
 import { handler as claimLog } from "../functions/claim-log.js";
+import { prove, REASONS, reasonText } from "../cleanup-server/src/proof.js";
 import { cleanupWorld, DAY, HOUR, MIN, T } from "./cleanup-world.mjs";
 
 const dry = (w) => w.run("dry");
@@ -47,15 +48,25 @@ test("the newest rows always stay, however many are free", async (t) => {
   assert.deepEqual(w.rowsLeft(), [second, third]); assert.ok(w.copyOf(first).gone);
 });
 
+test("every reason has its words, and the ledger's ones say the state and if it is RM0, never an amount", () => {
+  for (const [code, words] of Object.entries(REASONS)) assert.equal(reasonText(code), words);
+  assert.equal(reasonText("ledger-state|undone, RM0"), "the player's ledger has the claim in another state (undone, RM0)");
+  const now = Date.parse("2026-12-30T12:00:00+08:00"), at = now - 5 * DAY, row = { id: "recA", createdAt: at, modifiedAt: at, fields: { Username: "player1", Brand: "RM", Inquiry: ["Redeem Code"], "Claim Secret": true } };
+  const why = (entry) => prove([row], { profiles: new Map([["RM|player1", [{ recordId: "recP", fields: { "Last Redeem Code": at } }]]]), hub: { recA: { player: "", inquiry: "same" } }, ledger: { recA: entry }, lines: [], undos: [], old: [], oldCases: new Set(), ownerOfCase: () => "RM|player1" }, now).get("recA");
+  assert.deepEqual([why(undefined), why({ state: "base", cents: 0, counter: "Redeem Code" })], ["", ""]);
+  assert.equal(why({ state: "applied", cents: 12_345, counter: "Redeem Code" }), "ledger-amount|applied, not RM0");
+  assert.equal(why({ state: "player1", cents: 1, counter: "Redeem Code" }), "ledger-state|no known state, not RM0");
+});
+
 // What keeps a claim row. Each one is changed in one place only, and is right everywhere else.
 const field = (name, value) => (w, id) => { const row = w.tables[T.ca].get(id); if (value === undefined) delete row.fields[name]; else row.fields[name] = value; };
 const KEEPS = {
   "a Player D.O.B": [field("Player D.O.B", 0), "dob"],
   "a file": [field("Screenshot", [{ file_token: "boxfake", name: "a.png" }]), "file"],
-  "another amount": [field("Released amount", 19), "claim"],
-  "no amount (a difference of RM0)": [field("Released amount", undefined), "claim"],
-  "no tick at Claim Secret": [field("Claim Secret", false), "claim"],
-  "another bonus on the row": [field("Inquiry", ["TOP LTV"]), "claim"],
+  "another amount": [field("Released amount", 19), "claim-amount"],
+  "no amount (a difference of RM0)": [field("Released amount", undefined), "claim-amount"],
+  "no tick at Claim Secret": [field("Claim Secret", false), "claim-untick"],
+  "another bonus on the row": [field("Inquiry", ["TOP LTV"]), "claim-bonus"],
   "another player on the row": [field("Username", "player2"), "noprofile"],
   "a brand without a profile table": [field("Brand", "AS"), "player"],
   "an amount that cannot be read": [field("Released amount", "ten"), "unread"],
@@ -65,11 +76,15 @@ const KEEPS = {
   "a Total Claim that is too low": [(w) => { w.profile(w.profileId)["Total Claim"] = -17; }, "total"],
   "no date in the Player Profile": [(w) => { delete w.profile(w.profileId)["Last Grace Period"]; }, "date"],
   "an older date in the Player Profile": [(w) => { w.profile(w.profileId)["Last Grace Period"] -= DAY; }, "date"],
-  "it is not in the claim database": [(w) => w.claimBook.sql.exec("DELETE FROM lines"), "claim"],
-  "another amount in the claim database": [(w) => w.claimBook.sql.exec("UPDATE lines SET amount = 20"), "claim"],
-  "undone in the claim database": [(w, id) => w.claimLine(id, -18, { program: "undo:grace", inquiry: "Grace Period", at: Date.now() - 2 * DAY }), "claim"],
-  "it is not kept whose claim it was": [(w) => w.hub.all("DELETE FROM case_players"), "owner"],
-  "the ledger does not know it": [(w) => { const { ledger } = w.objects.get("RM|player1"); ledger.cases.clear(); for (const key of [...w.objects.get("RM|player1").storage.map.keys()]) if (key.startsWith("case:") || key.startsWith("c:")) w.objects.get("RM|player1").storage.map.delete(key); }, "ledger"],
+  "it is not in the claim database": [(w) => w.claimBook.sql.exec("DELETE FROM lines"), "claim-none"],
+  "another amount in the claim database": [(w) => w.claimBook.sql.exec("UPDATE lines SET amount = 20"), "claim-amount"],
+  "undone in the claim database": [(w, id) => w.claimLine(id, -18, { program: "undo:grace", inquiry: "Grace Period", at: Date.now() - 2 * DAY }), "claim-undone"],
+  "it is not kept whose claim it was": [(w) => w.hub.all("DELETE FROM case_players"), "owner-none"],
+  "the ledger has another state": [(w, id) => { const { cases } = w.ledgerFor("RM|player1"); cases.set(id, { ...cases.get(id), state: "undone", cents: 0 }); }, "ledger-state|undone, RM0"],
+  "the ledger has another amount": [(w, id) => { const { cases } = w.ledgerFor("RM|player1"); cases.set(id, { ...cases.get(id), cents: 1_700 }); }, "ledger-amount|applied, not RM0"],
+  "the ledger still waits": [(w, id) => { const { cases } = w.ledgerFor("RM|player1"); cases.set(id, { ...cases.get(id), want: { after: null, at: 1 } }); }, "ledger-waits|applied, not RM0"],
+  "kept for another player": [(w) => w.hub.all("UPDATE case_players SET player = 'RM|player2'"), "owner-other"],
+  "the ledger does not know it": [(w) => { const { ledger } = w.objects.get("RM|player1"); ledger.cases.clear(); for (const key of [...w.objects.get("RM|player1").storage.map.keys()]) if (key.startsWith("case:") || key.startsWith("c:")) w.objects.get("RM|player1").storage.map.delete(key); }, "ledger-none"],
   "another inquiry in the inquiry database": [(w) => w.hub.all("UPDATE inquiries SET inquiry = 'TOP LTV'"), "inquiry"],
   "the inquiry was never counted": [(w) => { w.hub.all("DELETE FROM inquiries"); w.hub.all("DELETE FROM cases"); }, "inquiry"],
 };
@@ -95,13 +110,14 @@ test("an undone claim goes when the row shows none either", async (t) => {
   const w = await start(t), id = await w.goodClaim();
   w.claimLine(id, -18, { program: "undo:grace", inquiry: "Grace Period", at: Date.now() }); await w.undo(id); await w.settle(); await w.pass(HOUR); await old(w);
   w.hub.all("DELETE FROM inquiries"); w.hub.all("DELETE FROM cases"); await dry(w);
-  assert.equal(await reason(w, id), "free"); w.tables[T.ca].get(id).fields["Released amount"] = 18; await dry(w); assert.equal(await reason(w, id), "claim");
+  assert.equal(await reason(w, id), "free"); w.tables[T.ca].get(id).fields["Released amount"] = 18; await dry(w); assert.equal(await reason(w, id), "claim-untick");
 });
 
 test("a 12hour Booster is not in Total Claim, and can go", async (t) => {
   const w = await start(t), id = await w.goodClaim(50, { inquiry: "12hour VIP Deposit Booster" });
   w.profile(w.profileId)["Last 12hour VIP Deposit Booster"] ||= w.tables[T.ca].get(id).created_time + HOUR; await old(w); await dry(w);
   assert.equal(w.profile(w.profileId)["Total Claim"], -500); assert.equal(await reason(w, id), "free");
+  await w.ledgerFor("RM|player1").seed({ player: PLAYER, claims: [{ caseId: id, cents: 5_000, counter: "", at: 1 }] }); await dry(w); assert.equal(await reason(w, id), "ledger-extra|base, not RM0");
 });
 
 // Claim Secret ticked by hand, without an amount. In the table since before the profile Worker kept claims, so no ledger knows it.
@@ -131,23 +147,23 @@ test("ticked without an amount: an entry of RM0 in the player's ledger is no mon
 });
 const inLedger = (change) => async (w, id) => { const ledger = w.ledgerFor("RM|player1"); await ledger.seed({ player: PLAYER, claims: [{ caseId: id, cents: 0, counter: "Reload - Ang Pao", at: 1 }] }); ledger.cases.set(id, { ...ledger.cases.get(id), ...change }); };
 const NO_MONEY_KEEPS = {
-  "another bonus in the player's ledger": [inLedger({ counter: "Redeem Code" }), "claim"],
-  "undone in the player's ledger": [inLedger({ state: "undone" }), "claim"],
-  "an old claim that the ledger does not know the amount of": [inLedger({ state: "unknown" }), "claim"],
-  "a claim that still waits in the ledger": [inLedger({ want: { after: null, at: 1 } }), "ledger"],
-  "an amount, and no claim for it": [field("Released amount", 18), "claim"],
-  "an amount of 0": [field("Released amount", 0), "claim"],
+  "another bonus in the player's ledger": [inLedger({ counter: "Redeem Code" }), "ledger-bonus|base, RM0"],
+  "undone in the player's ledger": [inLedger({ state: "undone" }), "ledger-state|undone, RM0"],
+  "an old claim that the ledger does not know the amount of": [inLedger({ state: "unknown" }), "ledger-state|unknown, RM0"],
+  "a claim that still waits in the ledger": [inLedger({ want: { after: null, at: 1 } }), "ledger-waits|base, RM0"],
+  "an amount, and no claim for it": [field("Released amount", 18), "claim-none"],
+  "an amount of 0": [field("Released amount", 0), "claim-none"],
   "an amount that cannot be read": [field("Released amount", "ten"), "unread"],
-  "only the letters RM in the amount": [field("Released amount", "RM"), "claim"],
-  "a line in the claim log": [(w, id) => w.claimLine(id, 18, { inquiry: "Reload - Ang Pao", at: Date.now() - 2 * DAY }), "claim"],
-  "a line without an amount in the claim log": [(w, id) => w.claimLine(id, null, { inquiry: "Reload - Ang Pao", at: Date.now() - 2 * DAY }), "claim"],
-  "a claim that was undone in the claim log": [(w, id) => { for (const [amount, program] of [[18, "reload"], [-18, "undo:reload"]]) w.claimLine(id, amount, { program, inquiry: "Reload - Ang Pao", at: Date.now() - 2 * DAY }); }, "claim"],
-  "only an undo in the claim log": [(w, id) => w.claimBook.sql.exec("INSERT INTO undos (key, case_id, chat, thread, account, agent, brand, at, tries, done) VALUES ('test', ?, 'CHAT1', 'TH', 'lc1', 'Amy', 'RM', ?, 0, 1)", id, Date.now() - 2 * DAY), "claim"],
-  "an old claim": [(w, id) => w.oldClaim(18, { case_id: id }), "claim"],
-  "an old claim without an amount": [(w, id) => w.oldClaim(null, { case_id: id }), "claim"],
-  "an old claim without an amount, of another player": [(w, id) => w.oldClaim(null, { case_id: id, username: "player2" }), "claim"],
-  "money in the player's ledger": [async (w, id) => w.ledgerFor("RM|player1").seed({ player: PLAYER, claims: [{ caseId: id, cents: 1_800, counter: "Reload - Ang Pao", at: 1 }] }), "claim"],
-  "a claim of another player": [(w, id) => w.hub.all("INSERT OR REPLACE INTO case_players (case_id, player) VALUES (?, 'RM|player2')", id), "owner"],
+  "only the letters RM in the amount": [field("Released amount", "RM"), "claim-none"],
+  "a line in the claim log": [(w, id) => w.claimLine(id, 18, { inquiry: "Reload - Ang Pao", at: Date.now() - 2 * DAY }), "claim-amount"],
+  "a line without an amount in the claim log": [(w, id) => w.claimLine(id, null, { inquiry: "Reload - Ang Pao", at: Date.now() - 2 * DAY }), "claim-line"],
+  "a claim that was undone in the claim log": [(w, id) => { for (const [amount, program] of [[18, "reload"], [-18, "undo:reload"]]) w.claimLine(id, amount, { program, inquiry: "Reload - Ang Pao", at: Date.now() - 2 * DAY }); }, "claim-undone"],
+  "only an undo in the claim log": [(w, id) => w.claimBook.sql.exec("INSERT INTO undos (key, case_id, chat, thread, account, agent, brand, at, tries, done) VALUES ('test', ?, 'CHAT1', 'TH', 'lc1', 'Amy', 'RM', ?, 0, 1)", id, Date.now() - 2 * DAY), "claim-undone"],
+  "an old claim": [(w, id) => w.oldClaim(18, { case_id: id }), "claim-amount"],
+  "an old claim without an amount": [(w, id) => w.oldClaim(null, { case_id: id }), "claim-old"],
+  "an old claim without an amount, of another player": [(w, id) => w.oldClaim(null, { case_id: id, username: "player2" }), "claim-old"],
+  "money in the player's ledger": [async (w, id) => w.ledgerFor("RM|player1").seed({ player: PLAYER, claims: [{ caseId: id, cents: 1_800, counter: "Reload - Ang Pao", at: 1 }] }), "ledger-amount|base, not RM0"],
+  "a claim of another player": [(w, id) => w.hub.all("INSERT OR REPLACE INTO case_players (case_id, player) VALUES (?, 'RM|player2')", id), "owner-other"],
   "no date in the Player Profile": [(w) => { delete w.profile(w.profileId)["Last Reload - Ang Pao"]; }, "date"],
   "no date, and not Given": [(w, id) => { field("Status", "Solved")(w, id); delete w.profile(w.profileId)["Last Reload - Ang Pao"]; }, "date"],
   "an older date in the Player Profile": [(w) => { w.profile(w.profileId)["Last Reload - Ang Pao"] -= DAY; }, "date"],
@@ -208,32 +224,32 @@ test("claimed without an amount, as the app does it: RM0 in the claim log, and t
 });
 const change = (sql, ...more) => (w, id) => w.claimBook.sql.exec(sql, ...more, id);
 const RM0_KEEPS = {
-  "no amount in the line (empty is not RM0)": [change("UPDATE lines SET amount = NULL WHERE case_id = ?"), "claim"],
-  "less than a cent in the line": [change("UPDATE lines SET amount = 0.004 WHERE case_id = ?"), "claim"],
-  "money in the line": [change("UPDATE lines SET amount = 18 WHERE case_id = ?"), "claim"],
-  "a minus amount in the line": [change("UPDATE lines SET amount = -18 WHERE case_id = ?"), "claim"],
-  "no time in the line": [change("UPDATE lines SET at = 0 WHERE case_id = ?"), "claim"],
-  "no bonus in the line": [change("UPDATE lines SET inquiry = '' WHERE case_id = ?"), "claim"],
-  "a second line without a bonus": [(w, id) => w.claimLine(id, 0, { program: "custom", inquiry: "", at: Date.now() - 2 * DAY }), "claim"],
+  "no amount in the line (empty is not RM0)": [change("UPDATE lines SET amount = NULL WHERE case_id = ?"), "claim-line"],
+  "less than a cent in the line": [change("UPDATE lines SET amount = 0.004 WHERE case_id = ?"), "claim-line"],
+  "money in the line": [change("UPDATE lines SET amount = 18 WHERE case_id = ?"), "claim-amount"],
+  "a minus amount in the line": [change("UPDATE lines SET amount = -18 WHERE case_id = ?"), "claim-line"],
+  "no time in the line": [change("UPDATE lines SET at = 0 WHERE case_id = ?"), "claim-line"],
+  "no bonus in the line": [change("UPDATE lines SET inquiry = '' WHERE case_id = ?"), "claim-nobonus"],
+  "a second line without a bonus": [(w, id) => w.claimLine(id, 0, { program: "custom", inquiry: "", at: Date.now() - 2 * DAY }), "claim-nobonus"],
   "a second line with something that has no date": [(w, id) => { w.claimLine(id, 0, { program: "custom", inquiry: "Bonus check", at: Date.now() - 2 * DAY }); field("Inquiry", ["Redeem Code", "Bonus check"])(w, id); }, "nodate"],
-  "another bonus in the line": [change("UPDATE lines SET inquiry = 'Christmas Promotion' WHERE case_id = ?"), "claim"],
+  "another bonus in the line": [change("UPDATE lines SET inquiry = 'Christmas Promotion' WHERE case_id = ?"), "claim-bonus"],
   "a bonus without a date, on the row and in the line": [(w, id) => { change("UPDATE lines SET inquiry = 'Bonus check' WHERE case_id = ?")(w, id); field("Inquiry", ["Bonus check"])(w, id); w.ledgerFor("RM|player1").cases.delete(id); }, "nodate"],
-  "an undo that was pressed": [async (w, id) => { await toLog(w, id, { remove: true }, Date.now() - 2 * DAY); w.claimBook.sql.exec("UPDATE undos SET done = 1"); }, "claim"],
-  "an undo that was pressed and still waits": [(w, id) => toLog(w, id, { remove: true }, Date.now() - 2 * DAY), "ledger"],
-  "an undo as a line of its own": [(w, id) => w.claimLine(id, 0, { program: "undo:redeemCode", inquiry: "Redeem Code", at: Date.now() - 2 * DAY }), "claim"],
+  "an undo that was pressed": [async (w, id) => { await toLog(w, id, { remove: true }, Date.now() - 2 * DAY); w.claimBook.sql.exec("UPDATE undos SET done = 1"); }, "claim-undone"],
+  "an undo that was pressed and still waits": [(w, id) => toLog(w, id, { remove: true }, Date.now() - 2 * DAY), "undo-waits"],
+  "an undo as a line of its own": [(w, id) => w.claimLine(id, 0, { program: "undo:redeemCode", inquiry: "Redeem Code", at: Date.now() - 2 * DAY }), "claim-undone"],
   "a line of today": [(w, id) => w.claimLine(id, 0, { program: "redeemCode", inquiry: "Redeem Code", at: Date.now() - HOUR }), "edited"],
-  "a second line with money": [(w, id) => w.claimLine(id, 18, { program: "ltvTest", inquiry: "TOP LTV", at: Date.now() - 2 * DAY }), "claim"],
-  "a second line of RM0 with a bonus that is not on the row": [(w, id) => w.claimLine(id, 0, { program: "specialReload", inquiry: "Reload - Ang Pao", at: Date.now() - 2 * DAY }), "claim"],
-  "a second bonus on the row that is in no line": [field("Inquiry", ["Redeem Code", "Christmas Promotion"]), "claim"],
-  "Rescue Bonus too on the row": [field("Inquiry", ["Redeem Code", "Rescue Bonus"]), "claim"],
-  "an amount on the row": [field("Released amount", 18), "claim"],
-  "an amount of 0 on the row": [field("Released amount", 0), "claim"],
-  "an old claim": [(w, id) => w.oldClaim(null, { case_id: id }), "claim"],
-  "kept for another player": [(w) => w.hub.all("UPDATE case_players SET player = 'RM|player2'"), "owner"],
-  "not kept whose claim it was": [(w) => w.hub.all("DELETE FROM case_players"), "owner"],
-  "money in the player's ledger": [(w, id) => { const { cases } = w.ledgerFor("RM|player1"); cases.set(id, { ...cases.get(id), cents: 1_800 }); }, "claim"],
-  "another bonus in the player's ledger": [(w, id) => { const { cases } = w.ledgerFor("RM|player1"); cases.set(id, { ...cases.get(id), counter: "TOP LTV" }); }, "claim"],
-  "a change that waits in the player's ledger": [(w, id) => { const { cases } = w.ledgerFor("RM|player1"); cases.set(id, { ...cases.get(id), want: { after: null, at: 1 } }); }, "ledger"],
+  "a second line with money": [(w, id) => w.claimLine(id, 18, { program: "ltvTest", inquiry: "TOP LTV", at: Date.now() - 2 * DAY }), "claim-amount"],
+  "a second line of RM0 with a bonus that is not on the row": [(w, id) => w.claimLine(id, 0, { program: "specialReload", inquiry: "Reload - Ang Pao", at: Date.now() - 2 * DAY }), "claim-bonus"],
+  "a second bonus on the row that is in no line": [field("Inquiry", ["Redeem Code", "Christmas Promotion"]), "claim-more"],
+  "Rescue Bonus too on the row": [field("Inquiry", ["Redeem Code", "Rescue Bonus"]), "claim-more"],
+  "an amount on the row": [field("Released amount", 18), "claim-amount"],
+  "an amount of 0 on the row": [field("Released amount", 0), "claim-amount"],
+  "an old claim": [(w, id) => w.oldClaim(null, { case_id: id }), "claim-old"],
+  "kept for another player": [(w) => w.hub.all("UPDATE case_players SET player = 'RM|player2'"), "owner-other"],
+  "not kept whose claim it was": [(w) => w.hub.all("DELETE FROM case_players"), "owner-none"],
+  "money in the player's ledger": [(w, id) => { const { cases } = w.ledgerFor("RM|player1"); cases.set(id, { ...cases.get(id), cents: 1_800 }); }, "ledger-amount|applied, not RM0"],
+  "another bonus in the player's ledger": [(w, id) => { const { cases } = w.ledgerFor("RM|player1"); cases.set(id, { ...cases.get(id), counter: "TOP LTV" }); }, "ledger-bonus|applied, RM0"],
+  "a change that waits in the player's ledger": [(w, id) => { const { cases } = w.ledgerFor("RM|player1"); cases.set(id, { ...cases.get(id), want: { after: null, at: 1 } }); }, "ledger-waits|applied, RM0"],
   "no date in the Player Profile": [(w) => { delete w.profile(w.profileId)["Last Redeem Code"]; }, "date"],
   "a date older than the claim, but newer than the row": [(w, id) => { change("UPDATE lines SET at = at + 7200000 WHERE case_id = ?")(w, id); }, "date"],
   "the inquiry was never counted": [(w) => { w.hub.all("DELETE FROM inquiries"); w.hub.all("DELETE FROM cases"); }, "inquiry"],
@@ -246,11 +262,21 @@ for (const [name, [alter, why]] of Object.entries(RM0_KEEPS)) test(`claimed with
   await w.run("delete");
   assert.ok(w.rowsLeft().includes(id)); assert.equal(deletes(w).length, 0);
 });
+test("the log of a dry run says which check keeps a row: the reason, the state of the ledger and record IDs, never a player or an amount", async (t) => {
+  const w = await start(t), ids = []; for (let i = 0; i < 22; i++) ids.push(await claimed(w));
+  const none = await claimed(w, "Christmas Promotion"); await old(w);
+  const { cases } = w.ledgerFor("RM|player1"); for (const id of ids) cases.set(id, { ...cases.get(id), state: "undone" });
+  w.claimBook.sql.exec("DELETE FROM lines WHERE case_id = ?", none); w.tables[T.ca].get(none).fields["Released amount"] = 77;
+  await w.byHand("dry 1"); await w.ring(); w.said.length = 0; await w.byHand();
+  const log = w.said.join("\n"), line = log.split("\n").find((one) => one.includes("in another state"));
+  assert.match(line, /^ +22 {2}the player's ledger has the claim in another state \(undone, RM0\): /); assert.equal(line.match(/rec\w+/g).length, 20);
+  assert.match(log, new RegExp(`1  ticked, but the claim database has no claim for it: ${none}`)); assert.doesNotMatch(log, /player1|77/);
+});
 test("claimed without an amount: an older claim Worker does not say RM0 or empty, so the row stays", async (t) => {
   const w = await start(t), id = await claimed(w); await old(w);
   const real = w.workerEnv.CLAIM_LOG.get;
   w.workerEnv.CLAIM_LOG.get = () => ({ ask: async (what, input) => { const got = await real().ask(what, input); if (what === "caselines") for (const one of got.lines) delete one.amount; return got; } });
-  await dry(w); assert.equal(await reason(w, id), "claim");
+  await dry(w); assert.equal(await reason(w, id), "claim-line");
 });
 test("claimed on a PC whose clock is an hour late: the date in the profile is the one of the claim, and the row can go", async (t) => {
   const w = await start(t), id = await claimed(w), early = w.tables[T.ca].get(id).created_time - HOUR; await old(w);
